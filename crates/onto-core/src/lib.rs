@@ -19,5 +19,6 @@ pub mod constraints;
 pub mod evidence;
 pub mod query;
 pub mod lint;
+pub mod diff;
 
 pub use api::*;
