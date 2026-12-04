@@ -56,7 +56,7 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 | AC | 用例 | 判据摘要 | 需要的机读形状 |
 |---|---|---|---|
 | AC-06 | `cases/ac06.py` | 行非空且每行含三类实体标识；每行 `relations` 为 n-1 跳关系标识；行序 = 按 ID 升序。三份样本：`valid/pv.onto`（单行，04 点名）、`query/path-3level.onto`（3 行）、`query/path-alias.onto`（2 行，**按普通段名查**——03 §5.4 没有段别名语义，判不了的不假装判） | `data.rows[*].{段名}` + `rows[*].relations`（待 03 §5.4 补写） |
-| AC-08 | `cases/ac08.py` | DDL 被 sqlite3 建立体执行；`CREATE TABLE` 条数 == 建出表数；注入目标表不出现；表名整体双引号定界。两条取证路径（04 §三，裁决 21/22）：`inject/sql-ident.onto` 测 SQL 关键字；`inject/sql-ld-hostile.jsonld` 测引号/分号/反斜杠（DSL 文法写不出，只能经 JSON-LD 导入） | 无（文件字节 + sqlite3） |
+| AC-08 | `cases/ac08.py` | **用目标数据库当裁判**（04 §一 第 6 条：判据不得用正则解析结构化产物）：整份 DDL 交给 sqlite3 建立体执行 —— ① 建表成功；② 表数量 == 预期（只多不少）；③ 注入目标表 `sqlite_master` 计数为 0（按名整串比对，不用字符串包含）；④ 每个预期标识符作为**单个**标识符整串存在于 `sqlite_master.name`。两条取证路径（04 §三，裁决 21/22）：`inject/sql-ident.onto` 测 SQL 关键字；`inject/sql-ld-hostile.jsonld` 测引号/分号/反斜杠（DSL 文法写不出，只能经 JSON-LD 导入） | 无（文件字节 + sqlite3） |
 | AC-09 | `cases/ac09.py` | 两次渲染产物 sha256 相同；XML 可解析；无时间戳/UUID/PID/绝对路径 | 无（文件字节） |
 | AC-10 | `cases/ac10.py` | `changes[*]` 带 `{kind,id}`、kind ∈ added/removed/modified；冲突 exit=4 + `CONFLICT-001` + `conflicts[*].{path,base,ours,theirs}`；`--out` 不产出文件 | `data.changes` / `data.conflicts`（待 03 补写） |
 | AC-12 | `cases/ac12.py` | 工具面恰五个；schema ≤1500 tokens；5/5 次调用返回含 `ok`+`diagnostics` 的信封；非法输入报 `ONTO-MCP-001` 且连接不崩 | `tools/list` + `tools/call`（stdio JSON-RPC） |
@@ -81,15 +81,20 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
    **行数守恒（11 + 2 = 13）**判，一行没删。**「不开」不是放宽**：那两行必须证明该码**不出现**
    （`code_absent`），第 10 行还要求该现象由 `ONTO-REF-001`（error）独占 —— 比原来只判 LINT-005 出现更严。
 
-当前 P1 三态（main 构建，`PASS=5 / FAIL=3 / NOT-RUN=1`）与真因——都不是判据问题：
+当前 P1 三态（main 构建 + 本轮 AC-08 修好检查器后实测，`PASS=7 / FAIL=2 / NOT-RUN=0`）与真因——都不是判据问题：
 
 | AC | 三态 | 真因（归谁） |
 |---|---|---|
-| AC-06 / AC-09 / AC-13 / AC-14 / AC-17 | PASS | — |
-| AC-08 | NOT-RUN | S3/S4 的 `inject/sql-ld-hostile.jsonld` 未交付（@fixtures #229）；S1/S2 已 PASS |
-| AC-10 | FAIL | 冲突对象缺 `path`（@query #230） |
-| AC-12 | FAIL | 非法输入返回空诊断，没报 `ONTO-MCP-001`（@mcp #231） |
-| AC-16 | FAIL | 仅第 10 行：`ONTO-LINT-005` 仍出现（@lint #232 退役后应变绿；其余 14 步已 PASS） |
+| AC-06 / AC-08 / AC-09 / AC-12 / AC-13 / AC-14 / AC-17 | PASS | — |
+| AC-10 | FAIL | 冲突对象缺 `path`（main 未合 @query 的 `w5/query`；@query 分支上该 AC = PASS） |
+| AC-16 | FAIL | 仅第 10 行：main 上 `ONTO-LINT-005` 仍出现（@lint 的 `w5/lint` 已退役两码；合入后该 AC = PASS） |
+
+> AC-08 曾记 NOT-RUN（S3/S4 缺 `inject/sql-ld-hostile.jsonld`），样本由 @fixtures 交付后**四条全 PASS**；
+> 但那个 PASS 是假的，没意义 —— 旧检查器用 `CREATE TABLE \S+` 正则切 DDL，在引号内的空格处截断，
+> 把「按 SQL 规范双写成 `""` 的正确转义」判成「未定界」（裁决 23）。现改为**数据库当裁判**：
+> ① 建表成功 ② 表数量 == 预期 ③ 注入目标表计数 0 ④ 预期恶意名整串存在于 `sqlite_master.name`。
+> 判据强度不降（差的只是手段）：自证 `⑰/⑱/⑲` 三组证明它既会绿（正确转义）也会红（注入被执行 /
+> 恶意名被截断），后者正是旧正则的失效形态。
 
 新增断言（`CHECKS` 里都在，均只读结构化字段/文件字节，**不解析 message**）：
 
@@ -123,7 +128,7 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 |---|---|---|
 | AC-06 | `tests/fixtures/query/path-3level.onto`、`query/path-alias.onto` | `Station -> Device -> Alarm` 至少 5 个实体、能查出**多行**（单行时「按 ID 排序」是恒真的空判据） |
 | AC-08 | `tests/fixtures/inject/sql-ident.onto` | 类型名/字段名 = SQL 关键字；字符串值 = 注入载荷（`'; DROP TABLE …`）。payload 若被执行会建出 `pwned/students/victim/keep` 之一（封闭集在 `ac08.py` 的 `INJECTION_TABLES`） |
-| AC-08 | `tests/fixtures/inject/sql-ld-hostile.jsonld`（**待 @fixtures 交付**，brief #229） | JSON-LD 形态，类型名/属性名带 `"`、`;`、`\`、`--`；经 `export --format sql` 直接吃进 SQL 层 |
+| AC-08 | `tests/fixtures/inject/sql-ld-hostile.jsonld`（@fixtures #229 已交付） | JSON-LD 形态，类型名/属性名带 `"`、`;`、`\`、`--`；经 `export --format sql` 直接吃进 SQL 层。期望的表名整串（5 张）写在 `ac08.py` 的 `EXPECTED_IDENT_LD` |
 
 AC-12 的非法参数载荷**内联在用例里**（它们是 JSON 字面量，「非法」必须由构造保证，落到磁盘反而多一层失效依赖）。
 

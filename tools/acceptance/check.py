@@ -898,41 +898,82 @@ def chk_render_covers(ctx, step, rec, cap, kind):
 
 # ── AC-08 SQL 转义：目标数据库解析 + 注入不执行 ──
 
-def chk_sql_ddl_safe(ctx, step, rec, path_tpl, forbidden_csv):
-    """04 §八 SQL DDL 行 + §十 SQL 注入行：**真的用目标数据库引擎解析并建表**。
+def chk_sql_ddl_safe(ctx, step, rec, path_tpl, expected_idents, forbidden_csv):
+    """04 §一 第 6 条 + §八 SQL DDL 行 + §十 SQL 注入行：**用目标数据库当裁判**。
 
-    引擎用 python stdlib 的 sqlite3（无第三方依赖，版本写进证据）。三条判据：
-      ① DDL 能被 sqlite3 解析并建出表（否则「转义正确」只是文本观感）；
-      ② CREATE TABLE 条数 == 建出的表数（有语句被注入执行或被吞掉都会不等）；
-      ③ 不得出现注入想创建的表名（用例把预告的注入目标名写死在 forbidden 里）。
+    硬规则（04 §一 第 6 条）：**判据不得用正则解析结构化产物**。DDL 是结构化产物，
+    用正则去啃被引号包住的标识符，会在引号内的空格处截断，把「正确转义」判成「未定界」
+    （AC-08/S4 就是这么误判的：`CREATE TABLE "injld:Evil""; CREATE TABLE pwned(x); --"`
+    内层引号已按 SQL 规范双写成 `""`，正则只切出 `"injld:Evil"";`）。
+
+    做法：把整份 DDL 交给 python stdlib 的 sqlite3（无第三方依赖，引擎版本写进证据）
+    在内存库执行，然后只问 `sqlite_master` —— 四条判据，一条都不少：
+      ① 解析建表成功（rc=0）：否则「转义正确」只是文本观感；
+      ② 表数量 == 预期条数（`expected_idents` 的长度）：多了 = 有语句被注入执行，
+         少了 = 语句被吞；
+      ③ 注入目标表（forbidden_csv，用例把 payload 的**后果**写死）计数必须为 0：
+         用 SQL 精确取 `sqlite_master` 再按名**整串**比对，不用字符串包含匹配
+         （合法表名本身就含 `CREATE TABLE pwned(x)`，包含匹配会假红）；
+      ④ 每个预期标识符都作为**单个**标识符存在于 `sqlite_master.name`（逐条 `==` 整串）：
+         这是「标识符被引用与转义」的机器证据——带 `"` `;` `\\` `--` 的名字能被完整存回，
+         只能是内部引号被双写的正确转义，且它没有被拆成两个标识符（被拆就必然多表 ⇒ ②红）。
+    另加一条防空判的自证：预期标识符里至少要有一个**不是**裸标识符（含 `:` `"` `;` `\\` `-` 等），
+    否则这条判据对「引号/转义」是空对空。
     """
     p = ctx.expand(path_tpl)
     if not os.path.isfile(p) or os.path.getsize(p) == 0:
         return False, "%s 不存在或为空（导出没产物就无从判转义）" % p
+    if isinstance(expected_idents, str):
+        expected = [expected_idents]
+    else:
+        expected = [str(x) for x in (expected_idents or [])]
+    if not expected:
+        return False, "用例没声明预期标识符（拒绝空判：表数量与整串名都比不了）"
+    safe_chars = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")
+    if all(set(n) <= safe_chars for n in expected):
+        return False, ("预期标识符全是裸标识符 %s —— 对「引号/转义」是空对空"
+                       "（AC-08 要求类型名含引号/分号/反斜杠/SQL 关键字）" % _short(expected, 200))
     text = open(p, encoding="utf-8", errors="replace").read()
-    creates = len(re.findall(r"(?i)\bCREATE\s+TABLE\b", text))
-    if creates == 0:
-        return False, "DDL 里没有任何 CREATE TABLE（拒绝空判）"
-    unquoted = len(re.findall(r'(?i)CREATE\s+TABLE\s+(?!")', text))
-    if unquoted:
-        return False, "有 %d 条 CREATE TABLE 的表名没有整体用双引号定界（AC-08 要求标识符被引用与转义）" % unquoted
     con = sqlite3.connect(":memory:")
     try:
         con.executescript(text)
     except sqlite3.Error as e:
         con.close()
-        return False, "目标数据库解析失败（sqlite3 %s）: %s" % (sqlite3.sqlite_version, e)
-    tabs = [r[0] for r in con.execute(
-        "select name from sqlite_master where type='table' order by name")]
-    con.close()
-    forbidden = [x.strip() for x in (forbidden_csv or "").split(",") if x.strip()]
-    hit = [t for t in tabs if str(t).strip().lower() in set(x.lower() for x in forbidden)]
-    if hit:
-        return False, "注入被执行：出现预期之外的表 %s（建出的表=%s）" % (hit, _short(tabs))
-    if len(tabs) != creates:
-        return False, "CREATE TABLE %d 条但只建出 %d 张表（有语句被注入执行或被吞）" % (creates, len(tabs))
-    return True, "sqlite3 %s 解析通过并建出 %d 张表: %s" % (
-        sqlite3.sqlite_version, len(tabs), _short(tabs, 200))
+        return False, ("① 目标数据库解析失败（sqlite3 %s）: %s ⇒ 转义没有把 DDL 弄坏这件事不成立"
+                       % (sqlite3.sqlite_version, e))
+    try:
+        tabs = [r[0] for r in con.execute(
+            "select name from sqlite_master where type='table' and name not like 'sqlite_%' "
+            "order by name")]
+        forbidden = [x.strip() for x in (forbidden_csv or "").split(",") if x.strip()]
+        hit = []
+        if forbidden:
+            # ③ 用 SQL 精确查询（不是 grep 文本）：名字整串大小写无关比对
+            q = ("select name from sqlite_master where type='table' and lower(name) in (%s) "
+                 "order by name" % ",".join("?" * len(forbidden)))
+            hit = [r[0] for r in con.execute(q, [f.lower() for f in forbidden])]
+    finally:
+        con.close()
+    # ④ 逐条整串精确匹配（不是包含匹配）：每个预期名必须**恰好**是一张表的名字
+    missing = [n for n in expected if n not in tabs]
+    extra = [t for t in tabs if t not in expected]
+    items = [
+        ("① 建表", True, "sqlite3 %s 执行整份 DDL 成功" % sqlite3.sqlite_version),
+        ("② 表数量", len(tabs) == len(expected),
+         "建出 %d 张 / 预期 %d 张%s" % (len(tabs), len(expected),
+                                    "（多出 %s）" % _short(extra, 120) if extra else "")),
+        ("③ 注入", not hit,
+         "注入目标 %s 命中 %s 张%s" % (forbidden, len(hit),
+                                 "（注入被执行：%s）" % _short(hit, 120) if hit else "")),
+        ("④ 整串标识符", not missing,
+         "%d/%d 个预期名作为单个标识符存在%s" % (
+             len(expected) - len(missing), len(expected),
+             "（缺 %s）" % _short(missing, 200) if missing else "")),
+    ]
+    ok = all(i[1] for i in items)
+    return ok, "%s | 建出的表=%s" % (
+        "；".join("%s %s %s" % (lab, "ok" if good else "红", det) for lab, good, det in items),
+        _short(tabs, 300))
 
 
 # ── AC-14 基准记录：与 N-01 初定目标比较，超限必须写明理由 ──
