@@ -2360,17 +2360,26 @@ fn render_axiom(axiom: &Axiom) -> String {
         return rendered;
     }
     // 有注解时整个公理仍是一行：`Tag(Annotation(...) 操作数 …)`
+    //
+    // 只剥掉**恰好一层**外层括号（`Tag(` 与行尾的 `)`）。不能用
+    // `trim_start_matches('(')`/`trim_end_matches(')')`：那会剥掉**所有**连续的
+    // 括号，于是“有公理级注解 + 末操作数是复合表达式”时，末操作数自己的闭合
+    // 括号被一起剥掉，公理少写右括号、往返不保真。
+    // 来源：@owl-edit 上板 #338 的跨 OWN 上报（他自己未越界改本文件）。
     let head_end = rendered.find('(').unwrap_or(rendered.len());
     let (head, tail) = rendered.split_at(head_end);
+    let inner = tail
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .unwrap_or(tail);
     format!(
-        "{head}({} {})",
+        "{head}({} {inner})",
         axiom
             .annotations
             .iter()
             .map(render_annotation)
             .collect::<Vec<_>>()
-            .join(" "),
-        tail.trim_start_matches('(').trim_end_matches(')')
+            .join(" ")
     )
 }
 
@@ -2864,6 +2873,77 @@ mod tests {
         assert!(text.contains("SubClassOf(Annotation(<http://www.w3.org/2000/01/rdf-schema#comment> \"因为\"@zh)"));
         let back = read_functional(&text, "ann.ofn").expect("读回");
         assert_eq!(back, onto, "公理级注解不许丢:\n{text}");
+    }
+
+    /// 回归：`render_axiom` 曾用 `trim_end_matches(')')`，会剥掉**全部**
+    /// 右括号，于是「有公理级注解 + 末操作数是复合表达式」时少写括号、往返失败。
+    ///
+    /// 判据 = **括号配平 + 往返保真**。既有的
+    /// `axiom_level_annotations_are_not_dropped` 虽然也回读比对，但它的末操作数是
+    /// 原子类（尾部只有一个 `)`），过度剥离不会显现，所以它一直绿而没有覆盖这里。
+    #[test]
+    fn axiom_level_annotation_with_composite_tail_roundtrips() {
+        let mut onto = Ontology::new("http://e/A");
+        for class in ["http://e/A", "http://e/B", "http://e/C"] {
+            onto.axioms.push(decl(Entity::Class(iri(class))));
+        }
+        onto.axioms
+            .push(decl(Entity::ObjectProperty(iri("http://e/p"))));
+        onto.axioms
+            .push(decl(Entity::ObjectProperty(iri("http://e/q"))));
+        // 末操作数是**嵌套的复合表达式**：两个 ObjectSomeValuesFrom 相套。
+        let nested = ClassExpression::ObjectSomeValuesFrom(
+            pe("http://e/p"),
+            Box::new(ClassExpression::ObjectSomeValuesFrom(
+                pe("http://e/q"),
+                Box::new(ce("http://e/C")),
+            )),
+        );
+        let annotated = Axiom::annotated(
+            AxiomKind::SubClassOf(ce("http://e/A"), nested),
+            vec![Annotation::new(
+                "http://www.w3.org/2000/01/rdf-schema#comment",
+                AnnotationValue::Literal(Literal::plain("x")),
+            )],
+        );
+        let bare = Axiom::new(annotated.kind.clone());
+        onto.axioms.push(annotated);
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+
+        // 判据 1：整份文档括号配平（少写右括号即红）。
+        assert_eq!(
+            text.matches('(').count(),
+            text.matches(')').count(),
+            "括号必须配平:\n{text}"
+        );
+        // 判据 2：该公理行必须**完整**结尾——外层 SubClassOf 与内层两个
+        // ObjectSomeValuesFrom 各一个右括号，注解不多不少一个括号对。
+        let line = text
+            .lines()
+            .find(|l| l.contains("rdf-schema#comment"))
+            .expect("必须有注解那一行")
+            .trim();
+        let rendered_bare = render_axiom(&bare);
+        assert_eq!(rendered_bare.matches('(').count(), rendered_bare.matches(')').count());
+        assert_eq!(
+            line.matches('(').count(),
+            rendered_bare.matches('(').count() + 1,
+            "注解只该多出一对括号:\n{line}"
+        );
+        assert_eq!(
+            line.matches(')').count(),
+            rendered_bare.matches(')').count() + 1,
+            "注解只该多出一个右括号，不许因为逐字剥掉而少写:\n{line}"
+        );
+        assert!(
+            line.ends_with("ObjectSomeValuesFrom(<http://e/q> <http://e/C>)))"),
+            "外层与内层的右括号都要写出来:\n{line}"
+        );
+
+        // 判据 3：往返保真（旧用例缺的这一步）。
+        let back = read_functional(&text, "ann-nested.ofn").expect("读回");
+        assert_eq!(back, onto, "带注解 + 复合末操作数必须往返保真:\n{text}");
     }
 
     #[test]
