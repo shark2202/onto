@@ -29,6 +29,10 @@ dependencies = [
 [[package]]
 name = "onto-export"
 version = "0.1.0"
+dependencies = [
+ "onto-core",
+ "serde_json",
+]
 
 [[package]]
 name = "onto-lang"

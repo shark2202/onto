@@ -1,0 +1,238 @@
+//! `Graph` → JSON-LD（02-设计.md §10.1）。
+//!
+//! 映射表与有损说明见 [`super`]（`jsonld` 模块文档）。本文件只负责**无损**写出：
+//! 每个节点先放 JSON-LD 关键字，再放用户属性，最后放 `onto:*` 元数据；容器用
+//! `BTreeMap` 后端，所以键序与插入顺序无关。
+
+use std::io::Write;
+
+use serde_json::{json, Map, Value};
+
+use onto_core::api::{OntoError, SourceSpan};
+use onto_core::graph::{Entity, Graph, RelationInstance};
+use onto_core::schema::{ConstraintDef, RelationDef, Schema, TypeDef};
+use onto_core::version::Bitemporal;
+
+use super::{
+    unsupported, EVIDENCE_KEY, ENTITY_KEY, FROM_KEY, KIND_ENTITY,
+    KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_NODE_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY,
+    TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
+};
+
+/// 把图写成 JSON-LD 文档。
+///
+/// 参数与失败语义见 [`super`]：写出失败是 `ONTO-IO-001`，模型无法表达是
+/// `ONTO-EXPORT-001`（不静默丢字段）。已写出的字节不回滚，由调用方按失败丢弃目标文件。
+pub fn export_jsonld(g: &Graph, out: &mut dyn Write) -> Result<(), OntoError> {
+    let bytes = export_jsonld_bytes(g)?;
+    out.write_all(&bytes)?;
+    Ok(())
+}
+
+/// 导出为字节；同输入两次调用返回**完全相同**的字节（附一个结尾换行）。
+///
+/// 单独暴露它是为了让「两次导出字节一致」这条判据可以直接断言，而不必落文件。
+pub fn export_jsonld_bytes(g: &Graph) -> Result<Vec<u8>, OntoError> {
+    let mut doc = Map::new();
+    doc.insert("@context".to_owned(), super::context());
+
+    let mut nodes: Vec<Value> = Vec::with_capacity(g.entity_count() + g.relation_count());
+    for id in g.entity_ids() {
+        let entity = g
+            .entity(id)
+            .ok_or_else(|| unsupported(format!("实体 {id} 在图上取不到"), "重试导出；持续失败请报内部缺陷"))?;
+        nodes.push(entity_to_node(entity)?);
+    }
+    for id in g.relation_ids() {
+        let relation = g
+            .relation(id)
+            .ok_or_else(|| unsupported(format!("关系 {id} 在图上取不到"), "重试导出；持续失败请报内部缺陷"))?;
+        nodes.push(relation_to_node(relation)?);
+    }
+    doc.insert("@graph".to_owned(), Value::Array(nodes));
+    doc.insert(SCHEMA_KEY.to_owned(), schema_to_json(g.schema()));
+
+    let text = serde_json::to_string_pretty(&Value::Object(doc))
+        .map_err(|e| OntoError::internal(format!("JSON-LD 序列化失败：{e}")))?;
+    let mut bytes = escape_markup(&text).into_bytes();
+    bytes.push(b'\n');
+    Ok(bytes)
+}
+
+/// 把 `<`、`>`、`&` 转成 `\u003c` / `\u003e` / `\u0026`（02 §15.1「导出注入」）。
+///
+/// JSON 文本里这三个字符只可能出现在字符串字面量内部，因此整串替换不会破坏结构；
+/// 解转义后与原值逐字节相同（JSON 的 `\uXXXX` 是等价写法），所以**不影响**同构回读，
+/// 只是让 `</script>` 这类载荷无法原样出现在嵌 HTML 的消费方里。
+fn escape_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            '<' => out.push_str("\\u003c"),
+            '>' => out.push_str("\\u003e"),
+            '&' => out.push_str("\\u0026"),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn entity_to_node(entity: &Entity) -> Result<Value, OntoError> {
+    let mut node = Map::new();
+    node.insert("@id".to_owned(), json!(entity.id));
+    node.insert("@type".to_owned(), json!(entity.type_name));
+    node.insert(KIND_KEY.to_owned(), json!(KIND_ENTITY));
+
+    insert_properties(&mut node, &entity.properties, &entity.id)?;
+
+    if let Some(key) = &entity.key {
+        node.insert(ENTITY_KEY.to_owned(), json!(key));
+    }
+    if !entity.labels.is_empty() {
+        node.insert(LABEL_KEY.to_owned(), json!(entity.labels));
+    }
+    if !entity.evidence_refs.is_empty() {
+        node.insert(EVIDENCE_KEY.to_owned(), json!(entity.evidence_refs));
+    }
+    if let Some(status) = &entity.status {
+        node.insert(STATUS_KEY.to_owned(), json!(status));
+    }
+    insert_temporal(&mut node, &entity.temporal);
+    if let Some(span) = &entity.span {
+        node.insert(SPAN_KEY.to_owned(), span_to_json(span)?);
+    }
+
+    Ok(Value::Object(node))
+}
+
+fn relation_to_node(relation: &RelationInstance) -> Result<Value, OntoError> {
+    let mut node = Map::new();
+    node.insert("@id".to_owned(), json!(relation.id));
+    node.insert("@type".to_owned(), json!(relation.type_name));
+    node.insert(KIND_KEY.to_owned(), json!(KIND_RELATION));
+    node.insert(FROM_KEY.to_owned(), json!(relation.from));
+    node.insert(TO_KEY.to_owned(), json!(relation.to));
+
+    insert_properties(&mut node, &relation.properties, &relation.id)?;
+
+    if !relation.evidence_refs.is_empty() {
+        node.insert(EVIDENCE_KEY.to_owned(), json!(relation.evidence_refs));
+    }
+    insert_temporal(&mut node, &relation.temporal);
+    if let Some(span) = &relation.span {
+        node.insert(SPAN_KEY.to_owned(), span_to_json(span)?);
+    }
+
+    Ok(Value::Object(node))
+}
+
+/// 属性以谓词形式平铺；属性名撞保留谓词时报 `ONTO-EXPORT-001` 而不是覆盖。
+fn insert_properties(
+    node: &mut Map<String, Value>,
+    properties: &std::collections::BTreeMap<String, Value>,
+    subject: &str,
+) -> Result<(), OntoError> {
+    for (name, value) in properties {
+        if RESERVED_NODE_KEYS.contains(&name.as_str())
+            || name.starts_with('@')
+            || name.starts_with("onto:")
+            || name.starts_with("prov:")
+            || name.starts_with("xsd:")
+        {
+            return Err(
+                unsupported(
+                    format!("属性名 {name} 与 JSON-LD 保留谓词冲突，无法表达"),
+                    format!(
+                        "重命名 {subject} 的属性 {name}（不能以 @ 开头，也不能是 {}）",
+                        RESERVED_NODE_KEYS.join(" / ")
+                    ),
+                )
+                .with_subject(subject.to_owned()),
+            );
+        }
+        node.insert(name.clone(), value.clone());
+    }
+    Ok(())
+}
+
+fn insert_temporal(node: &mut Map<String, Value>, temporal: &Bitemporal) {
+    if let Some(value) = &temporal.valid_from {
+        node.insert(VALID_FROM_KEY.to_owned(), json!(value));
+    }
+    if let Some(value) = &temporal.valid_to {
+        node.insert(VALID_TO_KEY.to_owned(), json!(value));
+    }
+    if let Some(value) = &temporal.tx_from {
+        node.insert(TX_FROM_KEY.to_owned(), json!(value));
+    }
+    if let Some(value) = &temporal.tx_to {
+        node.insert(TX_TO_KEY.to_owned(), json!(value));
+    }
+}
+
+/// `span` 复用内核的序列化（03 §3.2：`file` / `line` / `column`，`len` 为 0 时不出现）。
+fn span_to_json(span: &SourceSpan) -> Result<Value, OntoError> {
+    serde_json::to_value(span)
+        .map_err(|e| OntoError::internal(format!("span 序列化失败：{e}")))
+}
+
+fn schema_to_json(schema: &Schema) -> Value {
+    let namespaces: Vec<Value> = schema
+        .namespaces()
+        .map(|n| {
+            json!({
+                "id": n.id,
+                "prefix": n.prefix,
+                "iriBase": n.iri_base,
+            })
+        })
+        .collect();
+
+    let types: Vec<Value> = schema.types().map(type_to_json).collect();
+    let relations: Vec<Value> = schema.relations().map(relation_def_to_json).collect();
+    let constraints: Vec<Value> = schema.constraints().iter().map(constraint_to_json).collect();
+
+    json!({
+        "defaultNamespace": schema.default_namespace(),
+        "namespaces": namespaces,
+        "types": types,
+        "relations": relations,
+        "constraints": constraints,
+    })
+}
+
+fn type_to_json(def: &TypeDef) -> Value {
+    json!({
+        "id": def.id,
+        "name": def.name,
+        "kind": def.kind.as_str(),
+        "label": def.label,
+        "description": def.description,
+        "parent": def.parent,
+        "abstract": def.is_abstract,
+    })
+}
+
+fn relation_def_to_json(def: &RelationDef) -> Value {
+    json!({
+        "id": def.id,
+        "name": def.name,
+        "fromType": def.from_type,
+        "toType": def.to_type,
+        "srcCard": def.src_card.to_string(),
+        "dstCard": def.dst_card.to_string(),
+        "acyclic": def.acyclic,
+        "inverse": def.inverse,
+    })
+}
+
+fn constraint_to_json(def: &ConstraintDef) -> Value {
+    json!({
+        "id": def.id,
+        "kind": def.kind.as_str(),
+        "target": def.target,
+        "params": def.params,
+        "severity": def.severity.as_str(),
+        "message": def.message,
+    })
+}

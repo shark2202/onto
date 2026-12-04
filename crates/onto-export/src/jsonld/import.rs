@@ -1,0 +1,516 @@
+//! JSON-LD → `Graph`（02-设计.md §10.1；判据 04-验收与测试.md AC-07）。
+//!
+//! 导入只认本 crate 自己导出的形态（[`super::export`] 的映射表），因此**不接受**
+//! 也无法还原的结构一律报错，不降级、不静默丢（05 Q-12 / R3）：
+//!
+//! - 字节不是合法 JSON ⇒ `ONTO-PARSE-001`；
+//! - `@context` 与 [`super::context`] 不一致、顶层/节点出现未知保留成员、
+//!   缺 `onto:schema`、kind 与字段不匹配、枚举取值非法、标识重复 ⇒ `ONTO-EXPORT-001`。
+//!
+//! 恢复顺序与 `@graph` 内的节点顺序无关：先收齐实体，再收关系，最后把关系挂上
+//! 邻接表；同一份输入两次导入得到相同的 `Graph`（`Graph` 内部容器是 `BTreeMap`）。
+
+use std::collections::BTreeMap;
+
+use serde_json::{Map, Value};
+
+use onto_core::api::{OntoError, Severity, SourceSpan};
+use onto_core::graph::{Entity, Graph, RelationInstance};
+use onto_core::schema::{
+    Cardinality, ConstraintDef, ConstraintKind, Namespace, RelationDef, Schema, TypeDef, TypeKind,
+};
+use onto_core::version::Bitemporal;
+
+use super::{
+    diagnostic_to_error, parse_error, unsupported, ENTITY_KEY, EVIDENCE_KEY, FROM_KEY,
+    KIND_ENTITY, KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY, SPAN_KEY,
+    STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
+};
+
+/// 解析 JSON-LD 字节，还原成与导出前同构的 [`Graph`]。
+///
+/// 端到端判据（AC-07）：`import_jsonld(&export_jsonld_bytes(&g)?) == Ok(g)`。
+pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
+    let document: Value = serde_json::from_slice(bytes)
+        .map_err(|e| parse_error(format!("JSON-LD 不是合法 JSON：{e}")))?;
+    let top = document.as_object().ok_or_else(|| {
+        unsupported(
+            "JSON-LD 顶层必须是对象",
+            "用 onto export --format jsonld 生成的文件做导入，不要手工拼接顶层数组",
+        )
+    })?;
+
+    for key in top.keys() {
+        if !RESERVED_TOP_KEYS.contains(&key.as_str()) {
+            return Err(unsupported(
+                format!("顶层成员 {key} 无法还原为模型"),
+                format!("删除 {key}，或改用支持它的版本导入（本实现只认 {}）", RESERVED_TOP_KEYS.join(" / ")),
+            ));
+        }
+    }
+
+    let context = top.get("@context").ok_or_else(|| {
+        unsupported("缺少 @context，无法确定谓词展开基准", "从导出结果重新生成，不要删 @context")
+    })?;
+    if *context != super::context() {
+        return Err(unsupported(
+            "@context 与本实现固定的上下文不一致",
+            "用 onto export --format jsonld 重新导出；本实现不支持自定义 @context",
+        ));
+    }
+
+    let schema_value = top.get(SCHEMA_KEY).ok_or_else(|| {
+        unsupported(
+            format!("缺少 {SCHEMA_KEY}，类型层无法还原"),
+            "从导出结果重新生成；schema 段是本格式的必备成员",
+        )
+    })?;
+    let schema = parse_schema(schema_value)?;
+
+    let nodes = top
+        .get("@graph")
+        .ok_or_else(|| {
+            unsupported("缺少 @graph，实例层无法还原", "从导出结果重新生成；空图也必须给出 @graph: []")
+        })?
+        .as_array()
+        .ok_or_else(|| unsupported("@graph 必须是数组", "把节点放进 @graph 数组里"))?;
+
+    let parsed: Vec<ParsedNode> = nodes
+        .iter()
+        .map(|node| {
+            let object = node.as_object().ok_or_else(|| {
+                unsupported("@graph 的每个节点必须是对象", "检查是否混入了字符串或数组节点")
+            })?;
+            ParsedNode::parse(object)
+        })
+        .collect::<Result<_, _>>()?;
+
+    let mut graph = Graph::new(schema);
+    // 两遍：实体先落，关系后落，因此节点顺序不影响结果。
+    for node in parsed.iter().filter(|n| n.kind == Kind::Entity) {
+        graph
+            .add_entity(node.to_entity()?)
+            .map_err(diagnostic_to_error)?;
+    }
+    for node in parsed.iter().filter(|n| n.kind == Kind::Relation) {
+        graph
+            .add_relation(node.to_relation()?)
+            .map_err(diagnostic_to_error)?;
+    }
+    if graph.entity_count() + graph.relation_count() != parsed.len() {
+        return Err(unsupported(
+            format!(
+                "节点数不一致：解析 {} 个，落入图 {} 个",
+                parsed.len(),
+                graph.entity_count() + graph.relation_count()
+            ),
+            "这是内部缺陷；请附输入文件报给维护者",
+        ));
+    }
+    Ok(graph)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Entity,
+    Relation,
+}
+
+struct ParsedNode {
+    id: String,
+    type_name: String,
+    kind: Kind,
+    from: Option<String>,
+    to: Option<String>,
+    key: Option<String>,
+    labels: Vec<String>,
+    status: Option<String>,
+    evidence_refs: Vec<String>,
+    properties: BTreeMap<String, Value>,
+    temporal: Bitemporal,
+    span: Option<SourceSpan>,
+}
+
+impl ParsedNode {
+    fn parse(object: &Map<String, Value>) -> Result<Self, OntoError> {
+        let id = required_str(object, "@id", "@graph 节点")?;
+        let type_name = required_str(object, "@type", &format!("节点 {id}"))?;
+        let kind_text = required_str(object, KIND_KEY, &format!("节点 {id}"))?;
+        let kind = match kind_text.as_str() {
+            KIND_ENTITY => Kind::Entity,
+            KIND_RELATION => Kind::Relation,
+            other => {
+                return Err(unsupported(
+                    format!("节点 {id} 的 {KIND_KEY} = {other} 不是已知取值"),
+                    format!("只能是 {KIND_ENTITY} 或 {KIND_RELATION}"),
+                )
+                .with_subject(id))
+            }
+        };
+
+        let from = optional_str(object, FROM_KEY, &id)?;
+        let to = optional_str(object, TO_KEY, &id)?;
+        let key = optional_str(object, ENTITY_KEY, &id)?;
+        let status = optional_str(object, STATUS_KEY, &id)?;
+        let labels = string_array(object, LABEL_KEY, &id)?;
+        let evidence_refs = string_array(object, EVIDENCE_KEY, &id)?;
+
+        let temporal = Bitemporal {
+            valid_from: optional_str(object, VALID_FROM_KEY, &id)?,
+            valid_to: optional_str(object, VALID_TO_KEY, &id)?,
+            tx_from: optional_str(object, TX_FROM_KEY, &id)?,
+            tx_to: optional_str(object, TX_TO_KEY, &id)?,
+        };
+
+        let span = match object.get(SPAN_KEY) {
+            None => None,
+            Some(value) => Some(serde_json::from_value::<SourceSpan>(value.clone()).map_err(|e| {
+                unsupported(
+                    format!("节点 {id} 的 {SPAN_KEY} 不合法：{e}"),
+                    "span 需要 file / line / column（可选 len）",
+                )
+                .with_subject(id.clone())
+            })?),
+        };
+
+        // 其余键都是属性；保留谓词已在上面取走，所以这里只可能撞上「本 kind 不支持」的保留谓词。
+        let reserved = super::RESERVED_NODE_KEYS;
+        let mut properties = BTreeMap::new();
+        for (name, value) in object {
+            if reserved.contains(&name.as_str()) {
+                continue;
+            }
+            if name.starts_with('@') {
+                return Err(unsupported(
+                    format!("节点 {id} 出现未知 JSON-LD 关键字 {name}"),
+                    "只认 @id / @type；其余 @ 关键字本实现无法还原，不静默丢弃",
+                )
+                .with_subject(id));
+            }
+            if name.starts_with("onto:") || name.starts_with("prov:") || name.starts_with("xsd:") {
+                return Err(unsupported(
+                    format!("节点 {id} 出现未知保留谓词 {name}"),
+                    "本实现不认识的 onto:/prov:/xsd: 谓词不静默丢弃：删除它，或报给维护者新增映射",
+                )
+                .with_subject(id));
+            }
+            properties.insert(name.clone(), value.clone());
+        }
+
+        match kind {
+            Kind::Entity => {
+                if from.is_some() || to.is_some() {
+                    return Err(unsupported(
+                        format!("节点 {id} 标为实体却带 {FROM_KEY}/{TO_KEY}"),
+                        format!("关系两端只写在 {KIND_RELATION} 节点上"),
+                    )
+                    .with_subject(id));
+                }
+            }
+            Kind::Relation => {
+                if from.is_none() || to.is_none() {
+                    return Err(unsupported(
+                        format!("关系节点 {id} 缺少 {FROM_KEY} 或 {TO_KEY}"),
+                        "关系节点必须同时给出两端标识",
+                    )
+                    .with_subject(id));
+                }
+                if key.is_some() || !labels.is_empty() || status.is_some() {
+                    return Err(unsupported(
+                        format!("关系节点 {id} 带 {ENTITY_KEY}/{LABEL_KEY}/{STATUS_KEY}，v1 关系无这些字段"),
+                        "这些字段只属于实体；请从关系节点删掉，或把它改成实体",
+                    )
+                    .with_subject(id));
+                }
+            }
+        }
+
+        Ok(Self {
+            id,
+            type_name,
+            kind,
+            from,
+            to,
+            key,
+            labels,
+            status,
+            evidence_refs,
+            properties,
+            temporal,
+            span,
+        })
+    }
+
+    fn to_entity(&self) -> Result<Entity, OntoError> {
+        let mut entity = Entity::new(self.id.clone(), self.type_name.clone());
+        entity.key = self.key.clone();
+        entity.labels = self.labels.clone();
+        entity.status = self.status.clone();
+        entity.evidence_refs = self.evidence_refs.clone();
+        entity.properties = self.properties.clone();
+        entity.temporal = self.temporal.clone();
+        entity.span = self.span.clone();
+        Ok(entity)
+    }
+
+    fn to_relation(&self) -> Result<RelationInstance, OntoError> {
+        let (Some(from), Some(to)) = (self.from.as_ref(), self.to.as_ref()) else {
+            return Err(unsupported(
+                format!("关系节点 {} 缺少端点", self.id),
+                "关系节点必须同时给出两端标识",
+            )
+            .with_subject(self.id.clone()));
+        };
+        let mut relation = RelationInstance::new(
+            self.id.clone(),
+            self.type_name.clone(),
+            from.clone(),
+            to.clone(),
+        );
+        relation.properties = self.properties.clone();
+        relation.evidence_refs = self.evidence_refs.clone();
+        relation.temporal = self.temporal.clone();
+        relation.span = self.span.clone();
+        Ok(relation)
+    }
+}
+
+fn parse_schema(value: &Value) -> Result<Schema, OntoError> {
+    const KEYS: &[&str] = &[
+        "defaultNamespace",
+        "namespaces",
+        "types",
+        "relations",
+        "constraints",
+    ];
+    let object = value.as_object().ok_or_else(|| {
+        unsupported(format!("{SCHEMA_KEY} 必须是对象"), "从导出结果重新生成 schema 段")
+    })?;
+    for key in object.keys() {
+        if !KEYS.contains(&key.as_str()) {
+            return Err(unsupported(
+                format!("{SCHEMA_KEY} 出现未知成员 {key}"),
+                format!("只认 {}", KEYS.join(" / ")),
+            ));
+        }
+    }
+
+    let default_namespace = required_str(object, "defaultNamespace", SCHEMA_KEY)?;
+    let mut schema = Schema::new(default_namespace);
+
+    for item in objects(object, "namespaces", SCHEMA_KEY)? {
+        let namespace = Namespace::new(
+            required_str(item, "id", "namespace")?,
+            required_str(item, "prefix", "namespace")?,
+            required_str(item, "iriBase", "namespace")?,
+        );
+        if schema.namespace(&namespace.prefix).is_some() {
+            return Err(unsupported(
+                format!("命名空间前缀 {} 重复", namespace.prefix),
+                "同一前缀只能声明一次；合并重复声明后再导入",
+            )
+            .with_subject(namespace.id));
+        }
+        schema.add_namespace(namespace);
+    }
+
+    for item in objects(object, "types", SCHEMA_KEY)? {
+        let id = required_str(item, "id", "type")?;
+        let name = required_str(item, "name", &format!("类型 {id}"))?;
+        let kind_text = required_str(item, "kind", &format!("类型 {id}"))?;
+        let kind = TypeKind::parse(&kind_text).ok_or_else(|| {
+            unsupported(
+                format!("类型 {id} 的 kind = {kind_text} 不是已知取值"),
+                "kind 只能是 entity / relation / event / state",
+            )
+            .with_subject(id.clone())
+        })?;
+        let mut def = TypeDef::new(id.clone(), name, kind);
+        def.label = optional_str(item, "label", &id)?;
+        def.description = optional_str(item, "description", &id)?;
+        def.parent = optional_str(item, "parent", &id)?;
+        def.is_abstract = optional_bool(item, "abstract", &id)?.unwrap_or(false);
+        if schema.resolve_type(&def.id).is_some() {
+            return Err(unsupported(
+                format!("类型 {id} 重复声明"),
+                "同一限定名只能声明一次；合并重复声明后再导入",
+            )
+            .with_subject(id));
+        }
+        schema.add_type(def);
+    }
+
+    for item in objects(object, "relations", SCHEMA_KEY)? {
+        let id = required_str(item, "id", "relation")?;
+        let mut def = RelationDef::new(
+            id.clone(),
+            required_str(item, "name", &format!("关系 {id}"))?,
+            required_str(item, "fromType", &format!("关系 {id}"))?,
+            required_str(item, "toType", &format!("关系 {id}"))?,
+        );
+        def.src_card = parse_cardinality(item, "srcCard", &id)?;
+        def.dst_card = parse_cardinality(item, "dstCard", &id)?;
+        def.acyclic = optional_bool(item, "acyclic", &id)?.unwrap_or(false);
+        def.inverse = optional_str(item, "inverse", &id)?;
+        if schema.resolve_relation(&def.id).is_some() {
+            return Err(unsupported(
+                format!("关系 {id} 重复声明"),
+                "同一限定名只能声明一次；合并重复声明后再导入",
+            )
+            .with_subject(id));
+        }
+        schema.add_relation(def);
+    }
+
+    let mut seen_constraints: BTreeMap<String, ()> = BTreeMap::new();
+    for item in objects(object, "constraints", SCHEMA_KEY)? {
+        let id = required_str(item, "id", "constraint")?;
+        let kind_text = required_str(item, "kind", &format!("约束 {id}"))?;
+        let kind = ConstraintKind::parse(&kind_text).ok_or_else(|| {
+            unsupported(
+                format!("约束 {id} 的 kind = {kind_text} 不是已知谓词"),
+                "谓词见 02 §4.2（require / unique / range / enum / regex / acyclic / disjoint / cardinality / no_overlap）",
+            )
+            .with_subject(id.clone())
+        })?;
+        let mut def = ConstraintDef::new(
+            id.clone(),
+            kind,
+            required_str(item, "target", &format!("约束 {id}"))?,
+        );
+        def.params = string_array(item, "params", &id)?;
+        let severity_text = required_str(item, "severity", &format!("约束 {id}"))?;
+        def.severity = Severity::parse(&severity_text).ok_or_else(|| {
+            unsupported(
+                format!("约束 {id} 的 severity = {severity_text} 不是已知级别"),
+                "severity 只能是 error / warning / info",
+            )
+            .with_subject(id.clone())
+        })?;
+        def.message = required_str(item, "message", &format!("约束 {id}"))?;
+        if seen_constraints.insert(def.id.clone(), ()).is_some() {
+            return Err(unsupported(
+                format!("约束 {id} 重复声明"),
+                "同一约束标识只能声明一次",
+            )
+            .with_subject(id));
+        }
+        schema.add_constraint(def);
+    }
+
+    Ok(schema)
+}
+
+fn parse_cardinality(
+    object: &Map<String, Value>,
+    key: &str,
+    subject: &str,
+) -> Result<Cardinality, OntoError> {
+    let text = required_str(object, key, &format!("关系 {subject}"))?;
+    Cardinality::parse(&text).ok_or_else(|| {
+        unsupported(
+            format!("关系 {subject} 的 {key} = {text} 不是合法基数"),
+            "基数写法为 min..max 或 min..*，且 min <= max",
+        )
+        .with_subject(subject.to_owned())
+    })
+}
+
+fn required_str(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<String, OntoError> {
+    match object.get(key) {
+        Some(Value::String(text)) => Ok(text.clone()),
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是字符串"),
+            "从导出结果重新生成，不要手工改类型",
+        )),
+        None => Err(unsupported(
+            format!("{what} 缺少必填成员 {key}"),
+            "该成员由导出器写出，缺失即无法还原；请从导出结果重新生成",
+        )),
+    }
+}
+
+fn optional_str(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Option<String>, OntoError> {
+    match object.get(key) {
+        // `null` 与「没有这个键」同义：都表示未声明（导出器对 None 字段写 null）。
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是字符串"),
+            "从导出结果重新生成，不要手工改类型",
+        )),
+    }
+}
+
+fn optional_bool(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Option<bool>, OntoError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(flag)) => Ok(Some(*flag)),
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是布尔值"),
+            "从导出结果重新生成，不要手工改类型",
+        )),
+    }
+}
+
+fn string_array(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Vec<String>, OntoError> {
+    match object.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str().map(str::to_owned).ok_or_else(|| {
+                    unsupported(
+                        format!("{what} 的 {key} 只能包含字符串"),
+                        "从导出结果重新生成，不要手工改类型",
+                    )
+                })
+            })
+            .collect(),
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是数组"),
+            "从导出结果重新生成，不要手工改类型",
+        )),
+    }
+}
+
+fn objects<'a>(
+    object: &'a Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Vec<&'a Map<String, Value>>, OntoError> {
+    match object.get(key) {
+        None => Ok(Vec::new()),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_object().ok_or_else(|| {
+                    unsupported(
+                        format!("{what} 的 {key} 里每项必须是对象"),
+                        "从导出结果重新生成，不要手工改结构",
+                    )
+                })
+            })
+            .collect(),
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是数组"),
+            "从导出结果重新生成，不要手工改结构",
+        )),
+    }
+}

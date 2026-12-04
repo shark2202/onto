@@ -4,3 +4,8 @@ version.workspace = true
 edition.workspace = true
 
 [dependencies]
+onto-core = { path = "../onto-core" }
+serde_json = "1"
+
+[dev-dependencies]
+serde_json = "1"
