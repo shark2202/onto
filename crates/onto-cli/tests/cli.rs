@@ -425,3 +425,206 @@ fn human_output_carries_code_span_and_hint() {
     assert!(stdout.contains("hint:"));
     let _ = fs::remove_dir_all(&root);
 }
+
+// ---------------------------------------------------------------------------
+// spec --json（03 §2.1、§八）：语言参考 + 码表的机读准绳（AC-15/S4 依赖）
+// ---------------------------------------------------------------------------
+
+/// 从 03 §四 解析诊断码表（与 `tools/acceptance/check.py` 同一口径，不手抄码）。
+fn spec_codes_03() -> Vec<String> {
+    let text = fs::read_to_string(repo_root().join("03-接口与命令.md")).expect("读 03 规格");
+    let mut codes = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("| `ONTO-") else {
+            continue;
+        };
+        let Some((head, _)) = rest.split_once('`') else {
+            continue;
+        };
+        codes.push(format!("ONTO-{head}"));
+    }
+    codes.sort();
+    codes.dedup();
+    codes
+}
+
+#[test]
+fn spec_json_lists_the_whole_code_table_and_every_emitted_code() {
+    let root = temp_root("spec");
+    let (rc, spec_stdout, _) = run(&root, &["spec", "--json"]);
+    assert_eq!(rc, 0, "spec --json 必须退出 0：{spec_stdout}");
+    let env = envelope(&spec_stdout);
+    assert_eq!(env["ok"], Value::Bool(true));
+    assert!(codes_of(&env).is_empty(), "spec 不该有诊断");
+
+    let listed: Vec<String> = env["data"]["codes"]["table"]
+        .as_array()
+        .expect("data.codes.table 必须是数组")
+        .iter()
+        .map(|e| e["code"].as_str().unwrap().to_string())
+        .collect();
+    // 03 §4 全表：规格里的每一条都必须在 spec 输出里（码表与文档一致）
+    let want = spec_codes_03();
+    assert!(!want.is_empty(), "03 §4 未解析到任何码 —— 规格格式变了");
+    for code in &want {
+        assert!(listed.contains(code), "onto spec 漏了 {code}");
+    }
+    assert_eq!(listed.len(), want.len(), "spec 码表与 03 §4 条数不一致");
+    assert_eq!(env["data"]["codes"]["families"].as_array().unwrap().len(), 18);
+
+    // 实跑报出的码必须都能查到（03 §八：spec 是机读准绳）
+    let (code, stdout, _) = run(
+        &repo_root(),
+        &["validate", "--json", "tests/fixtures/invalid/multi-code.onto"],
+    );
+    assert_eq!(code, 1);
+    for emitted in codes_of(&envelope(&stdout)) {
+        assert!(listed.contains(&emitted), "实跑报出的 {emitted} 不在 spec 码表里");
+    }
+
+    // 语言参考摘要不能是空壳
+    let keywords = env["data"]["language"]["keywords"].as_array().unwrap();
+    assert!(keywords.len() >= 8, "03 §6.1 有 8 个关键字");
+
+    // 两次运行字节相同（R4）
+    let (_, spec_again, _) = run(&root, &["spec", "--json"]);
+    let (_, spec_first, _) = run(&root, &["spec", "--json"]);
+    assert_eq!(spec_first, spec_again, "spec 输出必须逐字节确定");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn spec_rejects_unimplemented_gbnf_instead_of_silently_ignoring() {
+    let root = temp_root("spec-gbnf");
+    let (code, stdout, stderr) = run(&root, &["spec", "--gbnf"]);
+    assert_eq!(code, 2, "未实现参数是用法错误");
+    assert!(stdout.is_empty());
+    assert!(stderr.contains("--gbnf"), "提示必须点名参数：{stderr}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-07：eval 按扩展名识别 .jsonld 回读，节点/边/标识集合与源一致（03 §2.1、04 §3.2）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn ac07_eval_reads_jsonld_and_is_isomorphic_with_the_source() {
+    let root = temp_root("ac07");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    let (code, stdout, _) = run(
+        &root,
+        &["export", "--json", "--format", "jsonld", "--out", "a.jsonld", "model.onto"],
+    );
+    assert_eq!(code, 0, "导出必须成功：{stdout}");
+    assert!(root.join("a.jsonld").is_file());
+
+    // 源模型：记录标识集合与规范快照
+    let (code, src_stdout, _) = run(&root, &["eval", "--json", "--out", "src.snap", "model.onto"]);
+    assert_eq!(code, 0, "{src_stdout}");
+    let src = envelope(&src_stdout);
+
+    // 回读：不给 --level 也不该有 error；退出码 0（04 §12.1 AC-07「成功即空诊断」）
+    let (code, rt_stdout, _) = run(&root, &["eval", "--json", "--out", "rt.snap", "a.jsonld"]);
+    assert_eq!(code, 0, "回读必须退出 0：{rt_stdout}");
+    let rt = envelope(&rt_stdout);
+    assert_eq!(rt["data"]["format"], "jsonld", "回读要标出它读的是 JSON-LD");
+    assert_eq!(src["data"]["format"], "onto");
+    assert_eq!(rt["data"]["source"], "a.jsonld");
+    assert!(codes_of(&rt).is_empty(), "回读的成功路径不该有诊断");
+
+    // 04 §3.2：节点集合（按标识）、边集合（按 from,type,to）、类型集合逐项相等
+    assert_eq!(
+        src["data"]["identity"], rt["data"]["identity"],
+        "回读后标识集合必须与源一致"
+    );
+    assert_eq!(
+        src["data"]["counts"]["entities"], rt["data"]["counts"]["entities"]
+    );
+    assert_eq!(
+        src["data"]["counts"]["relations"], rt["data"]["counts"]["relations"]
+    );
+    assert_eq!(src["data"]["counts"]["types"], rt["data"]["counts"]["types"]);
+
+    // 「每个节点的类型与属性值」「双时态字段」：规范快照里的整段必须逐字节相同
+    let src_snapshot: Value = serde_json::from_slice(&fs::read(root.join("src.snap")).unwrap()).unwrap();
+    let rt_snapshot: Value = serde_json::from_slice(&fs::read(root.join("rt.snap")).unwrap()).unwrap();
+    assert_eq!(
+        src_snapshot["model"]["entities"], rt_snapshot["model"]["entities"],
+        "节点（含类型、属性值、双时态字段）必须逐字相同"
+    );
+    assert_eq!(
+        src_snapshot["model"]["relations"], rt_snapshot["model"]["relations"],
+        "边（含属性与双时态字段）必须逐字相同"
+    );
+
+    // 两次回读字节相同（R4）
+    let (_, again, _) = run(&root, &["eval", "--json", "--out", "rt2.snap", "a.jsonld"]);
+    let rt2 = envelope(&again);
+    assert_eq!(rt["data"]["snapshot_hash"], rt2["data"]["snapshot_hash"]);
+
+    // 回读路径同样受沙箱约束：越界 --out 仍报 SEC-001 且不写
+    let (code, stdout, _) = run(&root, &["eval", "--json", "--out", "../escape.snap", "a.jsonld"]);
+    assert_eq!(code, 5);
+    assert_eq!(codes_of(&envelope(&stdout)), vec!["ONTO-SEC-001".to_string()]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn eval_rejects_jsonld_that_is_not_a_self_exported_document() {
+    let root = temp_root("jsonld-dirty");
+    fs::write(root.join("broken.jsonld"), br#"{ "@context": {} }"#).unwrap();
+    let (code, stdout, _) = run(&root, &["eval", "--json", "broken.jsonld"]);
+    assert_eq!(code, 1, "回读失败必须非 0：{stdout}");
+    let codes = codes_of(&envelope(&stdout));
+    assert!(
+        codes.iter().any(|c| c == "ONTO-EXPORT-001" || c == "ONTO-PARSE-001"),
+        "回读不可还原要报已列码，不许静默成功：{codes:?}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 显示级别（03 §2.3）：默认只显示 error，warning/info 需 --level
+// ---------------------------------------------------------------------------
+
+#[test]
+fn default_display_level_is_error_and_does_not_change_exit_codes() {
+    let root = temp_root("level");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    // 默认：v1 的 LINT-008 是 info（05 Q-14），默认不显示；退出码仍是 0
+    let (code, stdout, _) = run(&root, &["lint", "--json", "model.onto"]);
+    assert_eq!(code, 0);
+    assert!(
+        codes_of(&envelope(&stdout)).is_empty(),
+        "默认级别下不得输出 info/warning：{}",
+        stdout
+    );
+    // 人读输出同样不显示 info
+    let (code, human, _) = run(&root, &["lint", "model.onto"]);
+    assert_eq!(code, 0);
+    assert!(!human.contains("ONTO-LINT-008"), "人读输出默认也不显示 info：{human}");
+
+    // --level info 才显示（数量 >0 才算真的过滤掉了东西）
+    let (code, stdout, _) = run(&root, &["lint", "--json", "--level", "info", "model.onto"]);
+    assert_eq!(code, 0);
+    assert!(!codes_of(&envelope(&stdout)).is_empty(), "info 级应被 --level info 保留");
+
+    // --level error 显式等于默认
+    let (code, stdout, _) = run(&root, &["lint", "--json", "--level", "error", "model.onto"]);
+    assert_eq!(code, 0);
+    assert!(codes_of(&envelope(&stdout)).is_empty());
+
+    // 过滤不改退出码：error 级在默认级别下仍然可见且退出 1
+    copy_fixture(&root, "invalid/dangling-ref.onto", "dangling.onto");
+    let (code, stdout, _) = run(&root, &["lint", "--json", "dangling.onto"]);
+    assert_eq!(code, 1);
+    assert!(codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-REF-001"));
+
+    // 非法级别取值：用法错误（不静默当默认）
+    let (code, _, stderr) = run(&root, &["lint", "--level", "verbose", "model.onto"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--level"));
+    let _ = fs::remove_dir_all(&root);
+}
