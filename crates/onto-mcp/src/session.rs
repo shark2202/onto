@@ -588,6 +588,38 @@ impl Session {
     }
 
     // -----------------------------------------------------------------------
+    // OWL 2 五工具（03 §5、02 §19.7 双入口）
+    // -----------------------------------------------------------------------
+    //
+    // 五个都是一次「读文件 → 调库函数 → 拼信封」，**没有会话状态**（不写快照、不碰事务）。
+    // 实现在 `src/owl.rs`：那里只有库函数调用，没有一行结构检查（04 AC-30 同源）。
+
+    /// `owl_import`：读入 OWL 2 本体并给出公理计数。
+    pub fn owl_import(&mut self, args: &Value) -> Envelope {
+        crate::owl::import(&self.sandbox, args)
+    }
+
+    /// `owl_export`：把本体写回文件，返回字节数与 `sha256`。
+    pub fn owl_export(&mut self, args: &Value) -> Envelope {
+        crate::owl::export(&self.sandbox, args)
+    }
+
+    /// `owl_check`：DL 结构校验（5 类，不推理）。
+    pub fn owl_check(&mut self, args: &Value) -> Envelope {
+        crate::owl::check(&self.sandbox, args)
+    }
+
+    /// `owl_profile`：profile 语法片段判定（只判语法，不判蕴含）。
+    pub fn owl_profile(&mut self, args: &Value) -> Envelope {
+        crate::owl::profile_of(&self.sandbox, args)
+    }
+
+    /// `owl_render`：类层次 / 属性矩阵只读视图。
+    pub fn owl_render(&mut self, args: &Value) -> Envelope {
+        crate::owl::render(&self.sandbox, args)
+    }
+
+    // -----------------------------------------------------------------------
     // 内部
     // -----------------------------------------------------------------------
 
@@ -743,12 +775,12 @@ fn validate_tx_id(id: &str) -> Result<(), OntoError> {
 }
 
 /// 工具参数校验：类型不对、缺必填、出现未知键，都报 `ONTO-MCP-001`（03 §5.6）。
-struct Params<'a> {
+pub(crate) struct Params<'a> {
     object: &'a serde_json::Map<String, Value>,
 }
 
 impl<'a> Params<'a> {
-    fn new(args: &'a Value) -> Result<Self, Diagnostic> {
+    pub(crate) fn new(args: &'a Value) -> Result<Self, Diagnostic> {
         match args.as_object() {
             Some(object) => Ok(Self { object }),
             None if args.is_null() => Err(missing_args()),
@@ -760,7 +792,7 @@ impl<'a> Params<'a> {
         }
     }
 
-    fn string(&self, key: &str) -> Result<Option<String>, Diagnostic> {
+    pub(crate) fn string(&self, key: &str) -> Result<Option<String>, Diagnostic> {
         match self.object.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::String(text)) => Ok(Some(text.clone())),
@@ -771,14 +803,14 @@ impl<'a> Params<'a> {
         }
     }
 
-    fn required_string(&self, key: &str) -> Result<String, Diagnostic> {
+    pub(crate) fn required_string(&self, key: &str) -> Result<String, Diagnostic> {
         self.string(key)?.ok_or_else(|| {
             Diagnostic::error(codes::MCP_001, format!("缺必填参数 `{key}`"))
                 .with_hint("见 `tools/list` 的 `inputSchema.required`")
         })
     }
 
-    fn string_array(&self, key: &str) -> Result<Option<Vec<String>>, Diagnostic> {
+    pub(crate) fn string_array(&self, key: &str) -> Result<Option<Vec<String>>, Diagnostic> {
         match self.object.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Array(items)) => {
@@ -806,7 +838,7 @@ impl<'a> Params<'a> {
         }
     }
 
-    fn boolean(&self, key: &str) -> Result<Option<bool>, Diagnostic> {
+    pub(crate) fn boolean(&self, key: &str) -> Result<Option<bool>, Diagnostic> {
         match self.object.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Bool(value)) => Ok(Some(*value)),
@@ -817,7 +849,7 @@ impl<'a> Params<'a> {
         }
     }
 
-    fn unsigned(&self, key: &str) -> Result<Option<u64>, Diagnostic> {
+    pub(crate) fn unsigned(&self, key: &str) -> Result<Option<u64>, Diagnostic> {
         match self.object.get(key) {
             None | Some(Value::Null) => Ok(None),
             Some(Value::Number(number)) => match number.as_u64() {
@@ -835,7 +867,7 @@ impl<'a> Params<'a> {
     }
 
     /// 未知键报错（`additionalProperties: false` 的运行时对应项）——R4：不静默忽略。
-    fn reject_unknown(&self, allowed: &[&str]) -> Result<(), Diagnostic> {
+    pub(crate) fn reject_unknown(&self, allowed: &[&str]) -> Result<(), Diagnostic> {
         for key in self.object.keys() {
             if !allowed.contains(&key.as_str()) {
                 return Err(Diagnostic::error(

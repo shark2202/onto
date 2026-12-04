@@ -13,4 +13,6 @@ path = "src/main.rs"
 onto-core = { path = "../onto-core" }
 onto-lang = { path = "../onto-lang" }
 onto-export = { path = "../onto-export" }
+onto-owl = { path = "../onto-owl" }
+onto-render = { path = "../onto-render" }
 serde_json = "1"

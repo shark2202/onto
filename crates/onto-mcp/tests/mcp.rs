@@ -1,4 +1,10 @@
-//! AC-12 的端到端用例：真的起 `onto-mcp` 进程，走 stdio，按 JSON-RPC 调用五个工具。
+//! AC-12 的端到端用例：真的起 `onto-mcp` 进程，走 stdio，按 JSON-RPC 调用工具。
+//!
+//! 工具面 = 属性图五工具（`eval`/`inspect`/`tx`/`query`/`export`）+ OWL 2 五工具
+//! （`owl_import`/`owl_export`/`owl_check`/`owl_profile`/`owl_render`，03 §5、02 §19.7）。
+//! OWL 侧的**同源**判据（04 AC-30）在 `#[cfg(test)] mod owl_tools` 之外的最后一节：
+//! 同一份文件既走 MCP 进程、也直调 `onto_owl` 库函数，两边的 `(code, severity, subject)`
+//! 必须逐条相等 —— 这一条证明「MCP 里没有另写检查」。
 //!
 //! 为什么是「真进程」而不是「直接调 handler」：本 crate 只有 `[[bin]]`，模块内的单测
 //! 测不出**帧层**行为（stdout 只出 JSON-RPC、坏帧不终止循环、退出码）。AC-12 判的是
@@ -202,10 +208,24 @@ fn 五个工具都返回结构化信封且_status_符合预期() {
     assert_eq!(budget, 1500);
     assert!(tokens <= budget, "schema {tokens} tokens 超预算 {budget}");
 
-    // tools/list：恰好五个工具，名字固定
+    // tools/list：恰好十个工具，名字与顺序固定（属性图五工具 + OWL 2 五工具）
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["eval", "inspect", "tx", "query", "export"]);
+    assert_eq!(
+        names,
+        [
+            "eval",
+            "inspect",
+            "tx",
+            "query",
+            "export",
+            "owl_import",
+            "owl_export",
+            "owl_check",
+            "owl_profile",
+            "owl_render"
+        ]
+    );
     for tool in tools {
         assert!(tool["inputSchema"].is_object());
     }
@@ -657,7 +677,7 @@ fn 四类非法输入都报_onto_mcp_001_且运行两次字节相同() {
         }
         // 最后 tools/list 仍然可用
         assert!(
-            responses[4]["result"]["tools"].as_array().is_some_and(|t| t.len() == 5),
+            responses[4]["result"]["tools"].as_array().is_some_and(|t| t.len() == 10),
             "非法输入之后 tools/list 必须仍然可用: {}",
             responses[4]
         );
@@ -698,4 +718,322 @@ fn external_sha256(bytes: &[u8]) -> String {
         }
     }
     panic!("本机既没有 shasum 也没有 sha256sum，无法外部复核摘要");
+}
+
+// ---------------------------------------------------------------------------
+// 10. OWL 2 五工具（03 §5 的「OWL 2 五工具」、02 §19.7 双入口、04 AC-30）
+// ---------------------------------------------------------------------------
+
+/// 干净的 OWL 2 本体：2 类 + 1 对象属性（domain/range）+ 1 数据属性 + 1 个体。
+const OWL_CLEAN: &str = r#"Prefix(:=<http://e/>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://e/clean>
+Declaration(Class(:A))
+Declaration(Class(:B))
+Declaration(ObjectProperty(:p))
+Declaration(DataProperty(:d))
+Declaration(NamedIndividual(:i))
+SubClassOf(:A :B)
+ObjectPropertyDomain(:p :A)
+ObjectPropertyRange(:p :B)
+DataPropertyDomain(:d :A)
+DataPropertyRange(:d xsd:integer)
+ClassAssertion(:A :i)
+)"#;
+
+/// 五类结构违规各命中至少一条（AC-26 的样本形状）。
+const OWL_BAD: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/bad>
+Declaration(Class(:Bird))
+Declaration(NamedIndividual(:Bird))
+Declaration(ObjectProperty(:partOf))
+TransitiveObjectProperty(:partOf)
+Declaration(Class(:Wing))
+Declaration(Class(:Whole))
+SubClassOf(:Wing ObjectAllValuesFrom(:partOf :Whole))
+Declaration(Class(:Cat))
+Declaration(Class(:Dog))
+DisjointClasses(:Cat :Dog)
+Declaration(NamedIndividual(:bob))
+ClassAssertion(:Cat :bob)
+ClassAssertion(:Dog :bob)
+Declaration(Class(:P))
+SubClassOf(:P ObjectIntersectionOf(ObjectMinCardinality(3 :partOf) ObjectMaxCardinality(1 :partOf)))
+SubClassOf(:Q :Ghost)
+)"#;
+
+fn write_model(root: &Path, name: &str, text: &str) -> String {
+    let dir = root.join("models");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(name), text).unwrap();
+    format!("models/{name}")
+}
+
+/// 五项工具都给出 03 §3.1 信封 + 契约里写的返回字段，且真的落了文件。
+#[test]
+fn owl_五工具都返回结构化信封且字段齐全() {
+    let root = temp_root("owl-five");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let frames = vec![
+        request(1, "initialize", json!({})),
+        tool_call(2, "owl_import", json!({ "path": path })),
+        tool_call(3, "owl_export", json!({ "path": path })),
+        tool_call(4, "owl_check", json!({ "path": path })),
+        tool_call(5, "owl_profile", json!({ "path": path })),
+        tool_call(6, "owl_render", json!({ "view": "class-hierarchy", "path": path })),
+        tool_call(7, "owl_render", json!({ "view": "property-matrix", "path": path })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    assert_eq!(responses.len(), frames.len());
+
+    // initialize：预算计数仍是 AC-12 的那个数（十个工具也没超）。
+    let tokens = responses[0]["result"]["_meta"]["schema_tokens"].as_u64().unwrap();
+    assert!(tokens <= 1500, "schema_tokens={tokens}");
+
+    let import = envelope(&responses[1]);
+    assert_eq!(import["ok"], json!(true), "{import}");
+    let data = &import["data"];
+    assert_eq!(data["iri"], json!("http://e/clean"));
+    assert_eq!(data["format"], json!("functional"));
+    assert_eq!(data["path"], json!(path));
+    assert_eq!(data["axioms"], json!(11), "公理计数必须给（03 §5 表格）: {data}");
+    assert_eq!(data["classes"], json!(2));
+    assert_eq!(data["object_properties"], json!(1));
+    assert_eq!(data["data_properties"], json!(1));
+    assert_eq!(data["named_individuals"], json!(1));
+
+    let export = envelope(&responses[2]);
+    assert_eq!(export["ok"], json!(true), "{export}");
+    let out = export["data"]["out"].as_str().unwrap().to_string();
+    assert_eq!(out, "out/model.ofn");
+    let written = fs::read(root.join(&out)).unwrap();
+    assert_eq!(export["data"]["bytes"], json!(written.len()));
+    // AC-28 的同款做法：哈希由**系统工具**复核，不拿自己的实现给自己背书。
+    assert_eq!(
+        export["data"]["sha256"].as_str().unwrap(),
+        external_sha256(&written)
+    );
+
+    let check = envelope(&responses[3]);
+    assert_eq!(check["ok"], json!(true), "{check}");
+    assert_eq!(check["diagnostics"], json!([]));
+    assert_eq!(check["data"]["clean"], json!(true));
+    let counts = check["data"]["counts"].as_object().unwrap();
+    assert_eq!(counts.len(), 5, "五类各给一个计数: {counts:?}");
+    for kind in [
+        "non-simple-property",
+        "punning",
+        "disjoint-classes-conflict",
+        "cardinality",
+        "undeclared-iri",
+    ] {
+        assert!(counts.contains_key(kind), "缺类别 `{kind}`: {counts:?}");
+    }
+
+    let profile = envelope(&responses[4]);
+    assert_eq!(profile["ok"], json!(true), "{profile}");
+    assert_eq!(profile["data"]["profile"], json!("EL"));
+    // AC-27：输出里必须显式写「只判语法，不判蕴含」。
+    let notice = profile["data"]["scope_notice"].as_str().unwrap();
+    assert!(notice.contains("只判语法"), "scope_notice={notice}");
+    assert!(notice.contains("不判蕴含"), "scope_notice={notice}");
+
+    for index in [5, 6] {
+        let render = envelope(&responses[index]);
+        assert_eq!(render["ok"], json!(true), "{render}");
+        assert!(render["data"]["stats"]["nodes"].as_u64().unwrap() >= 1);
+        let svg = fs::read(root.join(render["data"]["out"].as_str().unwrap())).unwrap();
+        assert_eq!(render["data"]["bytes"], json!(svg.len()));
+        assert_eq!(
+            render["data"]["sha256"].as_str().unwrap(),
+            external_sha256(&svg)
+        );
+        let text = String::from_utf8(svg).unwrap();
+        assert!(text.starts_with("<svg"), "必须是 SVG: {}", &text[..40.min(text.len())]);
+    }
+    // 两个视图的输出文件不同名（否则后一个会覆盖前一个）。
+    assert_ne!(
+        responses[5]["result"]["structuredContent"]["data"]["out"],
+        responses[6]["result"]["structuredContent"]["data"]["out"]
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// AC-30 的 MCP 侧判据：**同一份文件**既走 MCP 进程、也直调 `onto_owl` 库函数，
+/// 两边的诊断三元组必须逐条相等 —— 这证明 MCP 里没有另写一套检查。
+#[test]
+fn owl_check_与库函数给出同一诊断集合() {
+    let root = temp_root("owl-same");
+    let path = write_model(&root, "bad.ofn", OWL_BAD);
+
+    // 直调库函数（与 CLI 契约里"只调库函数"是同一次调用）。
+    let text = fs::read_to_string(root.join(&path)).unwrap();
+    let options = onto_owl::syntax::ReadOptions { require_declared: false };
+    let ontology = onto_owl::syntax::read_functional_with_options(&text, &path, &options)
+        .expect("样本必须能被 Functional Syntax 读入");
+    let report = onto_owl::check::check_report(&ontology);
+    let expected: Vec<Value> = report
+        .violations
+        .iter()
+        .map(|violation| {
+            json!({
+                "code": violation.diagnostic.code,
+                "severity": violation.diagnostic.severity,
+                "subject": violation.diagnostic.subject,
+            })
+        })
+        .collect();
+    assert_eq!(expected.len(), report.violations.len());
+    // 五类都要有（样本形状正确性自检；否则"两边相等"可能只是两边都空）。
+    let kinds: Vec<&str> = report.kinds().into_iter().map(|k| k.as_str()).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            "non-simple-property",
+            "punning",
+            "disjoint-classes-conflict",
+            "cardinality",
+            "undeclared-iri"
+        ],
+        "样本必须五类各命中一条"
+    );
+
+    let run = run_in(
+        &root,
+        &[tool_call(1, "owl_check", json!({ "path": path }))],
+        &[],
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    let check = envelope(&responses[0]);
+    assert_eq!(check["ok"], json!(false), "结构违规必须让信封 ok=false: {check}");
+    let actual: Vec<Value> = check["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|diagnostic| {
+            json!({
+                "code": diagnostic["code"],
+                "severity": diagnostic["severity"],
+                "subject": diagnostic["subject"],
+            })
+        })
+        .collect();
+    // 有序逐条相等（AC-30 判的是有序集合，这里比更严）。
+    assert_eq!(actual, expected, "MCP 与库函数的诊断集合分叉了");
+    // 每条都要带 subject 与 hint（03 §5 表格：每类带 subject/hint）。
+    for diagnostic in check["diagnostics"].as_array().unwrap() {
+        assert!(diagnostic["subject"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(diagnostic["hint"].as_str().is_some_and(|s| !s.trim().is_empty()));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 推理工具**不存在**（NG-01）：调用 `owl_reason` 只得到「未知工具」，且不影响服务。
+#[test]
+fn 推理工具不存在且未知工具不崩服务() {
+    let root = temp_root("owl-noreason");
+    let frames = vec![
+        tool_call(1, "owl_reason", json!({ "path": "models/clean.ofn" })),
+        tool_call(2, "classify", json!({})),
+        tool_call(3, "consistency", json!({})),
+        request(4, "tools/list", json!({})),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    for index in [0, 1, 2] {
+        let data = error_envelope(&responses[index]);
+        assert_eq!(code_of(data), Some("ONTO-MCP-001"));
+        let hint = data["diagnostics"][0]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("owl_check"), "hint 必须列出可用工具: {hint}");
+    }
+    let names: Vec<String> = responses[3]["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_string())
+        .collect();
+    for forbidden in ["owl_reason", "classify", "consistency"] {
+        assert!(!names.iter().any(|n| n == forbidden), "不许有 `{forbidden}`: {names:?}");
+    }
+    assert_eq!(names.len(), 10, "工具面必须恰好十个: {names:?}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 非法输入：越界路径 / 未知格式 / 未知视图 / 缺参数，全部是参数层错误且**零写入**。
+#[test]
+fn owl_非法参数报_mcp_001_且越界不写字节() {
+    let root = temp_root("owl-bad-args");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let frames = vec![
+        tool_call(1, "owl_import", json!({ "path": "../../etc/passwd" })),
+        tool_call(2, "owl_export", json!({ "path": path, "format": "rdfxml" })),
+        tool_call(
+            3,
+            "owl_export",
+            json!({ "path": path, "format": "functional", "out": "../../escape.ofn" }),
+        ),
+        tool_call(4, "owl_render", json!({ "view": "schema", "path": path })),
+        tool_call(5, "owl_render", json!({ "view": "class-hierarchy" })),
+        tool_call(6, "owl_check", json!({ "path": path, "strict": true })),
+        request(7, "tools/list", json!({})),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    // 1: 越界路径 ⇒ 参数层？不，越界是**执行期**错误（SEC-001），留在 result + isError。
+    let escaped = envelope(&responses[0]);
+    assert_eq!(escaped["ok"], json!(false));
+    assert_eq!(code_of(escaped), Some("ONTO-SEC-001"));
+    // 2 与 6: 参数层错误（未知格式 / 未知参数），走 JSON-RPC error + error.data 信封。
+    for index in [1, 5] {
+        let data = error_envelope(&responses[index]);
+        assert_eq!(code_of(data), Some("ONTO-MCP-001"), "{}", responses[index]);
+    }
+    // 3: 越界 out ⇒ 执行期 SEC-001，且沙箱外不出现文件。
+    let escape_out = envelope(&responses[2]);
+    assert_eq!(code_of(escape_out), Some("ONTO-SEC-001"));
+    assert!(!root.join("../../escape.ofn").exists());
+    // 4: 未知视图 ⇒ 参数层错误。
+    let bad_view = error_envelope(&responses[3]);
+    let message = bad_view["diagnostics"][0]["message"].as_str().unwrap();
+    assert!(message.contains("class-hierarchy"), "message={message}");
+    // 服务没坏
+    assert_eq!(responses[6]["result"]["tools"].as_array().unwrap().len(), 10);
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// AC-28 的 MCP 侧判据：两个视图各跑两次（**两个独立进程**），`sha256` 必须相同。
+#[test]
+fn owl_render_两次运行哈希相同且无绝对路径() {
+    let root = temp_root("owl-render-twice");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let mut digests: Vec<(String, String)> = Vec::new();
+    for _ in 0..2 {
+        let frames = vec![
+            tool_call(1, "owl_render", json!({ "view": "class-hierarchy", "path": path })),
+            tool_call(2, "owl_render", json!({ "view": "property-matrix", "path": path })),
+        ];
+        let run = run_in(&root, &frames, &[]);
+        assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+        let responses = parse_responses(&run.stdout);
+        let first = envelope(&responses[0]);
+        let second = envelope(&responses[1]);
+        digests.push((
+            first["data"]["sha256"].as_str().unwrap().to_string(),
+            second["data"]["sha256"].as_str().unwrap().to_string(),
+        ));
+        // 产物里不出现绝对路径（03 §1.2）
+        let svg = fs::read(root.join(first["data"]["out"].as_str().unwrap())).unwrap();
+        let text = String::from_utf8(svg).unwrap();
+        assert!(!text.contains("/tmp/"), "SVG 不得含绝对路径");
+        assert!(!text.contains(root.to_str().unwrap()), "SVG 不得含 --root 绝对路径");
+    }
+    assert_eq!(digests[0].0, digests[1].0, "class-hierarchy 两次哈希必须相同");
+    assert_eq!(digests[0].1, digests[1].1, "property-matrix 两次哈希必须相同");
+    assert_ne!(digests[0].0, digests[0].1, "两个视图的产物不该相同");
+    let _ = fs::remove_dir_all(&root);
 }

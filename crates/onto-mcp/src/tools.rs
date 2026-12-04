@@ -1,4 +1,9 @@
-//! 五个工具的 JSON Schema 与**schema 预算**（03-接口与命令.md §5、02 第十三节、AC-12）。
+//! 十个工具的 JSON Schema 与**schema 预算**（03 §5、02 第十三节、02 §19.7、AC-12）。
+//!
+//! 工具面 = 属性图五工具（`eval`/`inspect`/`tx`/`query`/`export`）+ OWL 2 五工具
+//! （`owl_import`/`owl_export`/`owl_check`/`owl_profile`/`owl_render`，03 §5 的
+//! 「OWL 2 五工具」表）。**没有推理工具**（NG-01）：`owl_reason`/`classify`/`consistency`
+//! 不存在，也不得被加进来。
 //!
 //! 预算判据（AC-12）：「工具 schema 总量不超过 1500 tokens」。token 数是分词器相关的量，
 //! 为了让判据**可复跑、不随分词器版本漂移**，本模块把它定义成一条确定性的估算式：
@@ -17,7 +22,18 @@
 use serde_json::{json, Value};
 
 /// 工具名（顺序固定：与 03 §5 的小节顺序一致，改序就改文档）。
-pub const NAMES: [&str; 5] = ["eval", "inspect", "tx", "query", "export"];
+pub const NAMES: [&str; 10] = [
+    "eval",
+    "inspect",
+    "tx",
+    "query",
+    "export",
+    "owl_import",
+    "owl_export",
+    "owl_check",
+    "owl_profile",
+    "owl_render",
+];
 
 /// AC-12 的预算上限（tokens）。
 pub const SCHEMA_TOKEN_BUDGET: usize = 1500;
@@ -97,6 +113,71 @@ pub fn tools_json() -> Value {
                 "required": ["model_id", "format", "path"],
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "owl_import",
+            "description": "Read an OWL 2 Functional Syntax file; returns axiom counts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Ontology path under --root." },
+                    "format": { "type": "string", "enum": ["functional"] }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "owl_export",
+            "description": "Write the ontology as Functional Syntax; returns bytes and sha256.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Ontology path under --root." },
+                    "format": { "type": "string", "enum": ["functional"] },
+                    "out": { "type": "string" }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "owl_check",
+            "description": "DL structural checks (5 kinds). Violations are errors; no reasoning.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Ontology path under --root." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "owl_profile",
+            "description": "OWL 2 profile by syntax fragment only (EL/QL/RL/DL/Full); no entailment.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Ontology path under --root." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "owl_render",
+            "description": "Render a read-only OWL view to SVG; returns bytes and sha256.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "view": { "type": "string", "enum": ["class-hierarchy", "property-matrix"] },
+                    "path": { "type": "string", "description": "Ontology path under --root." },
+                    "out": { "type": "string" }
+                },
+                "required": ["view", "path"],
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -146,9 +227,9 @@ mod tests {
         println!("schema_tokens={count} (budget={SCHEMA_TOKEN_BUDGET})");
     }
 
-    /// 五个工具一个不多一个不少，且都带 inputSchema。
+    /// 十个工具一个不多一个不少，且都带 inputSchema；**不许有推理工具**（NG-01）。
     #[test]
-    fn 恰好五个工具且各有_input_schema() {
+    fn 恰好十个工具且各有_input_schema_且不含推理工具() {
         let tools = tools_json();
         let array = tools.as_array().expect("tools 是数组");
         assert_eq!(array.len(), NAMES.len());
@@ -160,6 +241,21 @@ mod tests {
                 "{} 缺 description",
                 expected
             );
+        }
+        // 04 AC-30 的「不做推理」判据：推理工具名一个都不许出现。
+        let text = tools_canonical_text();
+        for forbidden in ["owl_reason", "classify", "consistency"] {
+            assert!(!text.contains(forbidden), "不许提供推理工具 `{forbidden}`（NG-01）");
+        }
+        // 五个 OWL 工具必须在（02 §19.7 双入口）。
+        for expected in [
+            "owl_import",
+            "owl_export",
+            "owl_check",
+            "owl_profile",
+            "owl_render",
+        ] {
+            assert!(text.contains(expected), "缺 OWL 工具 `{expected}`");
         }
     }
 

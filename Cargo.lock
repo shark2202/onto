@@ -57,6 +57,8 @@ dependencies = [
  "onto-core",
  "onto-export",
  "onto-lang",
+ "onto-owl",
+ "onto-render",
  "serde_json",
 ]
 
