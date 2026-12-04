@@ -1,0 +1,616 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>onto · AI-native 研发组织建设方案</title>
+<style>
+  :root{
+    --bg:#0f1216; --panel:#161b22; --panel2:#1c222b; --line:#2a323d;
+    --fg:#dfe6ef; --dim:#93a1b1; --acc:#5cc8ff; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:15px/1.75 -apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;}
+  .wrap{max-width:1080px;margin:0 auto;padding:44px 26px 90px}
+  header{border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:34px}
+  h1{font-size:27px;margin:0 0 8px;letter-spacing:.3px}
+  h1 small{display:block;font-size:13px;font-weight:400;color:var(--dim);margin-top:8px;letter-spacing:0}
+  h2{font-size:20px;margin:46px 0 14px;padding-left:11px;border-left:3px solid var(--acc)}
+  h3{font-size:16px;margin:26px 0 10px;color:var(--acc)}
+  h4{font-size:14px;margin:18px 0 8px;color:var(--fg)}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:22px}
+  li{margin:5px 0}
+  code{font-family:var(--mono);font-size:.9em;background:var(--panel2);
+       padding:1px 5px;border-radius:4px;color:#a5e3ff}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:9px;
+      padding:14px 16px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+  pre code{background:none;padding:0;color:#cfe3f2}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--dim);font-weight:600;white-space:nowrap}
+  tbody tr:nth-child(even){background:rgba(255,255,255,.015)}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:11px;padding:16px 18px;margin:16px 0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:14px}
+  .tag{display:inline-block;font-family:var(--mono);font-size:11.5px;padding:1px 7px;border-radius:99px;
+       border:1px solid var(--line);color:var(--dim);margin-right:6px}
+  .t-acc{color:var(--acc);border-color:#1d4a63;background:#10222c}
+  .t-ok{color:var(--ok);border-color:#1e4a2c;background:#102216}
+  .t-warn{color:var(--warn);border-color:#5c4711;background:#241c07}
+  .t-bad{color:var(--bad);border-color:#5c2020;background:#241010}
+  .dim{color:var(--dim)}
+  .note{border-left:3px solid var(--warn);background:#1d1a0c;padding:11px 15px;border-radius:0 8px 8px 0;margin:14px 0}
+  .rule{border-left:3px solid var(--bad);background:#1d1010;padding:11px 15px;border-radius:0 8px 8px 0;margin:14px 0}
+  .chev{color:var(--dim);font-family:var(--mono);font-size:12px}
+  footer{margin-top:60px;padding-top:18px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px}
+  a{color:var(--acc);text-decoration:none}
+  a:hover{text-decoration:underline}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>onto · AI-native 研发组织建设方案
+    <small>交付目标：把 <code>onto</code> 从 v0.1 需求设计推进到 P0 内核可独立验收 —— 用 swarm 组织完成，不靠单会话长跑。</small>
+  </h1>
+  <p class="dim" style="margin:0">
+    依据：<a href="01-需求.md">01-需求</a>（需求与验收判据）、<a href="02-设计.md">02-设计</a>（架构与工程结构）、
+    <a href="03-接口与命令.md">03-接口与命令</a>（命令与退出码）、<a href="04-验收与测试.md">04-验收与测试</a>（AC-01～AC-18）、
+    <a href="05-追踪矩阵与路线图.md">05-追踪矩阵与路线图</a>（P0～P3 阶段与退出条件）。
+  </p>
+</header>
+
+<!-- ============ 0 ============ -->
+<h2 id="s0">〇、一页速览</h2>
+
+<div class="grid">
+  <div class="card">
+    <h4>组织形态</h4>
+    <p>swarm：一堆按模块命名的成员并行干活，<strong>唯一的协调介质是一块共享看板</strong>
+    <code>board.jsonl</code>。没有点对点私聊、没有隐藏上下文，谁在改什么全在板上。</p>
+  </div>
+  <div class="card">
+    <h4>协调器</h4>
+    <p><span class="tag t-acc">@lead</span>只做四件事：发 Brief、裁决冲突、改 01–05 文档、宣布阶段退出。
+    <strong>不写产品代码</strong>——协调者一旦自己动手，就没有人能充当判据。</p>
+  </div>
+  <div class="card">
+    <h4>两个后台角色</h4>
+    <p><span class="tag t-warn">@monitor</span>定期检测集群是否停滞；
+    <span class="tag t-warn">@narrator</span>在后台记录全局进度。
+    两者都<strong>不参与编码</strong>，默认常驻。</p>
+  </div>
+  <div class="card">
+    <h4>完成判据</h4>
+    <p>不是"我改完了"，而是<span class="tag t-ok">@acceptance</span>在板上贴出 <code>verdict=PASS</code>，
+    并附可复跑命令与输出哈希。AC 没过 = 该项未完成，No exceptions。</p>
+  </div>
+</div>
+
+<h3>三条硬规范（不可协商）</h3>
+<table>
+  <thead><tr><th>#</th><th>规范</th><th>为什么是硬的</th><th>可判定检查</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>N1</td>
+      <td>所有协作消息只追加写入 <code>board.jsonl</code>，每条带递增 <code>seq</code></td>
+      <td>并行成员之间没有共享记忆，只有共享文件；不落盘的状态等于不存在</td>
+      <td><code>jq -r .seq board.jsonl | sort -n | uniq -d</code> 为空</td>
+    </tr>
+    <tr>
+      <td>N2</td>
+      <td>成员名 = 负责的模块名；禁止 <code>agent-1</code>、<code>worker-1</code> 一类笼统名</td>
+      <td>看板上看到名字就知道它碰哪些文件，才不会撞车</td>
+      <td>花名册里每个名字都能映射到 §五 的一行路径</td>
+    </tr>
+    <tr>
+      <td>N3</td>
+      <td>每个成员从<strong>独立的新对话上下文</strong>启动；Brief 写清三件事：负责什么、禁改什么、什么算完成</td>
+      <td>上下文不共享，Brief 是成员唯一的任务输入；缺一项就会各自猜</td>
+      <td>Brief 缺任一字段 → <code>@monitor</code> 发 <code>type=stall, reason=brief-incomplete</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<!-- ============ 1 ============ -->
+<h2 id="s1">一、交付目标与组织切片</h2>
+
+<p>组织不是按人头编的，是<strong>按 05 的阶段退出条件切出来的</strong>。P0 内核能过 AC-01～AC-05/07/11/15，组织才算成立；
+P0 没过就开 P1 的成员，只会制造一堆互相等待的半成品。</p>
+
+<table>
+  <thead><tr><th>阶段</th><th>范围（来自 05）</th><th>退出条件</th><th>在册成员</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><strong>W0 地基</strong></td>
+      <td>workspace 骨架、内核 trait 桩、诊断信封</td>
+      <td>骨架编译通过；trait 与 <code>Diagnostic</code> 结构冻结并登记到板上</td>
+      <td><span class="tag">@kernel-api</span></td>
+    </tr>
+    <tr>
+      <td><strong>W1 前端与底座</strong></td>
+      <td>R-01 语言、R-02 类型图、R-10 事务、R-15 诊断码</td>
+      <td>AC-01 / AC-02 红→绿；AC-11 回滚用例可复跑</td>
+      <td><span class="tag">@lang</span><span class="tag">@graph</span><span class="tag">@tx-store</span><span class="tag">@diagnostics</span></td>
+    </tr>
+    <tr>
+      <td><strong>W2 约束与出口</strong></td>
+      <td>R-03 约束、R-04 证据、R-07 JSON-LD、R-11 CLI</td>
+      <td>AC-03 / AC-04 / AC-05 / AC-07 / AC-15 全绿</td>
+      <td><span class="tag">@constraints</span><span class="tag">@evidence</span><span class="tag">@jsonld</span><span class="tag">@cli</span></td>
+    </tr>
+    <tr>
+      <td><strong>W3 独立验收</strong></td>
+      <td>AC 检查器、黄金文件、恶意样本</td>
+      <td>P0 全部 AC 出 PASS 记录；<code>04</code> 第十二节通过标准逐条有证据路径</td>
+      <td><span class="tag">@acceptance</span><span class="tag">@fixtures</span></td>
+    </tr>
+    <tr>
+      <td><strong>W4 P1 可用</strong></td>
+      <td>R-05 查询、R-06 lint、R-08 渲染、R-09 diff/merge、R-12 MCP、R-14 打包</td>
+      <td>AC-06/08/09/10/12/13/14/16/17 全绿</td>
+      <td><span class="tag">@query</span><span class="tag">@lint</span><span class="tag">@render</span><span class="tag">@export-sql</span><span class="tag">@mcp</span><span class="tag">@packaging</span></td>
+    </tr>
+    <tr>
+      <td><strong>常驻</strong></td>
+      <td>停滞检测、全局进度叙述</td>
+      <td>见 §八 / §九 的自检判据</td>
+      <td><span class="tag t-warn">@monitor</span><span class="tag t-warn">@narrator</span></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note">
+  <strong>不属 v1 的东西不进花名册。</strong> P2 适配器、P3 服务化、图形编辑器、OWL/DL 推理机
+  （01 §2.2 NG-01～NG-06）这一轮没有对应成员。给不存在的工作配名字，等于给范围膨胀发许可证。
+</div>
+
+<!-- ============ 2 ============ -->
+<h2 id="s2">二、看板协议：<code>board.jsonl</code></h2>
+
+<h3>2.1 为什么是一个纯文本 JSONL</h3>
+<ul>
+  <li><strong>追加即写</strong>：不需要锁服务器、不需要数据库、不需要网络；成员崩掉不会留下半个状态。</li>
+  <li><strong>可 diff、可 grep、可入版本库</strong>：组织行为本身成为可复核的产物。</li>
+  <li><strong>成员无状态</strong>：任何新成员启动后先读尾部 30 行就能进入现场，不必被人转述。</li>
+  <li><strong>不覆写历史</strong>：看板是账本，不是聊天窗口。更正靠追加一条 <code>type=note, refs=[#12]</code>，不靠编辑旧行。</li>
+</ul>
+
+<h3>2.2 行格式</h3>
+<pre><code>{"seq":1,"ts":"2026-02-11T09:00:12Z","from":"@lead","channel":"p0-lang","type":"brief","body":"...","refs":[]}</code></pre>
+
+<table>
+  <thead><tr><th>字段</th><th>必填</th><th>约束</th><th>说明</th></tr></thead>
+  <tbody>
+    <tr><td><code>seq</code></td><td>是</td><td>正整数，全局严格递增、无空洞、无重复</td><td>由追加器分配，<strong>成员不得自己编号</strong></td></tr>
+    <tr><td><code>ts</code></td><td>是</td><td>UTC，秒级 ISO 8601</td><td>写板时刻，不是任务开始时刻</td></tr>
+    <tr><td><code>from</code></td><td>是</td><td>已注册成员名，形如 <code>@lang</code></td><td>未注册名字的消息视为无效</td></tr>
+    <tr><td><code>channel</code></td><td>是</td><td>小写短横线，如 <code>p0-lang</code>、<code>org</code></td><td>按阶段/主题分频道，避免全员噪声</td></tr>
+    <tr><td><code>type</code></td><td>是</td><td>见 2.3 的封闭枚举</td><td>决定谁必须读、谁必须回应</td></tr>
+    <tr><td><code>body</code></td><td>是</td><td>单行，≤ 2 KB（避免超长行）</td><td>正文；结构化内容用 ASCII 冒号分隔</td></tr>
+    <tr><td><code>refs</code></td><td>否</td><td><code>seq</code> 数组</td><td>引用被回应/被裁决的消息</td></tr>
+  </tbody>
+</table>
+
+<h3>2.3 消息类型（封闭枚举）</h3>
+<table>
+  <thead><tr><th>type</th><th>谁发</th><th>语义</th><th>义务</th></tr></thead>
+  <tbody>
+    <tr><td><code>brief</code></td><td>@lead</td><td>公开任务说明（三要素齐全）</td><td>成员必须先读到它才能动手</td></tr>
+    <tr><td><code>claim</code></td><td>成员</td><td>声明领取某条 brief，并列出将触碰的路径</td><td>同路径已被 claim → 后来者必须停手</td></tr>
+    <tr><td><code>progress</code></td><td>成员</td><td>心跳 + 阶段产出（跑了什么命令、得到什么）</td><td>任何预计 >20 分钟的动作之前先发一条</td></tr>
+    <tr><td><code>block</code></td><td>成员</td><td>被阻塞（依赖未就绪、判据矛盾、环境不可用）</td><td>必须写明"卡在哪、需要谁做什么"</td></tr>
+    <tr><td><code>handoff</code></td><td>成员</td><td>交出产物与未完成部分</td><td>附改动路径清单 + 未过项</td></tr>
+    <tr><td><code>review</code></td><td>成员</td><td>对他人产物的评审意见</td><td>只提可判定问题，不重写对方代码</td></tr>
+    <tr><td><code>verdict</code></td><td>@acceptance</td><td>AC 判定：PASS / FAIL / NOT-RUN</td><td>附命令、退出码、输出哈希</td></tr>
+    <tr><td><code>stall</code></td><td>@monitor</td><td>停滞/越界/冲突告警</td><td>带 <code>reason</code> 与 <code>refs</code></td></tr>
+    <tr><td><code>narrate</code></td><td>@narrator</td><td>全局进度快照</td><td>只记录，不指派、不裁决</td></tr>
+    <tr><td><code>note</code></td><td>任何人</td><td>补充、更正、澄清</td><td>用 <code>refs</code> 指向被更正的消息，不改旧行</td></tr>
+  </tbody>
+</table>
+
+<div class="rule">
+  <strong>序号纪律（这条最容易被并行写坏）。</strong> <code>seq</code> 由追加器在写锁内分配，成员绝不手写数字。
+  多个成员同时追加时，自增序号会撞车 → 两条消息同号 → 后续 <code>refs</code> 指错对象。用下面这一个函数，全员共用。
+</div>
+
+<pre><code># board_post —— 唯一允许的写板入口（写进 org/board.sh，全员 source 同一个文件）
+# 注意：不要用 flock —— macOS 默认没有这个命令。这里用 mkdir 做原子锁，两种系统都能跑。
+board_post() {   # usage: board_post &lt;from&gt; &lt;channel&gt; &lt;type&gt; &lt;body&gt; [refs-json]
+  local board="${BOARD:-org/board.jsonl}" lock="${BOARD:-org/board.jsonl}.lockdir"
+  mkdir -p "$(dirname "$board")"; : &gt;&gt; "$board"
+  local n=0
+  while ! mkdir "$lock" 2&gt;/dev/null; do          # mkdir 原子，macOS / Linux 通用
+    [ -n "$(find "$lock" -maxdepth 0 -mmin +1 2&gt;/dev/null)" ] &amp;&amp; rm -rf "$lock"   # 接管陈旧锁
+    n=$((n+1)); [ "$n" -gt 600 ] &amp;&amp; { echo "board_post: lock timeout" &gt;&amp;2; return 1; }
+    sleep 0.1
+  done
+  local seq=$(( $(wc -l &lt; "$board") + 1 ))
+  jq -c -n --argjson seq "$seq" --arg ts "$(date -u +%FT%TZ)" \
+    --arg from "$1" --arg ch "$2" --arg type "$3" --arg body "$4" \
+    --argjson refs "${5:-[]}" \
+    '{seq:$seq,ts:$ts,from:$from,channel:$ch,type:$type,body:$body,refs:$refs}' &gt;&gt; "$board"
+  local rc=$?
+  rmdir "$lock"
+  return $rc
+}</code></pre>
+
+<p>读板（成员启动后的第一条命令，只读尾部 30 行，不重放全史）：</p>
+<pre><code>tail -n 30 org/board.jsonl | jq -r '"\(.seq)|\(.from)|\(.type)|\(.channel)|\(.body)"'</code></pre>
+
+<p>账本自检（@monitor 每轮执行，任一不满足即告警）：</p>
+<pre><code>test -z "$(jq -r .seq org/board.jsonl 2>/dev/null | sort -n | uniq -d)" && echo "seq: OK" || echo "seq: DUPLICATE"
+jq -c 'select((has("seq") and has("ts") and has("from") and has("channel") and has("type") and has("body"))|not)' org/board.jsonl   # 期望：无输出
+jq -r 'select(.type=="verdict")|.body' org/board.jsonl | grep -c 'PASS'   # 已判 PASS 的条数</code></pre>
+
+<!-- ============ 3 ============ -->
+<h2 id="s3">三、命名规范</h2>
+
+<h3>3.1 规则</h3>
+<ol>
+  <li>名字写<strong>它负责的模块</strong>，不写序号、不写角色泛称：<code>@parser</code> 可以，<code>@agent-1</code> / <code>@worker-2</code> / <code>@dev</code> 一律驳回。</li>
+  <li>名字必须能在一句话里说出它碰哪些路径："@lang 改 <code>crates/onto-lang/</code>"。</li>
+  <li>同一类任务<strong>确实需要拆成 N 份</strong>时才用编号：<code>@fix-1</code>…<code>@fix-4</code>，且每份必须在 Brief 里写明唯一分片键（例如按 AC 编号分）。没有分片键的编号 = 撞车预谋。</li>
+  <li>名字一旦上板不重命名；职责变了就新开成员名 + 一条 <code>handoff</code>，避免历史消息指向错人。</li>
+  <li>两个后台角色固定名 <code>@monitor</code>、<code>@narrator</code>，不占编码路径。</li>
+</ol>
+
+<h3>3.2 命名对照</h3>
+<table>
+  <thead><tr><th>合法</th><th>负责</th><th>驳回的写法</th><th>驳回理由</th></tr></thead>
+  <tbody>
+    <tr><td><code>@lang</code></td><td>lexer / parser / resolver / typecheck</td><td><code>@dev1</code></td><td>看不出碰哪个目录</td></tr>
+    <tr><td><code>@api-tests</code></td><td>CLI/MCP 接口级集成测试</td><td><code>@tester</code></td><td>测试面太宽，等于没分工</td></tr>
+    <tr><td><code>@docs</code></td><td>README、<code>onto spec</code> 用户向文本</td><td><code>@helper</code></td><td>没有对应产物</td></tr>
+    <tr><td><code>@fix-1</code>…<code>@fix-4</code></td><td>按 AC 编号分片的缺陷修复</td><td><code>@fix</code> ×4</td><td>四份同名，谁改哪条不可判</td></tr>
+  </tbody>
+</table>
+
+<!-- ============ 4 ============ -->
+<h2 id="s4">四、花名册与文件所有权</h2>
+
+<p>所有权表是这个组织的<strong>互斥锁</strong>。两个人的"负责"字段里出现同一个文件，就是设计缺陷，不是运气问题。
+路径以 <a href="02-设计.md">02 §十七 工程结构</a> 为准；新增 crate 前必须由 <code>@lead</code> 先改 02 §十七（05 §七 变更控制）。</p>
+
+<table>
+  <thead><tr><th>成员</th><th>负责（可改）</th><th>禁改</th><th>完成条件（可执行）</th></tr></thead>
+  <tbody>
+    <tr>
+      <td><span class="tag t-acc">@kernel-api</span></td>
+      <td><code>onto/Cargo.toml</code>（workspace）、<code>crates/onto-core/src/lib.rs</code>、<code>crates/onto-core/src/api/</code>（Storage / Exporter / Renderer / Diagnostic trait 与错误信封）</td>
+      <td>各 crate 的 <code>src/</code> 实现目录、<code>01</code>–<code>05</code></td>
+      <td><code>cargo build --workspace</code> 退出码 0；<code>cargo test -p onto-core api</code> 通过；trait 签名上板为 <code>brief</code> 冻结条目</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@lang</span></td>
+      <td><code>crates/onto-lang/**</code></td>
+      <td><code>crates/onto-core/**</code>、<code>tests/**</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-01：<code>onto eval --json fixtures/invalid/parse-error.onto</code> 非 0 退出 + <code>ONTO-PARSE-001</code> + 行列号；<code>cargo test -p onto-lang</code> 全绿</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@graph</span></td>
+      <td><code>crates/onto-core/src/{schema,graph,version}/</code></td>
+      <td><code>crates/onto-lang/**</code>、<code>constraints/</code>、<code>evidence/</code>、<code>tx/</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-02：悬空引用报 <code>ONTO-REF-001</code> 且带 <code>subject</code>+<code>span</code>+<code>hint</code>；稳定标识在同一输入下两次运行字节一致</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@tx-store</span></td>
+      <td><code>crates/onto-core/src/{tx,store}/</code></td>
+      <td>其他 <code>onto-core/src/*</code> 子目录、<code>onto-lang/**</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-11：写非法数据后 <code>rollback</code>，快照哈希与事务前一致；模拟崩溃后快照可读；无临时文件残留（<code>git status --porcelain</code> 干净）</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@diagnostics</span></td>
+      <td><code>crates/onto-core/src/diagnostics/</code>、诊断码表 <code>docs/diagnostic-codes.md</code></td>
+      <td>调用方模块、<code>01</code>–<code>05</code></td>
+      <td>AC-15：同一错误在不同命令触发时码一致；<code>grep -r 'ONTO-' crates/ | wc -l</code> 中出现的码全部在码表内，码表无孤儿条目</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@constraints</span></td>
+      <td><code>crates/onto-core/src/constraints/</code></td>
+      <td>其余 <code>onto-core/src/*</code>、<code>onto-lang/**</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-03 + AC-04：<code>ONTO-CARD-001</code> 列冲突实例与基数；<code>ONTO-CYCLE-001</code> 输出完整环且顺序稳定（两次运行 diff 为空）</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@evidence</span></td>
+      <td><code>crates/onto-core/src/evidence/</code></td>
+      <td>其余 <code>onto-core/src/*</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-05：verified 无证据 → <code>ONTO-EVID-001</code>；补证据后同一命令不再报该码（前后对照各贴一次输出）</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@jsonld</span></td>
+      <td><code>crates/onto-export/src/jsonld/</code></td>
+      <td><code>crates/onto-core/**</code>、其他 exporter、<code>01</code>–<code>05</code></td>
+      <td>AC-07：导出→导入后节点数/边数/标识/属性值一致，差异报告为空；上下文文件固定，两次导出字节一致</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@cli</span></td>
+      <td><code>crates/onto-cli/**</code></td>
+      <td>内核与语言前端、<code>tests/fixtures/**</code>、<code>01</code>–<code>05</code></td>
+      <td><code>onto eval|validate|export</code> 三命令端到端跑通；<code>--out ../../etc/passwd</code> 被拒并报 <code>ONTO-SEC-001</code>；退出码表与 03 §2.3 逐条相符</td>
+    </tr>
+    <tr>
+      <td><span class="tag t-ok">@acceptance</span></td>
+      <td><code>tools/acceptance/**</code>（AC 检查器）</td>
+      <td><code>crates/**</code>（一行都不改）、<code>01</code>–<code>05</code></td>
+      <td>每个 AC 一条可复跑命令；检查器自身能被证红（喂一条已知坏实现 → 输出 FAIL）；<code>verdict</code> 带退出码与输出哈希</td>
+    </tr>
+    <tr>
+      <td><span class="tag t-ok">@fixtures</span></td>
+      <td><code>tests/fixtures/**</code>（valid / invalid / merge / lint / 恶意样本）</td>
+      <td><code>crates/**</code>、<code>tools/acceptance/**</code></td>
+      <td>AC-01～AC-17 引用的每个 fixture 文件存在且最小可复现（≤ 40 行）；AC-16 的 13 类 lint 规则各有正反例</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@query</span></td>
+      <td><code>crates/onto-core/src/query/</code></td>
+      <td>其他 <code>onto-core/src/*</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-06：<code>onto query 'Station -&gt; Device -&gt; Alarm' --format json</code> 每行含三类标识，结果按 ID 排序，两次运行字节一致</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@lint</span></td>
+      <td><code>crates/onto-core/src/lint/</code></td>
+      <td>其他 <code>onto-core/src/*</code>、<code>01</code>–<code>05</code></td>
+      <td>AC-16：13 类规则正反例全中，默认级别符合 02 §九 lint 表，干净样本无 error，重复运行结果一致</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@render</span></td>
+      <td><code>crates/onto-render/**</code></td>
+      <td>内核、exporter、<code>01</code>–<code>05</code></td>
+      <td>AC-09 + AC-17：同视图两次 <code>shasum -a 256</code> 相同；五个视图各出 SVG 且可解析；文件内无时间戳/随机 ID/绝对路径</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@export-sql</span></td>
+      <td><code>crates/onto-export/src/{sql,shacl}/</code></td>
+      <td><code>jsonld/</code>、内核、<code>01</code>–<code>05</code></td>
+      <td>AC-08：含引号/分号/反斜杠/SQL 关键字的类型名导出后目标库可解析，无注入</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@mcp</span></td>
+      <td><code>crates/onto-mcp/**</code></td>
+      <td>内核、CLI、<code>01</code>–<code>05</code></td>
+      <td>AC-12：五工具均返回结构化信封；非法输入不崩溃；工具 schema 总量 ≤1500 tokens（贴计数结果）</td>
+    </tr>
+    <tr>
+      <td><span class="tag">@packaging</span></td>
+      <td>release profile、打包脚本、依赖许可证清单、<code>README</code> 安装段</td>
+      <td>业务代码、<code>01</code>–<code>05</code></td>
+      <td>AC-13 + AC-14：断网构建通过；单文件二进制小于目标或附超限说明；许可证清单随产物生成；基准四组数据入报告</td>
+    </tr>
+    <tr>
+      <td><span class="tag t-warn">@monitor</span></td>
+      <td><code>org/monitor/</code>（状态快照）</td>
+      <td>全部代码目录、<code>01</code>–<code>05</code></td>
+      <td>每轮在板上留 <code>stall</code> 或 <code>note</code>；判据见 §八</td>
+    </tr>
+    <tr>
+      <td><span class="tag t-warn">@narrator</span></td>
+      <td><code>org/narrative.md</code></td>
+      <td>全部代码目录、<code>01</code>–<code>05</code>、看板旧行</td>
+      <td>每个阶段边界与每 30 分钟一条 <code>narrate</code>；判据见 §九</td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note">
+  <strong>全局禁改（所有人）：</strong><code>01</code>–<code>05</code> 五份文档只有 <code>@lead</code> 能改；
+  任何人认为需要改，发 <code>type=note, refs=[该 brief]</code> 说明"哪条需求/设计与实现矛盾"。
+  需求文档被实现者随手改，是这个项目最早会失守的一条线（05 §七）。
+</div>
+
+<!-- ============ 5 ============ -->
+<h2 id="s5">五、Brief 规范（三要素）</h2>
+
+<p>Brief 是成员唯一的任务输入。它同时是<strong>公开信息</strong>——所以每个人动手前都知道别人负责哪些文件，
+撞车在发 Brief 那一刻就暴露，而不是在合并冲突时。</p>
+
+<h3>5.1 必填三个字段</h3>
+<table>
+  <thead><tr><th>字段</th><th>要求</th><th>不合格例子</th></tr></thead>
+  <tbody>
+    <tr><td><code>OWN</code> 负责</td><td>文件或目录路径，精确到目录级；多个用逗号</td><td>"负责语言前端"（不是路径）</td></tr>
+    <tr><td><code>LOCK</code> 禁改</td><td>明确列出的路径，加一句"其余目录不得改动"</td><td>省略此项</td></tr>
+    <tr><td><code>DONE</code> 完成</td><td>可复跑命令 + 期望退出码/输出 + 对应 AC 编号</td><td>"代码质量良好"（不可判定）</td></tr>
+  </tbody>
+</table>
+
+<h3>5.2 完整示例（真实可发的一条）</h3>
+<pre><code>{"seq":7,"ts":"2026-02-11T09:20:00Z","from":"@lead","channel":"p0-lang","type":"brief",
+ "body":"OWN=crates/onto-lang/ | LOCK=crates/onto-core/**,tests/**,01-05 文档 | DONE=cargo test -p onto-lang 全绿且 AC-01 通过: onto eval --json fixtures/invalid/parse-error.onto 退出码!=0 且诊断含 ONTO-PARSE-001+行+列 | 依赖:#3(kernel-api trait 冻结) | 分片键:无",
+ "refs":[3]}</code></pre>
+
+<p>成员领取（必须在第一条消息里出现，且路径必须与 Brief 的 <code>OWN</code> 一致）：</p>
+<pre><code>{"seq":9,"ts":"2026-02-11T09:23:41Z","from":"@lang","channel":"p0-lang","type":"claim",
+ "body":"claim #7 | touch=crates/onto-lang/src/{lexer,parser,resolver,typecheck} | 预计 25min 后首条 progress","refs":[7]}</code></pre>
+
+<div class="rule">
+  <strong>编号分片必须带分片键。</strong> 把同类任务拆成 <code>@fix-1</code>…<code>@fix-4</code> 时，Brief 必须写明各自的
+  分片键（如 <code>SHARD=AC-03,AC-04</code> / <code>SHARD=AC-07</code>）。没有分片键的编号，等于四个成员去改同一处。
+</div>
+
+<!-- ============ 6 ============ -->
+<h2 id="s6">六、波次编排（fan-out / fan-in）</h2>
+
+<p>并行只对<strong>无共享文件、无未冻结依赖</strong>的任务成立。所以先串行把接口冻住，再并行铺开。</p>
+
+<pre><code>W0  @kernel-api ──┐  (串行；trait 冻结并上板)
+                  ▼
+W1  @lang   @graph   @tx-store   @diagnostics        ← 4 路并行，路径互斥
+                  ▼  fan-in：#11 汇编口径，@acceptance 跑 AC-01/02/11
+W2  @constraints  @evidence  @jsonld  @cli           ← 4 路并行
+                  ▼  fan-in：P0 门禁（AC-03/04/05/07/15）
+W3  @fixtures ─→ @acceptance 出 P0 verdict            ← 2 路，验收在实现之后
+                  ▼
+W4  @query @lint @render @export-sql @mcp @packaging  ← 6 路并行（P1）</code></pre>
+
+<table>
+  <thead><tr><th>波</th><th>并行度</th><th>fan-in 门禁（必须满足才开下一波）</th><th>失败处理</th></tr></thead>
+  <tbody>
+    <tr><td>W0</td><td>1</td><td>trait 与 <code>Diagnostic</code> 结构在板上冻结；<code>cargo build --workspace</code> 绿</td><td>不过就不发 W1 Brief——否则 4 个成员各写一套接口</td></tr>
+    <tr><td>W1</td><td>4</td><td>AC-01 / AC-02 / AC-11 有 <code>verdict</code> 记录</td><td>未过的项留在原成员名下继续，<strong>不新开成员重做</strong></td></tr>
+    <tr><td>W2</td><td>4</td><td>P0 全部 AC 出 PASS；<code>04</code> §十二逐条有证据路径</td><td>任一 FAIL → 该 AC 拆成 <code>@fix-N</code>，带分片键</td></tr>
+    <tr><td>W3</td><td>2</td><td>检查器能被证红（坏实现 → FAIL）</td><td>只绿不红的检查器不算门禁，重做</td></tr>
+    <tr><td>W4</td><td>6</td><td>P1 九个 AC 全绿</td><td>同 W2</td></tr>
+  </tbody>
+</table>
+
+<p class="dim">并行度上限按上下文与额度算：一次 fan-out 超过 6 路时，先问"这 6 条同时断我会失去什么"。
+至少留一条不依赖付费额度的通道（本地编译/测试），否则额度耗尽时全员停摆。</p>
+
+<!-- ============ 7 ============ -->
+<h2 id="s7">七、成员启动协议</h2>
+
+<p>每个成员都是<strong>全新对话上下文</strong>，它对你的记忆为零。四步固定开场，顺序不能换：</p>
+<ol>
+  <li><strong>读板</strong>：<code>tail -n 30 org/board.jsonl</code>，找到发给自己的 <code>brief</code> 与最新 <code>stall</code>。</li>
+  <li><strong>复核所有权</strong>：自己的 <code>OWN</code> 路径是否已被别人 <code>claim</code>；有冲突 → 发 <code>block</code>，不要"先改了再说"。</li>
+  <li><strong>claim 上板</strong>，写明将触碰的具体文件与首条 progress 的预计时间。</li>
+  <li><strong>先做红的检查</strong>：AC 相关的失败用例先跑一遍看到红，再动手。没有红的起点，就无法证明改动真的修好了什么。</li>
+</ol>
+
+<p>交付时一条 <code>handoff</code> 写全三件：改了哪些路径、跑了什么命令得到什么、还有什么没做。
+<strong>"已完成"不是交付物，命令输出才是。</strong></p>
+
+<!-- ============ 8 ============ -->
+<h2 id="s8">八、@monitor：停滞检测</h2>
+
+<p>后台常驻，<strong>不参与编码</strong>。职责单一：定期检测集群是否停滞，并把判定写到板上。</p>
+
+<h3>8.1 检测项与阈值</h3>
+<table>
+  <thead><tr><th>检测项</th><th>判据</th><th>阈值</th><th>动作</th></tr></thead>
+  <tbody>
+    <tr><td>看板活性</td><td><code>board.jsonl</code> 最后修改时间距今</td><td>&gt; 20 min 且存在未完结 brief</td><td><code>stall, reason=board-idle, level=warn</code></td></tr>
+    <tr><td>单成员停滞</td><td>该成员 <code>claim</code> 后无 <code>progress</code></td><td>&gt; 30 min（或超过它自己声明的预计时间 2 倍）</td><td><code>stall, reason=member-silent, refs=[claim-seq]</code></td></tr>
+    <tr><td>重复停滞</td><td>同一成员连续两次被 warn</td><td>2 次</td><td><code>level=blocked</code> + <code>@lead</code> 裁决（按中断处置：抢救产物，不重做）</td></tr>
+    <tr><td>路径冲突</td><td>两条 <code>claim</code> 的 <code>touch</code> 路径相交</td><td>1 次即报</td><td><code>stall, reason=ownership-clash, refs=[两条 claim]</code></td></tr>
+    <tr><td>Brief 不合格</td><td><code>brief.body</code> 缺 OWN / LOCK / DONE 任一</td><td>1 次即报</td><td><code>stall, reason=brief-incomplete</code></td></tr>
+    <tr><td>验收沉默</td><td>某 AC 无 <code>verdict</code> 但实现方已 <code>handoff</code></td><td>&gt; 40 min</td><td><code>stall, reason=verdict-missing</code></td></tr>
+    <tr><td>账本损坏</td><td>seq 重复/空洞、JSON 解析失败、未注册 <code>from</code></td><td>立即</td><td><code>stall, reason=ledger-broken, level=blocked</code></td></tr>
+  </tbody>
+</table>
+
+<h3>8.2 三种"静默"必须区分（否则会误杀）</h3>
+<table>
+  <thead><tr><th>形态</th><th>现象</th><th>正确处置</th></tr></thead>
+  <tbody>
+    <tr><td>真停滞</td><td>无消息、无文件改动、无进程</td><td>按中断处置：先看工作区是否有未提交产物，再决定继续/交接</td></tr>
+    <tr><td>长任务在跑</td><td>无消息，但 <code>cargo test</code>/构建进程在</td><td>若成员按协议先发过 progress，则<strong>不算停滞</strong>；超时也只看它声明的时间</td></tr>
+    <tr><td>启动期被阻塞</td><td>进程在、零输出、等交互确认</td><td>典型是承认真实对话框/权限提示；派工前先清零交互面，否则会静默烧掉整个窗口</td></tr>
+  </tbody>
+</table>
+
+<p class="dim">关键纪律：心跳必须写在<strong>第一个可能阻塞的动作之前</strong>。写在心里等于没写。</p>
+
+<!-- ============ 9 ============ -->
+<h2 id="s9">九、@narrator：全局进度叙述</h2>
+
+<p>后台常驻，<strong>不参与编码、不指派任务、不裁决</strong>。它只做一件事：把"现在整体到哪了"写成可回顾的文本，
+让下一个接手的会话（或人）不必重放整个看板历史。</p>
+
+<table>
+  <thead><tr><th>节律</th><th>触发</th><th>产出</th></tr></thead>
+  <tbody>
+    <tr><td>每 30 min</td><td>定时</td><td>一条 <code>narrate</code>：各频道在做的一条 brief、已出 verdict 的 AC、阻塞项</td></tr>
+    <tr><td>阶段边界</td><td>fan-in 门禁变化</td><td><code>org/narrative.md</code> 追加一节：本波目标、实际产出、未过项、下一波依据</td></tr>
+    <tr><td>异常时</td><td><code>stall</code> 出现 blocked</td><td>记一句上下文："谁在等谁"，不评判对错</td></tr>
+  </tbody>
+</table>
+
+<p>narrative 必须<strong>只引用 seq</strong>，不复述别人的话（"见 #23"而不是"他说大概能做完"）。
+叙述者一旦开始替别人下结论，它就变成了第二个不做验证的权威。</p>
+
+<div class="note">
+  <strong>叙述 ≠ 进度汇报。</strong>无变化时不发消息，只在 <code>narrative.md</code> 留一行；
+  有变化时必须带<strong>变化项 + 定位 + 时刻 + 可复跑命令</strong>。否则看板上会堆满"一切正常"，把真正的停滞埋掉。
+</div>
+
+<!-- ============ 10 ============ -->
+<h2 id="s10">十、门禁与验收</h2>
+
+<h3>10.1 三态判定</h3>
+<table>
+  <thead><tr><th>结论</th><th>含义</th><th>板上写法</th></tr></thead>
+  <tbody>
+    <tr><td><span class="tag t-ok">PASS</span></td><td>命令跑过、输出符合判据</td><td><code>verdict=PASS AC=AC-01 cmd="..." exit=1 sha256=...</code></td></tr>
+    <tr><td><span class="tag t-bad">FAIL</span></td><td>命令跑过、输出不符</td><td><code>verdict=FAIL AC=AC-01 期望=... 实得=...</code></td></tr>
+    <tr><td><span class="tag t-warn">NOT-RUN</span></td><td>没跑或跑不起来（环境/依赖缺）</td><td><code>verdict=NOT-RUN AC=AC-12 reason=未观测到目标对象</code></td></tr>
+  </tbody>
+</table>
+
+<div class="rule">
+  <strong>NOT-RUN 绝不折算成 PASS。</strong>"没测到"和"没问题"是两个结论；把它们合并，是这类项目最常见的假绿来源。
+  <code>@acceptance</code> 报告里 PASS 数 / 总 AC 数必须同时给出 NOT-RUN 数。
+</div>
+
+<h3>10.2 独立验收（实现者不自评）</h3>
+<ul>
+  <li>AC 的判定权只在 <code>@acceptance</code>。<code>@lang</code> 说"AC-01 已通过"只是一条 <code>progress</code>，不是结论。</li>
+  <li><code>@acceptance</code> 不改 <code>crates/**</code>。它能改实现，就不独立了。</li>
+  <li>检查器必须<strong>能红</strong>：故意喂一个坏实现，必须输出 FAIL。这一步不通过，检查器不进 P0 门禁。</li>
+  <li>证据落盘到 <code>04</code> 认可的形态：命令 + 退出码 + 输出哈希/路径（05 §七：不写"已验证"而没有证据）。</li>
+</ul>
+
+<h3>10.3 结论过期律</h3>
+<p>任何带具体指认的结论（行号、错误码、AC 编号、计数）都与<strong>一次当场复跑</strong>绑定。
+转述别人结论必须标 <code>refs</code>，不替对方背书；超过一个波次未复跑的 PASS，标记为待复验。</p>
+
+<!-- ============ 11 ============ -->
+<h2 id="s11">十一、红线与反模式</h2>
+
+<table>
+  <thead><tr><th>#</th><th>红线</th><th>为什么</th><th>机器可判信号</th></tr></thead>
+  <tbody>
+    <tr><td>1</td><td>起 <code>@agent-1</code>/<code>@worker-1</code> 一类笼统名</td><td>名字看不出碰哪些文件，撞车不可预防</td><td>成员名不在所有权表里</td></tr>
+    <tr><td>2</td><td>两个成员同时 claim 相交路径</td><td>合并冲突只是症状，真损失是双方的推理成本</td><td><code>reason=ownership-clash</code></td></tr>
+    <tr><td>3</td><td>Brief 缺三要素之一就开工</td><td>成员只能猜，猜出的完成标准必然不一致</td><td><code>reason=brief-incomplete</code></td></tr>
+    <tr><td>4</td><td>实现者自评完成</td><td>自评没有判据，只有意愿</td><td>无 <code>verdict</code> 却标 done</td></tr>
+    <tr><td>5</td><td>手写 <code>seq</code> 或改看板旧行</td><td>账本一旦可改写，<code>refs</code> 全部失信</td><td>seq 重复；<code>git diff board.jsonl</code> 出现删除行</td></tr>
+    <tr><td>6</td><td>改 <code>01</code>–<code>05</code> 来让实现"对上"</td><td>把判据改成现状，等于删掉验收</td><td>非 <code>@lead</code> 提交触及这五份文件</td></tr>
+    <tr><td>7</td><td><code>@monitor</code>/<code>@narrator</code> 动手写代码</td><td>裁判参赛，判据即刻失效</td><td>两者提交触及 <code>crates/**</code></td></tr>
+    <tr><td>8</td><td>把 NOT-RUN 写成 PASS</td><td>假绿比红更难发现</td><td>verdict 缺 <code>cmd</code> 或 <code>exit</code></td></tr>
+    <tr><td>9</td><td>停滞成员被"另起一个重做"</td><td>已有在制品被丢弃；并行度越高，单点故障炸得越大</td><td>同一 AC 出现两个新 claim 而无 handoff</td></tr>
+    <tr><td>10</td><td>P0 未过就开 P1 成员</td><td>互相等待的半成品堆叠，之后无法判定谁阻塞谁</td><td>W2 fan-in 门禁未满足但 W4 已有 claim</td></tr>
+  </tbody>
+</table>
+
+<!-- ============ 12 ============ -->
+<h2 id="s12">十二、启动清单</h2>
+
+<pre><code># 1) 建看板与写板入口（唯一写入口）
+mkdir -p org
+: &gt; org/board.jsonl
+# 把 §2.2 的 board_post 函数整段写入 org/board.sh —— 这是全组织唯一的写板入口
+
+# 2) 启动两个后台角色（各自独立上下文，只读代码目录）
+#    @monitor : 按 §八 阈值轮询，只发 stall/note
+#    @narrator: 按 §九 节律发 narrate，只写 org/narrative.md
+
+# 3) 发 W0 单条 Brief
+source org/board.sh
+board_post @lead org brief 'OWN=onto/Cargo.toml,crates/onto-core/src/lib.rs,crates/onto-core/src/api/ | LOCK=crates/*/src 实现目录,01-05 文档 | DONE=cargo build --workspace 退出码=0 且 trait 签名上板冻结'
+
+# 4) 冷启动后第一件事：确认账本没坏
+jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pre>
+
+<h3>成立判据（组织建成的可判定条件）</h3>
+<ol>
+  <li>看板上存在 ≥ 1 条三要素齐全的 <code>brief</code>，且每条 brief 的 <code>OWN</code> 都能映射到 §四 的一行路径。</li>
+  <li>任意两条 <code>claim</code> 的 <code>touch</code> 路径不相交（<code>@monitor</code> 连续两轮无 <code>ownership-clash</code>）。</li>
+  <li><code>@acceptance</code> 已产出 ≥1 条 <code>verdict</code>，且它的检查器曾被证红。</li>
+  <li><code>@monitor</code> 与 <code>@narrator</code> 各自在板上留下 ≥1 条记录，且其提交未触及 <code>crates/**</code>。</li>
+  <li>P0 门禁：AC-01/02/03/04/05/07/11/15 全部 PASS（NOT-RUN 不计），证据路径写在 <code>04</code> 里。</li>
+</ol>
+
+<footer>
+  onto · AI-native 研发组织建设方案 v1.0 ·
+  与 <code>01</code>–<code>05</code> 同源；组织规则冲突时以需求/设计/验收三份文档为准。
+  <br>维护权：<code>@lead</code>（本文件不属于代码，改动请在看板上留 <code>note</code>）。
+</footer>
+
+</div>
+</body>
+</html>
