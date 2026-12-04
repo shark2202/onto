@@ -18,4 +18,4 @@ board_post() {   # usage: board_post <from> <channel> <type> <body> [refs-json]
   rmdir "$lock"
   return $rc
 }
-board_tail() { tail -n "${1:-30}" org/board.jsonl | jq -r '"\(.seq)|\(.from)|\(.type)|\(.channel)|\(.body)"'; }
+board_tail() { tail -n "${1:-30}" "${BOARD:-org/board.jsonl}" | jq -r '"\(.seq)|\(.from)|\(.type)|\(.channel)|\(.body)"'; }

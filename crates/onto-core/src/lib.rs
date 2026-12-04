@@ -8,4 +8,16 @@
 
 pub mod api;
 
+// W0b：一次铺好十个模块声明，避免 W1 四成员并行时争抢本文件。
+pub mod schema;
+pub mod graph;
+pub mod version;
+pub mod store;
+pub mod tx;
+pub mod diagnostics;
+pub mod constraints;
+pub mod evidence;
+pub mod query;
+pub mod lint;
+
 pub use api::*;
