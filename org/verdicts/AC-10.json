@@ -1,9 +1,9 @@
 {
   "ac": "AC-10",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "diff 与三方合并",
   "spec": "04 §三 AC-10；03 §2.1/§2.2 diff·merge；03 §2.3 退出码 4；03 §3.1；03 §4 CONFLICT-001｜待 03 补写：data.changes[*].{kind,id} 与 data.conflicts[*].{path,base,ours,theirs}",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/query/target/debug/onto",
   "steps": [
     {
       "id": "AC-10/S1 diff 按稳定 ID 列增删改",
@@ -43,7 +43,7 @@
       "id": "AC-10/S2 三方合并冲突：退出码 4 + CONFLICT-001 + 三方值",
       "cmd": "onto --root target/acceptance/ac-10 merge work/base.onto work/ours.onto work/theirs.onto --out work/merged.onto --json",
       "exit": 4,
-      "status": "FAIL",
+      "status": "PASS",
       "spec": "merge base ours theirs --out merged.onto --json：exit=4（03 §2.3）；报 ONTO-CONFLICT-001(error)；data.conflicts 每项带 path/base/ours/theirs",
       "evidence": [
         {
@@ -73,8 +73,8 @@
         },
         {
           "what": "list_objects_have_fields(conflicts, path,base,ours,theirs)",
-          "ok": false,
-          "detail": "1/1 项不合格: [\"第0项缺/空 ['path']\"]"
+          "ok": true,
+          "detail": "1 项均带 ['path', 'base', 'ours', 'theirs']；首项={'base': '100.0', 'code': 'ONTO-CONFLICT-001', 'field': 'properties.capacity', 'group': 'entity', 'id': 'pv:Device/INV-001', 'ours': '120.0', 'path': 'entity:pv:Device/INV-001/properties.capacity', 't…"
         },
         {
           "what": "file_absent({work}/merged.onto)",

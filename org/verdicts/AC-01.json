@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "解析错误定位",
   "spec": "01 §七 AC-01；04 §三 AC-01；03 §2.3 退出码；03 §3.1/§3.2 信封与诊断对象",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/query/target/debug/onto",
   "steps": [
     {
       "id": "AC-01/S1",

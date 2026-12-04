@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "JSON-LD 回读同构",
   "spec": "01 §七 AC-07；04 §三/§3.2/§12.1；03 §2.1（.jsonld 由 eval 自动识别）；04 §八（JSON-LD 允许的损失=无）；brief #174（五类计数）",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/query/target/debug/onto",
   "steps": [
     {
       "id": "AC-07/pv-S1 导出 JSON-LD",
