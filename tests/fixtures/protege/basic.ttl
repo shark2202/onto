@@ -1,0 +1,45 @@
+@prefix : <http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xml: <http://www.w3.org/XML/1998/namespace> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@base <http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic> .
+
+<http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic> a owl:Ontology ;
+    owl:versionInfo "1.0"^^xsd:decimal .
+
+:Alarm a owl:Class .
+
+:Device a owl:Class ;
+    rdfs:label "Device"@en ;
+    rdfs:comment "设备"@zh .
+
+:Station a owl:Class ;
+    rdfs:label "Station"@en .
+
+:locatedAt a owl:ObjectProperty ;
+    rdfs:domain :Device ;
+    rdfs:range :Station .
+
+:raises a owl:ObjectProperty ;
+    rdfs:domain :Device ;
+    rdfs:range :Alarm .
+
+:capacity a owl:DatatypeProperty ;
+    rdfs:domain :Device ;
+    rdfs:range xsd:decimal .
+
+:code a owl:DatatypeProperty ;
+    rdfs:domain :Station ;
+    rdfs:range xsd:string .
+
+:AL-001 a owl:NamedIndividual , :Alarm .
+
+:INV-001 a owl:NamedIndividual , :Device ;
+    :capacity 40.0 ;
+    :locatedAt :ST-001 ;
+    :raises :AL-001 .
+
+:ST-001 a owl:NamedIndividual , :Station ;
+    :code "ST-001" .

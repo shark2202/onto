@@ -1,0 +1,44 @@
+Prefix(:=<http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(rdf:=<http://www.w3.org/1999/02/22-rdf-syntax-ns#>)
+Prefix(xml:=<http://www.w3.org/XML/1998/namespace>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+
+
+Ontology(<http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic>
+
+Annotation(owl:versionInfo "1.0"^^xsd:decimal)
+
+Declaration(Class(:Alarm))
+Declaration(Class(:Device))
+Declaration(Class(:Station))
+Declaration(ObjectProperty(:locatedAt))
+Declaration(ObjectProperty(:raises))
+Declaration(DataProperty(:capacity))
+Declaration(DataProperty(:code))
+Declaration(NamedIndividual(:AL-001))
+Declaration(NamedIndividual(:INV-001))
+Declaration(NamedIndividual(:ST-001))
+
+AnnotationAssertion(rdfs:comment :Device "设备"@zh)
+AnnotationAssertion(rdfs:label :Device "Device"@en)
+AnnotationAssertion(rdfs:label :Station "Station"@en)
+
+ObjectPropertyDomain(:locatedAt :Device)
+ObjectPropertyRange(:locatedAt :Station)
+ObjectPropertyDomain(:raises :Device)
+ObjectPropertyRange(:raises :Alarm)
+DataPropertyDomain(:capacity :Device)
+DataPropertyRange(:capacity xsd:decimal)
+DataPropertyDomain(:code :Station)
+DataPropertyRange(:code xsd:string)
+
+ClassAssertion(:Alarm :AL-001)
+ClassAssertion(:Device :INV-001)
+ClassAssertion(:Station :ST-001)
+ObjectPropertyAssertion(:locatedAt :INV-001 :ST-001)
+ObjectPropertyAssertion(:raises :INV-001 :AL-001)
+DataPropertyAssertion(:capacity :INV-001 "40.0"^^xsd:decimal)
+DataPropertyAssertion(:code :ST-001 "ST-001")
+)

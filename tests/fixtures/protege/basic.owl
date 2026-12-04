@@ -1,0 +1,48 @@
+<?xml version="1.0"?>
+<rdf:RDF xmlns="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#"
+     xml:base="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic"
+     xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+     xmlns:owl="http://www.w3.org/2002/07/owl#"
+     xmlns:xsd="http://www.w3.org/2001/XMLSchema#"
+     xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+    <owl:Ontology rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic">
+        <owl:versionInfo rdf:datatype="http://www.w3.org/2001/XMLSchema#decimal">1.0</owl:versionInfo>
+    </owl:Ontology>
+    <owl:Class rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Alarm"/>
+    <owl:Class rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Device">
+        <rdfs:label xml:lang="en">Device</rdfs:label>
+        <rdfs:comment xml:lang="zh">设备</rdfs:comment>
+    </owl:Class>
+    <owl:Class rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Station">
+        <rdfs:label xml:lang="en">Station</rdfs:label>
+    </owl:Class>
+    <owl:ObjectProperty rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#locatedAt">
+        <rdfs:domain rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Device"/>
+        <rdfs:range rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Station"/>
+    </owl:ObjectProperty>
+    <owl:ObjectProperty rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#raises">
+        <rdfs:domain rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Device"/>
+        <rdfs:range rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Alarm"/>
+    </owl:ObjectProperty>
+    <owl:DatatypeProperty rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#capacity">
+        <rdfs:domain rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Device"/>
+        <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#decimal"/>
+    </owl:DatatypeProperty>
+    <owl:DatatypeProperty rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#code">
+        <rdfs:domain rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Station"/>
+        <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+    </owl:DatatypeProperty>
+    <owl:NamedIndividual rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#AL-001">
+        <rdf:type rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Alarm"/>
+    </owl:NamedIndividual>
+    <owl:NamedIndividual rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#INV-001">
+        <rdf:type rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Device"/>
+        <capacity rdf:datatype="http://www.w3.org/2001/XMLSchema#decimal">40.0</capacity>
+        <locatedAt rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#ST-001"/>
+        <raises rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#AL-001"/>
+    </owl:NamedIndividual>
+    <owl:NamedIndividual rdf:about="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#ST-001">
+        <rdf:type rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic#Station"/>
+        <code>ST-001</code>
+    </owl:NamedIndividual>
+</rdf:RDF>
