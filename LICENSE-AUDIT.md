@@ -49,6 +49,8 @@ package: 读不了 metadata（Expecting property name …）          EXIT=5
 $ … --license-check <真实 metadata>                            EXIT=0   # 控制组
 ```
 
+> 复跑于 `90678b3`（P1 六件全部合入后）：四条 DENY/坏输入与上面**逐字节相同**，控制组 `EXIT=0`；依赖清单仍是 §三 的 11 个（`onto-render` / `onto-mcp` 未引入任何新依赖，发布物 1,446,032 字节、11 个依赖、0 copyleft）。门禁没有被 P1 改松。
+
 ## 三、依赖清单（现状：11 个传递依赖，0 个传染性）
 
 | crate | version | license | 是否进入产物 | 判定 |

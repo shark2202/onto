@@ -20,8 +20,15 @@
 #   scripts/package.sh --no-build         # 复用已有 target/release/onto
 #   scripts/package.sh --online           # 显式允许联网构建（仅首次拉依赖时用）
 #   scripts/package.sh --license-check <metadata.json>   # 只跑许可证门禁（供自检注入坏数据）
+#   scripts/package.sh --bench            # 只跑 N-01 基准（release 口径），不装配产物
 #
-# 退出码：0 成功 / 1 许可证门禁失败或确定性自检失败 / 2 用法错误 / 5 构建或产物缺失
+# 退出码：0 成功 / 1 许可证门禁失败、确定性自检失败或基准超限 / 2 用法错误 / 5 构建或产物缺失
+#
+# --bench 的两条纪律（BENCH.md §一 / §五）：
+#   - **只量 release**：bench 段拒绝非 target/release/ 的二进制。debug 数字与 N-01 不是同一把尺子
+#     （验收器对非 release 构建也只记录、不比对）。
+#   - **不静默改目标**：目标从 01 N-01 抄来（校验 2000 ms / 查询 500 ms / 渲染 3000 ms），
+#     超限时脚本退出 1 并指向 BENCH.md §五 写原因，而不是把目标调松。
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
@@ -32,6 +39,7 @@ OUT=""
 VERIFY_TWICE=0
 NO_BUILD=0
 LICENSE_ONLY=""
+BENCH_ONLY=0
 
 usage() { awk 'NR>1 && /^set -euo/{exit} NR>1 && /^#/ {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"; }
 die() { code=$1; shift; printf 'package: %s\n' "$*" >&2; exit "$code"; }
@@ -41,6 +49,7 @@ while [ $# -gt 0 ]; do
     --verify-twice) VERIFY_TWICE=1 ;;
     --no-build)     NO_BUILD=1 ;;
     --online)       OFFLINE_FLAG= ;;
+    --bench)        BENCH_ONLY=1 ;;
     --out)          shift; OUT=${1:-} ; [ -n "$OUT" ] || die 2 "--out 需要参数" ;;
     --license-check) shift; LICENSE_ONLY=${1:-}; [ -n "$LICENSE_ONLY" ] || die 2 "--license-check 需要 metadata.json 路径" ;;
     -h|--help)      usage; exit 0 ;;
@@ -149,6 +158,97 @@ fi
 
 BIN_SRC="target/release/$CFG_BINARY"
 [ -f "$BIN_SRC" ] || die 5 "产物不存在：$BIN_SRC（先跑一次构建，别用 --no-build）"
+
+# ---- 基准（N-01 / 04 §9.2 / AC-14；--bench）-------------------------------
+# 目标值来自 01-需求.md §六 N-01（**不是**在这里定义的）：校验 2 s / 查询 500 ms / 渲染 3 s。
+# 改这三个数 = 改目标，必须上板裁决（04 §9.2），不许在脚本里静默调松。
+if [ "$BENCH_ONLY" -eq 1 ]; then
+  # 形状断言（会红，不是装饰）：release profile 开了 strip=symbols，所以定义符号几乎为 0；
+  # debug 产物有上万个。--no-build 复用一份被换掉的二进制时，这里才拦得住（R2）。
+  if command -v nm >/dev/null 2>&1; then
+    DEFINED=$(nm "$BIN_SRC" 2>/dev/null | grep -cE ' [TtDdBbSsRr] ' || true)
+    [ "${DEFINED:-0}" -le 50 ] \
+      || die 2 "请求的二进制看着不是 strip 过的 release 产物（定义符号 $DEFINED 个）：$BIN_SRC"
+  else
+    printf 'package: 警告 —— 没有 nm，跳过「是不是 release 产物」的形状校验\n' >&2
+  fi
+  mkdir -p target/bench
+  # 模型确定性生成（同参数逐字节相同）；已存在则复用，不重写
+  gen() { out=$1; shift; [ -s "$out" ] || python3 scripts/gen-bench.py "$@" > "$out"; }
+  gen target/bench/n10k-e50k.onto     --stations 4000  --devices 5000  --alarms 1000  --alarms-per-device 9
+  gen target/bench/n100k-e100k.onto   --stations 40000 --devices 50000 --alarms 10000 --alarms-per-device 1
+  gen target/bench/n2k-e5k.onto       --stations 800   --devices 1000  --alarms 200   --alarms-per-device 4
+  python3 - "$BIN_SRC" <<'PY'
+import os, re, subprocess, sys, time
+
+BIN = sys.argv[1]
+OUT = "target/bench/.stdout"
+
+# (label, argv, n, N-01 目标 ms；None = 无耗时目标，仅记录)
+CASES = [
+    ("1  validate  1万/5万",        ["validate", "--json", "target/bench/n10k-e50k.onto"], 7, 2000),
+    ("2  eval      1万/5万",        ["eval", "--json", "target/bench/n10k-e50k.onto"], 7, 2000),
+    ("3  query     三跳",           ["query", "Station -> Device -> Alarm",
+                                     "target/bench/n10k-e50k.onto", "--format", "json",
+                                     "--limit", "50000"], 7, 500),
+    ("4  render    instance 2k/5k", ["render", "--view", "instance", "--out",
+                                     "target/bench/bench.svg", "target/bench/n2k-e5k.onto"], 7, 3000),
+    ("5  eval      10万/10万",       ["eval", "--json", "target/bench/n100k-e100k.onto"], 5, None),
+    ("6  validate  10万/10万",       ["validate", "--json", "target/bench/n100k-e100k.onto"], 3, None),
+]
+
+def once(argv):
+    with open(OUT, "wb") as fh:
+        p = subprocess.run(["/usr/bin/time", "-l", BIN] + argv,
+                           stdout=fh, stderr=subprocess.PIPE)
+    m = re.search(rb"(\d+)\s+maximum resident set size", p.stderr)
+    return (int(m.group(1)) / 1048576.0 if m else float("nan")), p.returncode
+
+def pct(xs, p):
+    xs = sorted(xs)
+    if len(xs) == 1:
+        return xs[0]
+    k = (len(xs) - 1) * p
+    lo = int(k)
+    hi = min(lo + 1, len(xs) - 1)
+    return xs[lo] + (xs[hi] - xs[lo]) * (k - lo)
+
+w = sys.stderr.write
+w("基准（release）：%s\n" % BIN)
+w("  尺寸 %d 字节　sha256 %s\n" % (os.path.getsize(BIN),
+                                __import__("hashlib").sha256(open(BIN, "rb").read()).hexdigest()))
+w("%-26s %3s %8s %8s %8s %9s %3s %9s %s\n" % ("场景", "n", "p50(s)", "p95(s)",
+                                             "max(s)", "峰值MB", "rc", "目标ms", "判定"))
+bad = []
+for label, argv, n, target in CASES:
+    once(argv)                                    # 预热，丢弃
+    ts, rs, rc = [], [], None
+    for _ in range(n):
+        t0 = time.monotonic()
+        rss, rc = once(argv)
+        ts.append(time.monotonic() - t0)
+        rs.append(rss)
+    p50 = pct(ts, 0.50)
+    if target is None:
+        verdict = "可加载"
+    elif p50 * 1000 <= target:
+        verdict = "PASS（%.1f×）" % (target / (p50 * 1000))
+    else:
+        verdict = "超限 %.2f×" % (p50 * 1000 / target)
+        bad.append(label)
+    w("%-26s %3d %8.3f %8.3f %8.3f %9.1f %3d %9s %s\n" % (
+        label, n, p50, pct(ts, 0.95), max(ts), max(rs), rc,
+        "-" if target is None else target, verdict))
+
+if bad:
+    w("\n基准：%d 项超出 N-01 初定目标（%s）。\n" % (len(bad), "；".join(bad)))
+    w("基准：目标未改 —— 04 §9.2 要求超限在验收报告中写原因/影响/后续处理，\n")
+    w("        写进 BENCH.md §五 后本项才可判 PASS；脚本不代替裁决。\n")
+    sys.exit(1)
+w("\n基准：全部在 N-01 初定目标内（目标值见 01-需求.md §六 N-01）。\n")
+PY
+  exit $?
+fi
 
 # ---- 装配（可重入；--verify-twice 会跑两遍并逐字节比对）-----------------
 assemble() {
