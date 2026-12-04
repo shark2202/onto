@@ -9,12 +9,12 @@ use std::io::Write;
 use serde_json::{json, Map, Value};
 
 use onto_core::api::{OntoError, SourceSpan};
-use onto_core::graph::{Entity, Graph, RelationInstance};
-use onto_core::schema::{ConstraintDef, RelationDef, Schema, TypeDef};
+use onto_core::graph::{Assertion, Entity, Graph, RelationInstance};
+use onto_core::schema::{ConstraintDef, PropertyDef, RelationDef, Schema, TypeDef};
 use onto_core::version::Bitemporal;
 
 use super::{
-    unsupported, EVIDENCE_KEY, ENTITY_KEY, FROM_KEY, KIND_ENTITY,
+    unsupported, ASSERTIONS_KEY, EVIDENCE_KEY, ENTITY_KEY, FROM_KEY, KIND_ENTITY,
     KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_NODE_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY,
     TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
 };
@@ -51,6 +51,7 @@ pub fn export_jsonld_bytes(g: &Graph) -> Result<Vec<u8>, OntoError> {
     }
     doc.insert("@graph".to_owned(), Value::Array(nodes));
     doc.insert(SCHEMA_KEY.to_owned(), schema_to_json(g.schema()));
+    doc.insert(ASSERTIONS_KEY.to_owned(), assertions_to_json(g));
 
     let text = serde_json::to_string_pretty(&Value::Object(doc))
         .map_err(|e| OntoError::internal(format!("JSON-LD 序列化失败：{e}")))?;
@@ -189,6 +190,7 @@ fn schema_to_json(schema: &Schema) -> Value {
         .collect();
 
     let types: Vec<Value> = schema.types().map(type_to_json).collect();
+    let properties: Vec<Value> = schema.properties().map(PropertyDef::to_json).collect();
     let relations: Vec<Value> = schema.relations().map(relation_def_to_json).collect();
     let constraints: Vec<Value> = schema.constraints().iter().map(constraint_to_json).collect();
 
@@ -196,9 +198,29 @@ fn schema_to_json(schema: &Schema) -> Value {
         "defaultNamespace": schema.default_namespace(),
         "namespaces": namespaces,
         "types": types,
+        "properties": properties,
         "relations": relations,
         "constraints": constraints,
     })
+}
+
+/// 断言（`Graph.assertions`）写成顶层 `onto:assertions` 数组。
+///
+/// 为什么放在 schema 之外：断言是**实例层**事实（主体是实体标识），与类型层无关；
+/// 键名直接用 `Assertion::to_json()`（与 02 §6.1 规范字节一致，不另造一套键名，
+/// 避免两处字段名漂移）。顺序取自 `Graph::assertions()`（按 `sort_key` 升序），
+/// 因此与插入顺序无关（R4）。
+fn assertions_to_json(g: &Graph) -> Value {
+    let items: Vec<Value> = g.assertions().iter().map(Assertion::to_json).collect();
+    Value::Array(items)
+}
+
+/// 可选源位置：`None` → `null`（明写 null，不省略键，避免把「未知」当「未出现」）。
+fn opt_span_to_json(span: &Option<SourceSpan>) -> Value {
+    match span {
+        Some(span) => serde_json::to_value(span).unwrap_or(Value::Null),
+        None => Value::Null,
+    }
 }
 
 fn type_to_json(def: &TypeDef) -> Value {
@@ -210,6 +232,7 @@ fn type_to_json(def: &TypeDef) -> Value {
         "description": def.description,
         "parent": def.parent,
         "abstract": def.is_abstract,
+        "span": opt_span_to_json(&def.span),
     })
 }
 

@@ -7,12 +7,15 @@
 use serde_json::{json, Value};
 
 use onto_core::api::{codes, SourceSpan};
-use onto_core::graph::{Entity, Graph, RelationInstance};
+use onto_core::graph::{Assertion, Entity, Graph, RelationInstance};
 use onto_core::schema::{
-    Cardinality, ConstraintDef, ConstraintKind, Namespace, RelationDef, Schema, TypeDef, TypeKind,
+    Cardinality, ConstraintDef, ConstraintKind, DataType, Namespace, PropertyDef, RelationDef,
+    Schema, TypeDef, TypeKind, ValueRange,
 };
 use onto_core::version::Bitemporal;
-use onto_export::jsonld::{context, export_jsonld, export_jsonld_bytes, import_jsonld, SCHEMA_KEY};
+use onto_export::jsonld::{
+    context, export_jsonld, export_jsonld_bytes, import_jsonld, ASSERTIONS_KEY, SCHEMA_KEY,
+};
 
 fn demo_schema() -> Schema {
     let mut schema = Schema::new("pv");
@@ -22,8 +25,42 @@ fn demo_schema() -> Schema {
         "https://example.com/pv/",
     ));
     schema.add_type(TypeDef::new("pv:Station", "Station", TypeKind::Entity));
-    schema.add_type(TypeDef::new("pv:Device", "Device", TypeKind::Entity));
+    let mut device_type = TypeDef::new("pv:Device", "Device", TypeKind::Entity);
+    device_type.label = Some("设备".into());
+    device_type.description = Some("被监控的物理设备".into());
+    device_type.is_abstract = false;
+    device_type.span = Some(SourceSpan::new("model.onto", 3, 1));
+    schema.add_type(device_type);
     schema.add_type(TypeDef::new("pv:Alarm", "Alarm", TypeKind::Entity));
+
+    // 属性定义（`Schema.properties`；W2c 裁决 4 新增的一层，必须可往返）。
+    let mut sn = PropertyDef::new("pv:Device.sn", "pv:Device", "sn", DataType::String);
+    sn.required = true;
+    sn.unique = true;
+    sn.span = Some(SourceSpan::new("model.onto", 4, 3).with_len(2));
+    schema.add_property(sn);
+    let mut rated_kw =
+        PropertyDef::new("pv:Device.rated_kw", "pv:Device", "rated_kw", DataType::Decimal);
+    rated_kw.range = Some(ValueRange::new(Some("0".into()), Some("1000".into())));
+    rated_kw.unit = Some("kW".into());
+    schema.add_property(rated_kw);
+    let mut kind =
+        PropertyDef::new("pv:Device.kind", "pv:Device", "kind", DataType::Enum("pv:DeviceKind".into()));
+    kind.enum_values = vec!["inverter".into(), "meter".into()];
+    schema.add_property(kind);
+    let mut station_ref =
+        PropertyDef::new("pv:Device.station", "pv:Device", "station", DataType::Ref("pv:Station".into()));
+    station_ref.span = Some(SourceSpan::new("model.onto", 9, 3));
+    schema.add_property(station_ref);
+    let mut tags = PropertyDef::new(
+        "pv:Device.tags",
+        "pv:Device",
+        "tags",
+        DataType::List(Box::new(DataType::String)),
+    );
+    tags.span = None;
+    schema.add_property(tags);
+
     let mut located_at =
         RelationDef::new("pv:located_at", "located_at", "pv:Device", "pv:Station");
     located_at.src_card = Cardinality::parse("1..1").unwrap();
@@ -76,7 +113,30 @@ fn demo_graph() -> Graph {
     graph
         .add_relation(located_at("pv:located_at/2", "pv:Device/D2", "pv:Station/ST1"))
         .unwrap();
+    for assertion in demo_assertions() {
+        graph.add_assertion(assertion);
+    }
     graph
+}
+
+/// 断言样本（`Graph.assertions`；W2c 裁决 5 新增），覆盖：JSON 值有多种形态、
+/// `status` 有/无、证据引用、`span` 有/无。
+fn demo_assertions() -> Vec<Assertion> {
+    let mut plain = Assertion::new("pv:Device/D1", "sn", json!("D1"));
+    plain.status = Some("verified".into());
+    plain.evidence_refs = vec!["ev:001".into()];
+    plain.span = Some(SourceSpan::new("model.onto", 12, 1).with_len(4));
+
+    // 无 status、无 span、值为对象的边界形态不能被压扁成 'null'。
+    let mut structured = Assertion::new(
+        "pv:Device/D2",
+        "capacity",
+        json!({ "value": 3, "unit": "kW", "tags": ["a", "b"] }),
+    );
+    structured.status = None;
+    structured.span = None;
+
+    vec![plain, structured]
 }
 
 /// 与 [`demo_graph`] 同构，但插入顺序相反（确定性判据用）。
@@ -91,7 +151,21 @@ fn demo_graph_reversed() -> Graph {
     graph.add_entity(device("D2")).unwrap();
     graph.add_entity(device("D1")).unwrap();
     graph.add_entity(station("ST1")).unwrap();
+    for assertion in demo_assertions().into_iter().rev() {
+        graph.add_assertion(assertion);
+    }
     graph
+}
+
+/// AC-07 的五类计数（entities / relations / types / properties / assertions）。
+fn counts(graph: &Graph) -> (usize, usize, usize, usize, usize) {
+    (
+        graph.entity_count(),
+        graph.relation_count(),
+        graph.schema().types().count(),
+        graph.schema().property_count(),
+        graph.assertion_count(),
+    )
 }
 
 fn to_text(bytes: &[u8]) -> String {
@@ -360,4 +434,155 @@ fn error_codes_follow_documented_families() {
     let restored = import_jsonld(&export_jsonld_bytes(&empty).unwrap()).unwrap();
     assert_eq!(empty, restored);
     assert_eq!(restored.entity_count() + restored.relation_count(), 0);
+}
+
+// W2i #173 / AC-07：五类计数（entities / relations / types / properties / assertions）
+// 往返后必须逐项相等 —— 一项都不许从比对里去掉。
+#[test]
+fn ac07_five_class_counts_survive_roundtrip() {
+    let graph = demo_graph();
+    let restored = import_jsonld(&export_jsonld_bytes(&graph).unwrap()).unwrap();
+
+    let before = counts(&graph);
+    let after = counts(&restored);
+    assert_eq!(before, after, "AC-07：五类计数必须逐项相等（entities/relations/types/properties/assertions）");
+    assert_eq!(before, (3, 2, 3, 5, 2), "样本自身的五类计数（防判据空跑）");
+    assert_eq!(restored.schema().property_count(), 5, "properties 不许丢成 0");
+    assert_eq!(restored.assertion_count(), 2, "assertions 不许丢成 0");
+}
+
+// 属性定义（Schema.properties）往返：每个字段都在，含 enum/ref/list 的 datatype 嵌套、
+// range 双端、enum_values、unit、span。
+#[test]
+fn roundtrip_preserves_property_definitions() {
+    let graph = demo_graph();
+    let document = parse_document(&graph);
+    let properties = document[SCHEMA_KEY]["properties"].as_array().unwrap();
+    assert_eq!(properties.len(), 5, "schema 段必须写出 properties 数组");
+
+    let kind = properties
+        .iter()
+        .find(|item| item["id"] == json!("pv:Device.kind"))
+        .expect("属性定义必须按 id 出现在 properties 里");
+    assert_eq!(kind["datatype"], json!({ "enum": "pv:DeviceKind" }), "enum 绑定名不许丢");
+    assert_eq!(kind["enum_values"], json!(["inverter", "meter"]));
+
+    let station = properties
+        .iter()
+        .find(|item| item["id"] == json!("pv:Device.station"))
+        .unwrap();
+    assert_eq!(station["datatype"], json!({ "ref": "pv:Station" }), "ref 绑定名不许丢");
+
+    let tags = properties
+        .iter()
+        .find(|item| item["id"] == json!("pv:Device.tags"))
+        .unwrap();
+    assert_eq!(tags["datatype"], json!({ "list": "string" }), "list 内层类型不许丢");
+
+    let rated_kw = properties
+        .iter()
+        .find(|item| item["id"] == json!("pv:Device.rated_kw"))
+        .unwrap();
+    assert_eq!(rated_kw["range"], json!({ "min": "0", "max": "1000" }));
+    assert_eq!(rated_kw["unit"], json!("kW"));
+
+    let restored = import_jsonld(&export_jsonld_bytes(&graph).unwrap()).unwrap();
+    let left: Vec<_> = graph.schema().properties().cloned().collect();
+    let right: Vec<_> = restored.schema().properties().cloned().collect();
+    assert_eq!(left, right, "属性定义必须逐字段相等（span / range / unit / enum_values）");
+    assert_eq!(
+        restored.schema().property("pv:Device.sn").unwrap().span,
+        Some(SourceSpan::new("model.onto", 4, 3).with_len(2)),
+        "属性定义的 span 也要回读"
+    );
+    assert_eq!(
+        restored.schema().types().find(|t| t.id == "pv:Device").unwrap().span,
+        Some(SourceSpan::new("model.onto", 3, 1)),
+        "类型 span 也要回读"
+    );
+}
+
+// 断言（Graph.assertions）往返：JSON 值、status、evidence_refs、span 全在。
+#[test]
+fn roundtrip_preserves_assertions() {
+    let graph = demo_graph();
+    let document = parse_document(&graph);
+    let assertions = document[ASSERTIONS_KEY].as_array().unwrap();
+    assert_eq!(assertions.len(), 2, "断言必须写成顶层 onto:assertions 数组");
+    assert_eq!(assertions[0]["subject"], json!("pv:Device/D1"));
+    assert_eq!(assertions[0]["predicate"], json!("sn"));
+    assert_eq!(assertions[0]["value"], json!("D1"));
+    assert_eq!(assertions[0]["status"], json!("verified"));
+    assert_eq!(assertions[0]["evidence_refs"], json!(["ev:001"]));
+    assert_eq!(assertions[0]["span"]["line"], json!(12));
+
+    let restored = import_jsonld(&export_jsonld_bytes(&graph).unwrap()).unwrap();
+    assert_eq!(graph.assertions(), restored.assertions(), "断言必须逐字段相等（含顺序）");
+    let structured = restored
+        .assertions()
+        .iter()
+        .find(|a| a.predicate == "capacity")
+        .expect("对象形态的断言值不许被压扁");
+    assert_eq!(
+        structured.value,
+        json!({ "value": 3, "unit": "kW", "tags": ["a", "b"] })
+    );
+    assert_eq!(structured.status, None);
+    assert_eq!(structured.span, None);
+}
+
+// 确定性：断言与属性定义也不得引入插入顺序依赖（R4）。
+#[test]
+fn properties_and_assertions_are_order_independent() {
+    let forward = export_jsonld_bytes(&demo_graph()).unwrap();
+    let backward = export_jsonld_bytes(&demo_graph_reversed()).unwrap();
+    assert_eq!(forward, backward, "断言/属性的插入顺序不得影响导出字节");
+}
+
+// R3：无法还原的属性定义与断言必须报 ONTO-EXPORT-001，不许静默丢成 0 条。
+#[test]
+fn unrestorable_properties_and_assertions_are_reported() {
+    // 属性缺 datatype。
+    let mut document = parse_document(&demo_graph());
+    let dropped = document[SCHEMA_KEY]["properties"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("datatype")
+        .unwrap();
+    let error = import_jsonld(document.to_string().as_bytes()).unwrap_err();
+    assert_eq!(error.code, codes::EXPORT_001, "{error:?}");
+    assert!(error.message.contains("属性定义无法还原"), "{error:?}");
+    assert!(error.hint.is_some());
+
+    // 属性 datatype 取值不认识（enum/ref/list 必须写成单键对象）。
+    let mut document = parse_document(&demo_graph());
+    document[SCHEMA_KEY]["properties"][0]["datatype"] = json!("Bogus");
+    let error = import_jsonld(document.to_string().as_bytes()).unwrap_err();
+    assert_eq!(error.code, codes::EXPORT_001, "{error:?}");
+
+    // 断言缺 predicate。
+    let mut document = parse_document(&demo_graph());
+    document[ASSERTIONS_KEY][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("predicate");
+    let error = import_jsonld(document.to_string().as_bytes()).unwrap_err();
+    assert_eq!(error.code, codes::EXPORT_001, "{error:?}");
+    assert!(error.message.contains("断言无法还原"), "{error:?}");
+    assert_eq!(error.subject.as_deref(), Some("pv:Device/D1"), "断言报错要带主体");
+
+    // onto:assertions 不是数组。
+    let mut document = parse_document(&demo_graph());
+    document[ASSERTIONS_KEY] = json!("nope");
+    let error = import_jsonld(document.to_string().as_bytes()).unwrap_err();
+    assert_eq!(error.code, codes::EXPORT_001, "{error:?}");
+
+    // 但「缺 onto:assertions 键」= 没有断言（向旧字节兼容），不是错误。
+    let mut document = parse_document(&demo_graph());
+    document.as_object_mut().unwrap().remove(ASSERTIONS_KEY);
+    let restored = import_jsonld(document.to_string().as_bytes()).unwrap();
+    assert_eq!(restored.assertion_count(), 0);
+    assert_eq!(restored.schema().property_count(), 5, "属性仍在（缺键只影响断言）");
+
+    let _ = dropped;
 }
