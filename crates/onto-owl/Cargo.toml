@@ -1,0 +1,10 @@
+[package]
+name = "onto-owl"
+version.workspace = true
+edition.workspace = true
+description = "OWL 2 本体读写、结构编辑、DL 结构校验与 profile 判定（不做推理）"
+
+[dependencies]
+onto-core = { path = "../onto-core" }
+serde = "1"
+serde_json = "1"

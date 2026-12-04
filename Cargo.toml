@@ -7,6 +7,7 @@ members = [
     "crates/onto-render",
     "crates/onto-cli",
     "crates/onto-mcp",
+    "crates/onto-owl",
 ]
 
 [workspace.package]
