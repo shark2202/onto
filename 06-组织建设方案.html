@@ -639,6 +639,9 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>W2g 修复</td><td>@lang / @constraints / @evidence / @cli / @acceptance</td><td>环路径机读尾缀、断言侧证据检查、<code>spec --json</code>、<code>.jsonld</code> 回读、默认只显示 error、取证路径落进 <code>--root</code></td><td>0（首轮因 worktree 基座过期整体作废，见缺陷 #8）</td><td>116 → 132；verdict 3/5/0 → <strong>7/0/1</strong></td></tr>
     <tr><td>W2i 收口</td><td>@jsonld / @acceptance</td><td>JSON-LD 往返补 <code>properties</code>(11→11) 与 <code>assertions</code>(2→2)、AC-07 取证入口改为 <code>eval .jsonld</code></td><td>1（<code>org/verdicts/*.json</code> 生成物冲突，取其一后由 <code>run.sh</code> 重生成）</td><td>132 → 137；verdict 7/0/1 → <strong>8/0/0</strong></td></tr>
     <tr><td><strong>P0 门禁</strong></td><td>@lead 复核</td><td><code>cargo clean &amp;&amp; cargo build --workspace</code> 干净重建后复跑验收；<code>selftest</code> 仍能证红（6 组负例）；判据严格度对比首版只增未减（<code>all_codes_known</code> 15→16）</td><td>—</td><td><strong>PASS=8 / FAIL=0 / NOT-RUN=0，检查器 rc=0</strong></td></tr>
+    <tr><td>P1 并行</td><td>@query / @lint / @render / @export-sql / @mcp / @packaging</td><td>查询+diff/三方合并、6 个 lint 码、五视图 SVG、SQL/SHACL、MCP 五工具、打包与基准（release 0.92 MiB、0 copyleft）</td><td>0</td><td>137 → 258</td></tr>
+    <tr><td>P1 接线</td><td>@cli / @acceptance / @fixtures</td><td>CLI 接入 query/diff/merge/render/mcp/sql 导出；P1 九条 AC 判据；P1 样本</td><td>0</td><td><strong>首次全量 verdict：PASS=12 / FAIL=3 / NOT-RUN=2</strong></td></tr>
+    <tr><td>P1 收口</td><td>@acceptance / @fixtures / @query / @mcp / @lint</td><td>路径对齐、conflict 补 <code>path</code>、MCP 非法输入、LINT-003/005 退役</td><td>0（<code>@cli</code> 一条断言已退役码的陈旧测试在 fan-in 变红，按裁决 19 重写）</td><td>258 → 276；verdict <strong>16/1/0</strong></td></tr>
   </tbody>
 </table>
 
@@ -658,10 +661,13 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>6</td><td>无 <code>from_canonical_bytes</code> ⇒ 快照读不回 Graph；同名方法遮蔽</td><td>@kernel-api 做 Q-11 时自己登记为遗留（#70）</td><td>裁决派 @graph / @tx-store（#76）</td></tr>
     <tr><td>7</td><td>06 所有权表引用 <code>crates/onto-export</code>，02 §17 从未登记</td><td>@lead 自查</td><td>补登 02 §17（<code>a84f207</code>）</td></tr>
     <tr><td>8</td><td>W2g 首轮派工时漏了「成员把 worktree reset 到 main」→ 两个成员的基座停在各自旧分支，缺 W2c 的 <code>Schema.properties</code> / <code>Graph.assertions</code></td><td>@lead 自查（比对 <code>git branch --show-current</code> 与 <code>git log</code>），0 done 即 stop，未落任何提交</td><td>五个 worktree 全部 reset 后重发；并把 <code>git checkout -B w2g/&lt;成员&gt; main</code> 写进每个成员的 prompt（自愈式，不靠人记）</td></tr>
-  </tbody>
+  
+    <tr><td>9</td><td>两个成员对 fixture 文件名没谈拢（验收器猜 <code>path-3hop.onto</code>，fixtures 交的是 README 里登记的 <code>path-3level.onto</code>）→ AC-06/AC-08 双双 NOT-RUN</td><td>@lead 自查（走查 NOT-RUN 的 run 行）</td><td>裁决 22：一律以 fixtures README 为唯一准；**今后 brief 必须写死 fixture 路径**</td></tr>
+    <tr><td>10</td><td><code>@cli</code> 的集成测试断言了已被裁决退役的 <code>ONTO-LINT-005</code> → fan-in 后整包测试只跑出 33 个就中断</td><td>@lead 合并后跑 <code>cargo test</code> 发现总数从 276 掉到 33</td><td>按裁决 19 重写该测试：5 条实开 + **退役码必须不出现** + 更严的 <code>REF-001</code> 必须接管（退役靠断言，不靠删测试）</td></tr>
+    <tr><td>11</td><td>检查器第二次用正则啃结构化产物：把 <code>CREATE TABLE "injld:Evil""; ..."</code> 在引号内空格处截断，判成"标识符未定界"</td><td>@lead 手工复现（sqlite3 建表 rc=0、<code>pwned</code> 表不存在）</td><td>裁决 23：判据改用**数据库当裁判**（<code>sqlite_master</code> + 精确匹配）；并写成 04 §一 第 6 条硬规则</td></tr></tbody>
 </table>
 
-<p class="dim">规律：<strong>8 条里有 6 条是成员或门禁抓到的，只有 2 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期）。
+<p class="dim">规律：<strong>11 条里有 7 条是成员或门禁抓到的，4 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期、#9 brief 漏写 fixture 路径、#11 检查器正则误判）。
 这不是谦虚，是结构使然——协调者不在实现现场，现场的矛盾只能由现场的人上板。
 所以"成员有权上板报矛盾、且不会被当作不听话"是这个组织最贵的一条资产。</p>
 

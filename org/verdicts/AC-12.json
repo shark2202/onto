@@ -1,6 +1,6 @@
 {
   "ac": "AC-12",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "MCP 五工具与预算",
   "spec": "04 §三 AC-12；03 §五（5.1–5.6）；03 §4 ONTO-MCP-001；03 §2.1 mcp｜待 03 补写：token 计量口径与「结构化信封」的字段判据",
   "binary": "/Users/mac/本体论/onto/target/debug/onto",
@@ -77,7 +77,7 @@
       "id": "AC-12/S3 非法输入不崩溃（报 ONTO-MCP-001）",
       "cmd": "onto mcp",
       "exit": 0,
-      "status": "FAIL",
+      "status": "PASS",
       "spec": "三次非法调用（source 类型错 / 未知工具名 / 非法 tx action）必须各报 ONTO-MCP-001（03 §4/§5.6）；且之后 tools/list 仍可用（不抛裸异常、连接不崩）",
       "evidence": [
         {
@@ -87,13 +87,13 @@
         },
         {
           "what": "code_present(ONTO-MCP-001)",
-          "ok": false,
-          "detail": "未出现 ONTO-MCP-001（实际 codes=[]）"
+          "ok": true,
+          "detail": "出现 ONTO-MCP-001"
         },
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "0 条诊断全部在 03 §4 码表内"
+          "detail": "3 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",

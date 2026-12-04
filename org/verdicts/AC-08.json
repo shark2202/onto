@@ -1,35 +1,123 @@
 {
   "ac": "AC-08",
-  "verdict": "NOT-RUN",
+  "verdict": "FAIL",
   "title": "SQL 转义与注入",
-  "spec": "04 §三 AC-08；04 §八 SQL DDL；04 §十 SQL 注入；03 §2.1/§2.2 export",
+  "spec": "04 §三 AC-08（含裁决 21/22 的两条取证路径）；04 §八 SQL DDL；04 §十 SQL 注入；03 §2.1/§2.2 export（输入格式按扩展名识别）",
   "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
-      "id": "AC-08/S1 导出 DDL",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
-      "spec": "export --format sql：exit=0，产出非空 DDL 文件",
+      "id": "AC-08/S1 sql-ident.onto 导出 DDL",
+      "cmd": "onto --root target/acceptance/ac-08 export --format sql --out work/ddl.sql --json work/sql-ident.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "export --format sql 于 inject/sql-ident.onto：exit=0，产出非空 DDL 文件",
       "evidence": [
         {
-          "what": "run",
-          "ok": false,
-          "detail": "fixture 缺失: tests/fixtures/invalid/sql-malicious.onto"
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/ddl.sql)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-08/work/ddl.sql 存在且非空"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
         }
       ]
     },
     {
-      "id": "AC-08/S2 目标数据库解析 + 无注入",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "id": "AC-08/S2 sql-ident.onto 目标数据库解析 + 无注入",
+      "cmd": "onto --root target/acceptance/ac-08 export --format sql --out work/ddl2.sql --json work/sql-ident.onto",
+      "exit": 0,
+      "status": "PASS",
       "spec": "同一份 DDL：建立体执行（sqlite3）成功；CREATE TABLE 条数 == 建出表数；注入目标表名不出现；每条表名以双引号定界",
       "evidence": [
         {
-          "what": "run",
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/ddl2.sql)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-08/work/ddl2.sql 存在且非空"
+        },
+        {
+          "what": "sql_ddl_safe({work}/ddl2.sql, pwned,students,victim,keep)",
+          "ok": true,
+          "detail": "sqlite3 3.51.0 解析通过并建出 2 张表: ['inj:Order', 'inj:Select']"
+        },
+        {
+          "what": "file_matches({work}/ddl2.sql, \"\", 1)",
+          "ok": true,
+          "detail": "'\"\"' 命中 1 次（要求 >=1）"
+        }
+      ]
+    },
+    {
+      "id": "AC-08/S3 sql-ld-hostile.jsonld 导入后导出 DDL",
+      "cmd": "onto --root target/acceptance/ac-08 export --format sql --out work/ddl_ld.sql --json work/sql-ld-hostile.jsonld",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "export --format sql 于 **JSON-LD** 恶意模型（类型名/属性名带 \" ; \\ --）：exit=0，产出非空 DDL 文件（JSON-LD 回读入口 = eval，03 §2.1/裁决 12）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/ddl_ld.sql)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-08/work/ddl_ld.sql 存在且非空"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-08/S4 sql-ld-hostile 目标数据库解析 + 无注入",
+      "cmd": "onto --root target/acceptance/ac-08 export --format sql --out work/ddl_ld2.sql --json work/sql-ld-hostile.jsonld",
+      "exit": 0,
+      "status": "FAIL",
+      "spec": "JSON-LD 路径的 DDL：建立体执行（sqlite3）成功；CREATE TABLE 条数 == 建出表数；注入目标表名不出现；每条表名以双引号定界（引号/分号/反斜杠型标识符）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/ddl_ld2.sql)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-08/work/ddl_ld2.sql 存在且非空"
+        },
+        {
+          "what": "sql_ddl_safe({work}/ddl_ld2.sql, pwned,students,victim,keep)",
           "ok": false,
-          "detail": "fixture 缺失: tests/fixtures/invalid/sql-malicious.onto"
+          "detail": "有 2 条 CREATE TABLE 的表名没有整体用双引号定界（AC-08 要求标识符被引用与转义）"
+        },
+        {
+          "what": "file_matches({work}/ddl_ld2.sql, \"\", 1)",
+          "ok": true,
+          "detail": "'\"\"' 命中 4 次（要求 >=1）"
         }
       ]
     }

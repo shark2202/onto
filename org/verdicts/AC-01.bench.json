@@ -1,6 +1,6 @@
 {
   "ac": "AC-01",
-  "binary": "/Users/mac/本体论/onto-wt/query/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "note": "计时随机器负载逐次不同，故与 verdict 分开落盘；判据不读本文件。",
   "targets_ms": {
     "AC-14/S2": 2000,

@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "悬空引用",
   "spec": "01 §七 AC-02；04 §三 AC-02；03 §2.3；03 §3.2",
-  "binary": "/Users/mac/本体论/onto-wt/query/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-02/S1",
