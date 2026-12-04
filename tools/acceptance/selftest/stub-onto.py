@@ -188,6 +188,41 @@ def by_fixture(verb, path):
         line = _first_line_containing(path, "assert A1:")
         return 1, [d("ONTO-EVID-001", "断言 A1 状态 verified 但缺少证据",
                      {"file": name, "line": line, "column": 1}, "pv:Station/ST-001", "补 @evidence")]
+    # ── 约束谓词罐头（AC-19/20/21，brief #266）────────────────────────────────
+    # 替身只负责证明判据「会绿也会红」；三个 env 开关各复现一类真缺陷形态：
+    #   ONTO_STUB_CONSTRAINT_DROP_ID=1    ⇒ unique 只列**一个**冲突实体（丢了「谁和谁冲突」）
+    #   ONTO_STUB_CONSTRAINT_NO_BOUND=1   ⇒ range 只写实际值、不写边界值
+    #   ONTO_STUB_CONSTRAINT_DROP_FIELD=1 ⇒ require 只写约束名、不写字段名（靠子串能蒙混过关的那类）
+    if name == "require.onto" and verb == "validate":
+        field_part = "要求的属性 capacity"
+        if os.environ.get("ONTO_STUB_CONSTRAINT_DROP_FIELD"):
+            # 陷阱：`capacity` 是约束名 `must_have_capacity` 的子串 —— 用 `in` 判会错判为绿
+            field_part = "未满足要求"
+        return 1, [d("ONTO-TYPE-001",
+                     "实体 req:Device/INV-001 缺少约束 req:must_have_capacity " + field_part,
+                     {"file": name, "line": 18, "column": 1}, "req:Device/INV-001",
+                     "补上属性 capacity，或移除约束 req:must_have_capacity")]
+    if name == "unique.onto" and verb == "validate":
+        ids = "uniq:Station/ST-001、uniq:Station/ST-002"
+        if os.environ.get("ONTO_STUB_CONSTRAINT_DROP_ID"):
+            ids = "uniq:Station/ST-001"
+        return 1, [d("ONTO-KEY-001",
+                     "约束 uniq:region_unique 要求 region 唯一，但 " + ids + " 取值相同（福建）",
+                     {"file": name, "line": 12, "column": 1}, "uniq:Station/ST-001",
+                     "给 region 换成不同的取值")]
+    if name == "range.onto" and verb == "validate":
+        if os.environ.get("ONTO_STUB_CONSTRAINT_NO_BOUND"):
+            return 1, [d("ONTO-TYPE-001", "实体 rng:Device/INV-001 的属性 capacity = 150 越界",
+                         {"file": name, "line": 14, "column": 1}, "rng:Device/INV-001",
+                         "调小取值，或放宽 range 上界")]
+        return 1, [
+            d("ONTO-TYPE-001", "实体 rng:Device/INV-001 的属性 capacity = 150 大于上界 100",
+              {"file": name, "line": 14, "column": 1}, "rng:Device/INV-001",
+              "调小取值，或放宽 range 上界"),
+            d("ONTO-TYPE-001", "实体 rng:Device/INV-002 的属性 capacity = -5 小于下界 0",
+              {"file": name, "line": 15, "column": 1}, "rng:Device/INV-002",
+              "调大取值，或放宽 range 下界"),
+        ]
     if name == "evidence-ok.onto" and verb == "lint":
         return 0, []
     if name == "multi-code.onto":
