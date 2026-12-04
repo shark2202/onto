@@ -19,6 +19,7 @@ mod args;
 mod output;
 mod pipeline;
 mod sandbox;
+mod spec;
 mod tx;
 
 use std::fs;
@@ -60,7 +61,16 @@ fn run() -> i32 {
         return if args.has("help") { 0 } else { 2 };
     }
 
-    let out = Out::from(&args);
+    // 03 §2.3：默认（不带 --level）只显示 error 级；warning/info 只影响显示，
+    // 必须显式 --level 才输出。非法取值是用法错误（退出码 2），不静默当成默认。
+    let level = match args.opt("level") {
+        None => Severity::Error,
+        Some(text) => match Severity::parse(text) {
+            Some(level) => level,
+            None => return usage("--level 只接受 error / warning / info"),
+        },
+    };
+    let out = Out::from(&args, level);
     let sandbox = match Sandbox::new(args.opt("root")) {
         Ok(sandbox) => sandbox,
         Err(error) => return fail(&out, error),
@@ -72,6 +82,7 @@ fn run() -> i32 {
         "lint" => cmd_lint(&args, &out, &sandbox),
         "tx" => cmd_tx(&args, &out, &sandbox),
         "export" => cmd_export(&args, &out, &sandbox),
+        "spec" => cmd_spec(&args, &out),
         other => usage(&format!(
             "未知命令 `{other}`：P0 只实现 {}",
             args::implemented_summary()
@@ -83,7 +94,23 @@ fn print_help() {
     println!("onto {} (model_format {MODEL_FORMAT})", env!("CARGO_PKG_VERSION"));
     println!("用法: onto <命令> [参数]");
     println!("已实现: {}", args::implemented_summary());
-    println!("全局参数: --json --root <dir> --strict --quiet --version --help");
+    println!("全局参数: --json --root <dir> --strict --quiet --level <info|warning|error> --version --help");
+    println!("显示级别: 默认只显示 error（03 §2.3）；warning/info 需显式 --level");
+}
+
+// ---------------------------------------------------------------------------
+// spec
+// ---------------------------------------------------------------------------
+
+/// `onto spec --json`：语言参考 + 诊断码表的机器可读来源（03 §2.1、§八）。
+///
+/// 判据：退出码 0；`data.codes.table` 覆盖 03 §4 全表（取自 `onto_core::diagnostics`，
+/// 不手抄），因此实现实际报出的每个码都能在这里查到。
+fn cmd_spec(args: &Args, out: &Out) -> i32 {
+    // `--gbnf`（03 §2.2）未实现：由 [`args::UNIMPLEMENTED_OPTIONS`] 在解析期显式拒绝，
+    // 不会静默走到这里。当前只提供 `--json`。
+    let _ = args;
+    finish(out, Some(spec::data()), Vec::new())
 }
 
 // ---------------------------------------------------------------------------
@@ -94,20 +121,34 @@ fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     let Some(file) = args.positionals.first() else {
         return usage("eval 需要一个源文件：onto eval <file.onto>");
     };
-    let (source, shown) = match read_source(sb, file) {
+    let (input, shown) = match read_input(sb, file) {
         Ok(pair) => pair,
         Err(error) => return fail(out, error),
     };
-    let checked = match pipeline::check_source(&source, &shown, args.has("strict")) {
-        Ok(checked) => checked,
-        Err(diagnostics) => return finish(out, None, diagnostics),
+    let strict = args.has("strict");
+    // 03 §2.1：`eval` 按扩展名/内容识别输入格式。`.onto`（DSL）跑完整管线；
+    // `.jsonld` 走 JSON-LD 回读（AC-07 的同构回读由此可从命令行取证）。
+    let format = input.format_name();
+    let (graph, diagnostics) = match input {
+        Input::Dsl(source) => match pipeline::check_source(&source, &shown, strict) {
+            Ok(checked) => (checked.graph, checked.diagnostics),
+            Err(diagnostics) => return finish(out, None, diagnostics),
+        },
+        Input::JsonLd(bytes) => match jsonld::import_jsonld(&bytes) {
+            // 回读得到的是完整图（含 schema），因此只跑“对已有图”的检查。
+            Ok(graph) => {
+                let checked = pipeline::check_graph_only(&graph, strict);
+                (checked.graph, checked.diagnostics)
+            }
+            Err(error) => return fail(out, error),
+        },
     };
-    if checked.has_errors() {
+    if diagnostics.iter().any(Diagnostic::is_error) {
         // 02 §5.2：校验失败不出快照（写一份带着 error 的快照等于把缺陷固化）
-        return finish(out, None, checked.diagnostics);
+        return finish(out, None, diagnostics);
     }
 
-    let bytes = match checked.graph.to_canonical_bytes() {
+    let bytes = match graph.to_canonical_bytes() {
         Ok(bytes) => bytes,
         Err(error) => return fail(out, error),
     };
@@ -127,9 +168,14 @@ fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         "snapshot_hash": hash,
         "snapshot": sb.display(&snapshot_path),
         "source": shown,
-        "counts": counts(&checked.graph),
+        // 回读格式：`.onto`（DSL）或 `jsonld`。AC-07 用它区分“源”与“回读物”。
+        "format": format,
+        "counts": counts(&graph),
+        // AC-07 的机读判据面（04 §3.2「节点集合（按标识）」「边集合（按 from,type,to）」）：
+        // 源与回读物各跑一次 eval，这一块的集合必须逐项相等。排序固定（R4）。
+        "identity": identity(&graph),
     });
-    finish(out, Some(data), checked.diagnostics)
+    finish(out, Some(data), diagnostics)
 }
 
 // ---------------------------------------------------------------------------
@@ -137,24 +183,17 @@ fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // ---------------------------------------------------------------------------
 
 fn cmd_validate(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
-    run_check(args, out, sb, None)
+    run_check(args, out, sb)
 }
 
 fn cmd_lint(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
-    let level = match args.opt("level") {
-        None => None,
-        Some(text) => match Severity::parse(text) {
-            Some(level) => Some(level),
-            None => return usage("--level 只接受 error / warning / info"),
-        },
-    };
-    run_check(args, out, sb, level)
+    run_check(args, out, sb)
 }
 
 /// `validate` 与 `lint` 共用：不给源文件时校验 `.onto/snapshot.json`（03 §七 的用法）。
-fn run_check(args: &Args, out: &Out, sb: &Sandbox, level: Option<Severity>) -> i32 {
+fn run_check(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     let strict = args.has("strict");
-    let (data, mut diagnostics) = match args.positionals.first() {
+    let (data, diagnostics) = match args.positionals.first() {
         Some(file) => {
             let (source, shown) = match read_source(sb, file) {
                 Ok(pair) => pair,
@@ -181,21 +220,10 @@ fn run_check(args: &Args, out: &Out, sb: &Sandbox, level: Option<Severity>) -> i
         }
     };
 
-    if let Some(level) = level {
-        diagnostics.retain(|d| rank(d.severity) >= rank(level));
-    }
     if diagnostics.iter().any(Diagnostic::is_error) {
         return finish(out, None, diagnostics);
     }
     finish(out, data, diagnostics)
-}
-
-fn rank(severity: Severity) -> u8 {
-    match severity {
-        Severity::Error => 2,
-        Severity::Warning => 1,
-        Severity::Info => 0,
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -375,6 +403,65 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // 公共小工具
 // ---------------------------------------------------------------------------
 
+/// `eval` 的输入形态（03 §2.1：按扩展名/内容自动识别）。
+enum Input {
+    /// `.onto` DSL 文本。
+    Dsl(String),
+    /// JSON-LD 字节（导出物回读）。
+    JsonLd(Vec<u8>),
+}
+
+impl Input {
+    /// 输出里的 `format` 字段：`onto` 或 `jsonld`。
+    fn format_name(&self) -> &'static str {
+        match self {
+            Input::Dsl(_) => "onto",
+            Input::JsonLd(_) => "jsonld",
+        }
+    }
+}
+
+/// 读源文件并按 03 §2.1 识别格式，返回 `(输入, 相对 --root 的显示路径)`。
+///
+/// 识别规则（确定，不靠猜）：
+/// 1. 扩展名 `.jsonld` ⇒ JSON-LD；
+/// 2. 扩展名 `.onto` ⇒ DSL；
+/// 3. 其他/无扩展名 ⇒ 看内容：首个非空白字节是 `{` 且含 `@context` ⇒ JSON-LD，否则 DSL。
+///    （DSL 声明一定以 `namespace`/`import`/... 开头，不可能以 `{` 开头。）
+fn read_input(sb: &Sandbox, rel: &str) -> Result<(Input, String), OntoError> {
+    let path = sb.input(rel)?;
+    let shown = sb.display(&path);
+    let bytes = fs::read(&path)
+        .map_err(|e| OntoError::io(format!("读文件 {shown} 失败: {e}")).with_hint("路径相对 --root 解析"))?;
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let is_jsonld = match ext.as_str() {
+        "jsonld" => true,
+        "onto" => false,
+        _ => looks_like_jsonld(&bytes),
+    };
+    if is_jsonld {
+        return Ok((Input::JsonLd(bytes), shown));
+    }
+    let text = String::from_utf8(bytes).map_err(|_| {
+        OntoError::io(format!("读文件 {shown} 失败: 不是合法 UTF-8"))
+            .with_hint("源文件必须是 UTF-8 文本；JSON-LD 请用 .jsonld 扩展名")
+    })?;
+    Ok((Input::Dsl(text), shown))
+}
+
+/// 内容嗅探：JSON 对象 + 带 `@context`（`import_jsonld` 只认自己导出的形态）。
+fn looks_like_jsonld(bytes: &[u8]) -> bool {
+    let start = bytes.iter().position(|b| !b.is_ascii_whitespace());
+    matches!(start, Some(i) if bytes[i] == b'{')
+        && bytes
+            .windows(b"@context".len())
+            .any(|w| w == b"@context")
+}
+
 /// 读源文件，返回 `(文本, 相对 --root 的显示路径)`。
 fn read_source(sb: &Sandbox, rel: &str) -> Result<(String, String), OntoError> {
     let path = sb.input(rel)?;
@@ -393,6 +480,30 @@ fn load_snapshot(sb: &Sandbox) -> Result<(Graph, String), OntoError> {
         .map_err(|e| OntoError::io(format!("读快照 {} 失败: {e}", sb.display(&path))))?;
     let graph = Graph::from_canonical_bytes(&bytes)?;
     Ok((graph, REL.to_string()))
+}
+
+/// 图的可比标识集合（04 §3.2 AC-07 的机读判据面，排序固定）。
+fn identity(graph: &Graph) -> Value {
+    let mut entities: Vec<&str> = graph.entity_ids().collect();
+    entities.sort_unstable();
+    let mut relations: Vec<String> = graph
+        .relation_ids()
+        .map(|id| {
+            // `relation_ids` 来自同一张表，取不到就是内部不一致（不静默跳过）。
+            let relation = graph
+                .relation(id)
+                .expect("relation_ids 与 relation() 必须来自同一张表");
+            format!("{}|{}|{}", relation.from, relation.type_name, relation.to)
+        })
+        .collect();
+    relations.sort_unstable();
+    let mut types: Vec<&str> = graph.schema().types().map(|t| t.id.as_str()).collect();
+    types.sort_unstable();
+    json!({
+        "entities": entities,
+        "relations": relations,
+        "types": types,
+    })
 }
 
 fn counts(graph: &Graph) -> Value {

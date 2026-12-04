@@ -16,6 +16,11 @@ pub const OPTIONS: &[&str] = &[
     "root", "out", "format", "id", "file", "level",
 ];
 
+/// 文档列出但本波**未实现**的参数：显式拒绝，不静默忽略（R3）。
+///
+/// 不给它们开值/开关位——只要开了任何一位，就会在别的命令里被“当成生效了”。
+pub const UNIMPLEMENTED_OPTIONS: &[&str] = &["gbnf", "trace", "log", "shapes", "unit"];
+
 /// 解析结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -67,6 +72,10 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
                         .ok_or_else(|| format!("`--{name}` 缺少值"))?,
                 };
                 args.options.insert(name.to_string(), value);
+            } else if UNIMPLEMENTED_OPTIONS.contains(&name) {
+                return Err(format!(
+                    "未知参数 `--{name}`：03 §1.1/§2.2 列出但本波未实现（P0 之外），用已实现的能力或等后续波次"
+                ));
             } else {
                 return Err(format!(
                     "未知参数 `--{name}`：P0 命令面只实现了 {}",
@@ -84,6 +93,6 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
 
 /// P0 已实现的能力小结，用于用法错误提示（不假装更多）。
 pub fn implemented_summary() -> &'static str {
-    "eval / validate / lint / tx begin|write|commit|rollback / export --format jsonld \
-     （--json --root --strict --quiet --out --id --file --level --record）"
+    "eval / validate / lint / spec / tx begin|write|commit|rollback / export --format jsonld \
+     （--json --root --strict --quiet --out --id --file --level）"
 }
