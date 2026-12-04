@@ -316,6 +316,26 @@ MCP 侧靠 `require_tools`（`tools/list` 里无 `owl_check`）。入口合入�
 | AC-31 | **NOT-RUN** | 编辑幂等 + rename 完整 + 事务回滚 | `onto owl edit` 未接线（`--add` 报「未知参数」⇒ 命令面缺失，按既有口径记 NOT-RUN）。用例已写好，入口合入后自动可判定 |
 | AC-32 | **NOT-RUN** | 语义 diff（公理级） | 同上：`onto owl diff` 未接线（「未知 owl 动作 diff」） |
 
+### 用例不是「写完就算」：在 @cli 的实现上实测可判定
+
+`w17/cli` 的 7790b62 已把 `onto owl edit`/`diff` 接线（板上 #359）。把本目录的 `tools/acceptance/`
+原样拷到那个提交上（`git archive 7790b62 | tar -x -C /tmp/ac-scratch`，不动任何人的 worktree）后实测：
+
+| 提交 | PASS / FAIL / NOT-RUN | 分组 | P2 里红/未判 |
+|---|---|---|---|
+| `main`（本波基线） | 26 / 3 / 3 | P0 8/0/0 · P1 9/0/0 · 新增 3/0/0 · P2 6/3/3 | AC-23、AC-25、AC-29 红；AC-18、AC-31、AC-32 未判（入口未接线） |
+| `w17/cli` 7790b62 | **28 / 3 / 1** | 同上 | 同一批三条红；**AC-31、AC-32 转 PASS**，只剩 AC-18 未判 |
+
+同一套判据、同一个入口，差别只在被测实现 —— 这正是「三态是结论、不是立场」的证据：
+AC-31 十条判据与 AC-32 三条判据**既不是天生红，也不是天生绿**。
+
+这次实测还抓出**我自己用例里的一个 bug**：`_apply_pred` 只有 `bool_true` 没有 `bool_false`，
+于是「第二次 add 必须 `changed=false`」被判成「未知断言」而红 —— 而实现是对的
+（`data.changed=False`、两次字节相同）。修法是把 `bool_false` 加进谓词表，并**判 `is False`**
+（`null`/缺键/`0` 都不算「明确返回了 false」），同时在 `p2checks.py` 加三组（false 绿 / true 红 /
+缺键红）。教训：**判据报红先怀疑判据**，但**不许**为了让红变绿去放宽它 —— 这里放宽的只有
+「怎么读一个布尔字段」，期望值一个字没动。
+
 ### 「FAIL 还是 NOT-RUN」的一条硬线（这次新增，写下来免得以后各自解释）
 
 ```

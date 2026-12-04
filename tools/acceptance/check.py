@@ -1036,6 +1036,10 @@ def _apply_pred(val, pred):
         return (_is_int(val) and val >= 0), "（应为 >=0 整数）"
     if pred == "bool_true":
         return (val is True), "（应为 true）"
+    if pred == "bool_false":
+        # AC-31 幂等：`add` 已存在 / `remove` 不存在时 `changed` 必须是 **false**（02 §19.8），
+        # 而且要判 `is False`，不能判「falsy」——`null`/`0`/缺键都不是「明确地返回了 false」。
+        return (val is False), "（应为 false；null/缺键不算）"
     if pred == "list_nonempty":
         return (isinstance(val, list) and len(val) > 0), "（应为非空数组）"
     if pred.startswith("int_eq:"):

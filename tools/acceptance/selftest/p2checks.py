@@ -214,6 +214,14 @@ def main():
         run("有一项归零", check.chk_owl_counts_equal, False, "a", "z", "classes,axioms", ctx=ctx)
         run("空对空（全 0）", check.chk_owl_counts_equal, False, "n", "n", "classes,axioms", ctx=ctx)
 
+        print("== AC-31 幂等：changed 必须明确是 false（null/缺键不算）")
+        run("changed=false", check.chk_data_field, True, "changed", "bool_false",
+            envelope={"ok": True, "data": {"changed": False}, "diagnostics": [], "meta": {}})
+        run("changed=true（第二次 add 却改了模型）", check.chk_data_field, False, "changed",
+            "bool_false", envelope={"ok": True, "data": {"changed": True}, "diagnostics": [], "meta": {}})
+        run("changed 缺键", check.chk_data_field, False, "changed", "bool_false",
+            envelope={"ok": True, "data": {}, "diagnostics": [], "meta": {}})
+
         print("== AC-31 sha_differs：编辑必须真的改变模型（不给空对空留口子）")
         run("两份不同", check.chk_sha_differs, True, ttl_a, ttl_b)
         run("两份相同", check.chk_sha_differs, False, ttl_a, ttl_a)
@@ -224,7 +232,7 @@ def main():
     if fails:
         print("P2 判据自证 FAIL：%d 项 —— 新判据不可信，不得上岗。" % fails)
         return 1
-    print("P2 判据自证 OK（36 组）：每条新判据都在合规产物上给绿、在**一处**不合规时给红。")
+    print("P2 判据自证 OK（39 组）：每条新判据都在合规产物上给绿、在**一处**不合规时给红。")
     return 0
 
 
