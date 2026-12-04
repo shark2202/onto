@@ -307,13 +307,15 @@ pub fn check_cycles(graph: &Graph, schema: &Schema) -> Vec<Diagnostic> {
             let mut path: Vec<&str> = cycle.clone();
             path.push(first);
             let closing = edges.get(&(last, first)).copied();
+            // 机读尾缀（03 §3.2，裁决 15）：` | path=<id> -> ... -> <id>`，首尾同一 id。
+            // 下游（验收器/CI）只允许按 `\ \|\ path=(.*)$` 提取，不得解析自由文本。
+            let rendered = path.join(" -> ");
             out.push(diag_span(
                 codes::CYCLE_001,
                 first,
                 closing.and_then(|relation| relation.span.clone()),
                 format!(
-                    "关系 {relation_id} 声明为无环，但出现环 {}",
-                    path.join(" -> ")
+                    "关系 {relation_id} 声明为无环，但出现环 {rendered} | path={rendered}"
                 ),
                 format!("删掉环上任意一条 {relation_id} 实例，或去掉 acyclic 声明"),
             ));

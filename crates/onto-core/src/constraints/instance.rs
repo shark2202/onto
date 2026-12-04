@@ -2,13 +2,17 @@
 //!
 //! 三组检查：
 //!
-//! - [`check_properties`]：类型声明驱动的必填 / 数据类型 / 枚举域 / 范围 / 闭世界
-//!   未声明属性。需要 `PropertyDef`（`Schema` 尚无属性注册表，见板上 #57）。
+//! - [`check_properties`]：类型声明驱动的必填 / 数据类型 / 枚举域 / 范围。需要
+//!   `PropertyDef`（`Schema` 尚无属性注册表，见板上 #57）。
 //! - [`check_keys`]：键唯一（`ONTO-KEY-001`，03 §4「同一类型下键重复」）与
 //!   `PropertyDef.unique` 字段唯一。
 //! - [`check_constraint_predicates`]：`require` / `unique` / `range` / `enum` 四个谓词。
 //!
 //! 全部产出都带 `subject`（实体 id）+ `hint`，同一实体多条按声明/字典序稳定排列。
+//!
+//! 「实例使用了类型未声明的属性」**不在这里报**：同一现象只准一条 error 存活，保留有
+//! span 的前端 `ONTO-REF-001`（03 §3.2，看板裁决 9 / #104）。此处的闭世界检查已删除，
+//! 不再抢报 `ONTO-TYPE-001`。
 
 use std::collections::BTreeMap;
 
@@ -89,9 +93,10 @@ fn declared_properties<'a>(
     owned
 }
 
-/// 类型声明驱动的实例检查（必填 / 数据类型 / 枚举域 / 范围 / 未声明属性）。
+/// 类型声明驱动的实例检查（必填 / 数据类型 / 枚举域 / 范围）。
 ///
 /// `properties` 为空时直接返回空（无注册表可依据，不猜）。
+/// 未声明属性归前端 `ONTO-REF-001`（裁决 9），此处不再报。
 pub fn check_properties(
     graph: &Graph,
     schema: &Schema,
@@ -182,22 +187,6 @@ pub fn check_properties(
             if let Some(range) = &prop.range {
                 check_range_value(&mut out, &entity.id, &prop.name, value, range);
             }
-        }
-
-        // 闭世界（02 §5.3）：未声明的属性是错误。
-        for name in entity.properties.keys() {
-            if declared.iter().any(|prop| &prop.name == name) {
-                continue;
-            }
-            out.push(diag(
-                codes::TYPE_001,
-                &entity.id,
-                format!(
-                    "实体 {} 使用了类型 {} 未声明的属性 {}",
-                    entity.id, type_def.id, name
-                ),
-                format!("在 type {} 里声明 {name}，或删除该属性", type_def.id),
-            ));
         }
     }
 
@@ -392,21 +381,22 @@ pub fn check_constraint_predicates(graph: &Graph, schema: &Schema) -> Vec<Diagno
                     if entities.len() < 2 {
                         continue;
                     }
+                    // 同一现象只报一条（裁决 9 口径）：一条重复值 ⇒ 一条 error。
+                    // subject 指向 id 字典序最小的冲突实体，message 列出全部冲突实例；
+                    // `entities_of` 走 `Graph::entity_ids()`（BTreeMap），顺序天然确定。
                     let ids: Vec<&str> = entities.iter().map(|entity| entity.id.as_str()).collect();
-                    for entity in entities {
-                        out.push(diag(
-                            codes::KEY_001,
-                            &entity.id,
-                            format!(
-                                "约束 {} 要求 {} 唯一，但 {} 取值相同（{}）",
-                                constraint.id,
-                                field,
-                                ids.join("、"),
-                                display_repr(repr)
-                            ),
-                            format!("给 {field} 换成不同的取值"),
-                        ));
-                    }
+                    out.push(diag(
+                        codes::KEY_001,
+                        ids[0],
+                        format!(
+                            "约束 {} 要求 {} 唯一，但 {} 取值相同（{}）",
+                            constraint.id,
+                            field,
+                            ids.join("、"),
+                            display_repr(repr)
+                        ),
+                        format!("给 {field} 换成不同的取值"),
+                    ));
                 }
             }
             ConstraintKind::Range => {
