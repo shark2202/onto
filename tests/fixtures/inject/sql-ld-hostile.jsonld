@@ -1,5 +1,5 @@
 {
-  "@context": {"@vocab": "https://onto.example/vocab#", "onto": "https://onto.example/onto#", "prov": "http://www.w3.org/ns/prov#", "xsd": "http://www.w3.org/2001/XMLSchema#"},
+  "@context": {"@version": 1.1, "@vocab": "urn:onto:injld:", "injld": "urn:onto:injld:"},
   "@graph": [
     {"@id": "injld:A/O-1", "@type": "injld:Hostile\"Q", "onto:kind": "entity", "onto:key": "O-1", "name": "O", "Q\"col": "'; DROP TABLE \"A\"; --"},
     {"@id": "injld:B/O-2", "@type": "injld:Hostile;S", "onto:kind": "entity", "onto:key": "O-2", "name": "O", "S;col": "x\"; DROP TABLE \"B\""},

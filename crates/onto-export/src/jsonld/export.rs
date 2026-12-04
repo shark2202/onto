@@ -14,9 +14,10 @@ use onto_core::schema::{ConstraintDef, PropertyDef, RelationDef, Schema, TypeDef
 use onto_core::version::Bitemporal;
 
 use super::{
-    unsupported, ASSERTIONS_KEY, EVIDENCE_KEY, ENTITY_KEY, FROM_KEY, KIND_ENTITY,
-    KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_NODE_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY,
-    TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
+    context_for, is_reserved_prefix, meta_json, unsupported, Vocabulary, ASSERTIONS_KEY,
+    EVIDENCE_KEY, ENTITY_KEY, FROM_KEY, KIND_ENTITY, KIND_KEY, KIND_RELATION, LABEL_KEY, META_KEY,
+    RESERVED_NODE_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY,
+    VALID_FROM_KEY, VALID_TO_KEY,
 };
 
 /// 把图写成 JSON-LD 文档。
@@ -32,9 +33,13 @@ pub fn export_jsonld(g: &Graph, out: &mut dyn Write) -> Result<(), OntoError> {
 /// 导出为字节；同输入两次调用返回**完全相同**的字节（附一个结尾换行）。
 ///
 /// 单独暴露它是为了让「两次导出字节一致」这条判据可以直接断言，而不必落文件。
+///
+/// `@context` 由模型生成（[`super::Vocabulary`]）；模型缺 IRI base、用了占位域名、
+/// 或有未声明前缀时返回 `ONTO-EXPORT-001`（AC-22 的反例）。
 pub fn export_jsonld_bytes(g: &Graph) -> Result<Vec<u8>, OntoError> {
+    let vocabulary = Vocabulary::from_schema(g.schema())?;
     let mut doc = Map::new();
-    doc.insert("@context".to_owned(), super::context());
+    doc.insert("@context".to_owned(), context_for(&vocabulary));
 
     let mut nodes: Vec<Value> = Vec::with_capacity(g.entity_count() + g.relation_count());
     for id in g.entity_ids() {
@@ -49,15 +54,69 @@ pub fn export_jsonld_bytes(g: &Graph) -> Result<Vec<u8>, OntoError> {
             .ok_or_else(|| unsupported(format!("关系 {id} 在图上取不到"), "重试导出；持续失败请报内部缺陷"))?;
         nodes.push(relation_to_node(relation)?);
     }
+    for node in &nodes {
+        check_node_iris(&vocabulary, node)?;
+    }
+
     doc.insert("@graph".to_owned(), Value::Array(nodes));
     doc.insert(SCHEMA_KEY.to_owned(), schema_to_json(g.schema()));
     doc.insert(ASSERTIONS_KEY.to_owned(), assertions_to_json(g));
+    doc.insert(META_KEY.to_owned(), meta_json());
 
     let text = serde_json::to_string_pretty(&Value::Object(doc))
         .map_err(|e| OntoError::internal(format!("JSON-LD 序列化失败：{e}")))?;
     let mut bytes = escape_markup(&text).into_bytes();
     bytes.push(b'\n');
     Ok(bytes)
+}
+
+/// 逐个展开节点上的 IRI 位置：`@id` / `@type` / 谓词。
+///
+/// 02 §10.1 规则 5：未在 `@context` 声明的前缀不得出现在这些位置。真 JSON-LD 处理器
+/// 会把 `ops:Device` 当成绝对 IRI（`ops` 符合 scheme 语法），所以**不能**指望下游报错——
+/// 导出这头就必须拒。
+fn check_node_iris(vocabulary: &Vocabulary, node: &Value) -> Result<(), OntoError> {
+    let object = node.as_object().ok_or_else(|| {
+        unsupported("@graph 的每个节点必须是对象", "检查是否混入了字符串或数组节点")
+    })?;
+    let subject = object
+        .get("@id")
+        .and_then(Value::as_str)
+        .unwrap_or("<未知节点>")
+        .to_owned();
+    for (key, value) in object {
+        match key.as_str() {
+            "@id" | "@type" => {
+                let text = value.as_str().ok_or_else(|| {
+                    unsupported(
+                        format!("节点 {subject} 的 {key} 不是字符串"),
+                        "JSON-LD 的 @id / @type 必须是字符串",
+                    )
+                    .with_subject(subject.clone())
+                })?;
+                vocabulary.expand(text, key, &subject)?;
+            }
+            key if key.starts_with('@') => {}
+            FROM_KEY | TO_KEY => {
+                // 关系两端是 IRI 位置（`{"@id": ...}`），本地名同样要展开校验。
+                let iri = value
+                    .get("@id")
+                    .and_then(Value::as_str)
+                    .ok_or_else(|| {
+                        unsupported(
+                            format!("节点 {subject} 的 {key} 必须是 {{\"@id\": \"…\"}} 节点引用"),
+                            "关系两端用节点引用写出，才能产出真正的 RDF 边",
+                        )
+                        .with_subject(subject.clone())
+                    })?;
+                vocabulary.expand(iri, key, &subject)?;
+            }
+            key => {
+                vocabulary.expand(key, "谓词", &subject)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 把 `<`、`>`、`&` 转成 `\u003c` / `\u003e` / `\u0026`（02 §15.1「导出注入」）。
@@ -111,8 +170,10 @@ fn relation_to_node(relation: &RelationInstance) -> Result<Value, OntoError> {
     node.insert("@id".to_owned(), json!(relation.id));
     node.insert("@type".to_owned(), json!(relation.type_name));
     node.insert(KIND_KEY.to_owned(), json!(KIND_RELATION));
-    node.insert(FROM_KEY.to_owned(), json!(relation.from));
-    node.insert(TO_KEY.to_owned(), json!(relation.to));
+    // 端点写成节点引用（`{"@id": ...}`）：JSON-LD expansion 才会产出真正的边。
+    // 写成裸字符串会展开成字面量，RDF 图里就没有边了（AC-23 的「边集合一致」会变空）。
+    node.insert(FROM_KEY.to_owned(), json!({ "@id": relation.from }));
+    node.insert(TO_KEY.to_owned(), json!({ "@id": relation.to }));
 
     insert_properties(&mut node, &relation.properties, &relation.id)?;
 
@@ -136,9 +197,7 @@ fn insert_properties(
     for (name, value) in properties {
         if RESERVED_NODE_KEYS.contains(&name.as_str())
             || name.starts_with('@')
-            || name.starts_with("onto:")
-            || name.starts_with("prov:")
-            || name.starts_with("xsd:")
+            || is_reserved_prefix(name)
         {
             return Err(
                 unsupported(

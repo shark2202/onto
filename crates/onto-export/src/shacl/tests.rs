@@ -149,7 +149,7 @@ fn one_node_shape_per_type_with_target_class_and_closed_world() {
     assert_eq!(ttl.matches("sh:closed true").count(), 2);
     assert_eq!(ttl.matches("sh:ignoredProperties ( rdf:type onto:kind").count(), 2);
     // 豁免集必须覆盖 JSON-LD 写在节点上的全部元数据谓词（复用其常量）。
-    for key in ["onto:kind", "onto:from", "onto:to", "onto:validFrom", "onto:txTo", "prov:wasDerivedFrom"] {
+    for key in ["onto:kind", "onto:from", "onto:to", "time:hasBeginning", "onto:txTo", "prov:wasDerivedFrom"] {
         assert!(ttl.contains(key), "闭世界豁免缺 {key}");
     }
 }
