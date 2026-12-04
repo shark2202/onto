@@ -4,6 +4,8 @@
 //! 需要推理时导出 Functional Syntax 交给 ELK/HermiT。
 
 pub mod check;
+pub mod diff;
+pub mod edit;
 pub mod model;
 pub mod profile;
 pub mod rdfxml;
