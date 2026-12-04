@@ -1,6 +1,6 @@
 {
   "ac": "AC-15",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "诊断码跨命令一致",
   "spec": "01 §七 AC-15；04 §三 AC-15；03 §4 码表；03 §8 spec --json；03 §2.3",
   "binary": "/Users/mac/本体论/onto/target/debug/onto",
@@ -30,7 +30,7 @@
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "7 条诊断全部在 03 §4 码表内"
+          "detail": "3 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",
@@ -64,7 +64,7 @@
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "7 条诊断全部在 03 §4 码表内"
+          "detail": "3 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",
@@ -98,7 +98,7 @@
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "7 条诊断全部在 03 §4 码表内"
+          "detail": "3 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",
@@ -110,24 +110,24 @@
     {
       "id": "AC-15/S4 码表一致",
       "cmd": "onto --root target/acceptance/ac-15 spec --json",
-      "exit": 2,
-      "status": "FAIL",
+      "exit": 0,
+      "status": "PASS",
       "spec": "onto spec --json：exit=0，且必须列出前面三条命令**实际报出**的每一个码（03 §8：spec 是机读准绳 ⇒ 码表与实现一致）",
       "evidence": [
         {
           "what": "exit",
-          "ok": false,
-          "detail": "exit=2（期望 0）"
+          "ok": true,
+          "detail": "exit=0（期望 0）"
         },
         {
           "what": "spec_contains_codes()",
-          "ok": false,
-          "detail": "spec 输出不可解析：stdout 为空"
+          "ok": true,
+          "detail": "spec 列出实现实际报出的 2 个码"
         },
         {
           "what": "all_codes_known()",
-          "ok": false,
-          "detail": "无法判定：stdout 为空"
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
         }
       ]
     }

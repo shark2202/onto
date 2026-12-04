@@ -25,7 +25,7 @@
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "4 条诊断全部在 03 §4 码表内"
+          "detail": "0 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "sha_recorded(baseline)",
@@ -68,12 +68,12 @@
         {
           "what": "any_code_in(['ONTO-KEY-001', 'ONTO-REF-001'])",
           "ok": true,
-          "detail": "命中 ['ONTO-REF-001', 'ONTO-KEY-001']（期望至少一个来自 ['ONTO-KEY-001', 'ONTO-REF-001']；实际 ['ONTO-REF-001', 'ONTO-LINT-008', 'ONTO-LINT-008', 'ONTO-LINT-008', 'ONTO-LINT-008', 'ONTO-KEY-001', 'ONTO-LINT-008']）"
+          "detail": "命中 ['ONTO-REF-001', 'ONTO-KEY-001']（期望至少一个来自 ['ONTO-KEY-001', 'ONTO-REF-001']；实际 ['ONTO-REF-001', 'ONTO-KEY-001']）"
         },
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "7 条诊断全部在 03 §4 码表内"
+          "detail": "2 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",
@@ -136,7 +136,7 @@
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "4 条诊断全部在 03 §4 码表内"
+          "detail": "0 条诊断全部在 03 §4 码表内"
         }
       ]
     }

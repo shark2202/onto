@@ -30,7 +30,7 @@
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "7 条诊断全部在 03 §4 码表内"
+          "detail": "0 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",
