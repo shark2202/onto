@@ -82,6 +82,22 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 `$ONTO_BIN` 指到 `<repo>/target` 之外（自测替身、别的 worktree）时返回「不可归因」并在报告写明
 **未判** —— 不可归因 ≠ 新鲜。
 
+**brief #342 补齐的三件事**（都在报告头，一眼可查）：
+
+| 报告行 | 内容 |
+|---|---|
+| `binary` / `指纹` | 用的是哪一个二进制（绝对路径）+ `sha256` / `bytes` / `mtime` |
+| `源码` | **最新源码**的 `mtime` 与文件（`crates/**/*.rs|*.toml` + 根 `Cargo.toml`/`Cargo.lock`） |
+| `陈旧` | `是`（⇒ 本轮不出三态结论、退出码 3）/ `否` / `未判` |
+| `候选` | `target/release/onto` 与 `target/debug/onto` **各自**的 `mtime` 与新鲜度 |
+
+候选行只用于报告，**不参与选择**：`find_binary` 仍然 release 优先，release 陈旧时**不静默降级到
+debug**——`debug` 比 `release` 新，恰恰是最容易把「我们声明要用的那份构建」悄悄换掉的情形，
+于是本轮照样 NOT-RUN 并写明 `请 cargo build --release`。
+自证：`㉛` 旧替身 ⇒ NOT-RUN + `exit=4`（SELFTEST-ONLY）；`㉜b` **真二进制** mtime 改早 ⇒
+NOT-RUN=1 / PASS=0 / **`exit=3`** / 报「二进制陈旧」+ 重建命令，且同一轮里 `debug` 候选是新鲜的
+却**没有**被采用；`㉜` 新鲜 ⇒ 不降级（证明这道门不是天生红）。
+
 同一条教训的第二面（AC-13/S4）：`file_absent`（越界目录不得出现）会被**上一轮遗留的残留文件**
 弄成假红（`<repo>/target/etc/passwd` 停在 18:47）。解法是步骤级的 `"clean": ["{repo}/target/etc"]`：
 先清声明的观测面，再跑命令 —— 清完还会出现 ⇒ 确实是它写的。红路径已自证：用一个「先创建越界
@@ -95,7 +111,7 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 | AC-08 | `cases/ac08.py` | **用目标数据库当裁判**（04 §一 第 6 条：判据不得用正则解析结构化产物）：整份 DDL 交给 sqlite3 建立体执行 —— ① 建表成功；② 表数量 == 预期（只多不少）；③ 注入目标表 `sqlite_master` 计数为 0（按名整串比对，不用字符串包含）；④ 每个预期标识符作为**单个**标识符整串存在于 `sqlite_master.name`。两条取证路径（04 §三，裁决 21/22）：`inject/sql-ident.onto` 测 SQL 关键字；`inject/sql-ld-hostile.jsonld` 测引号/分号/反斜杠（DSL 文法写不出，只能经 JSON-LD 导入） | 无（文件字节 + sqlite3） |
 | AC-09 | `cases/ac09.py` | 两次渲染产物 sha256 相同；XML 可解析；无时间戳/UUID/PID/绝对路径 | 无（文件字节） |
 | AC-10 | `cases/ac10.py` | `changes[*]` 带 `{kind,id}`、kind ∈ added/removed/modified；冲突 exit=4 + `CONFLICT-001` + `conflicts[*].{path,base,ours,theirs}`；`--out` 不产出文件 | `data.changes` / `data.conflicts`（待 03 补写） |
-| AC-12 | `cases/ac12.py` | 工具面恰五个；schema ≤1500 tokens；5/5 次调用返回含 `ok`+`diagnostics` 的信封；非法输入报 `ONTO-MCP-001` 且连接不崩 | `tools/list` + `tools/call`（stdio JSON-RPC） |
+| AC-12 | `cases/ac12.py` | 工具面**恰为 03 §五 定义的集合**（原有五 + OWL 七，从规格反解，见下）；schema ≤1500 tokens；5/5 次调用返回含 `ok`+`diagnostics` 的信封；非法输入报 `ONTO-MCP-001` 且连接不崩 | `tools/list` + `tools/call`（stdio JSON-RPC） |
 | AC-13 | `cases/ac13.py` | 断网沙箱里 eval/validate/export 均 exit=0；`--out ../../etc/passwd` ⇒ exit=5 + `ONTO-SEC-001` + 目标文件不存在 | 无（`sandbox-exec` 真禁网） |
 | AC-14 | `cases/ac14.py` | 1万/5万校验、三跳查询、2000/5000 渲染各自 exit=0 + 耗时记录；超 N-01（2s/500ms/3s）须在用例里写理由 | 无（计时）+ `data.stats` |
 | AC-16 | `cases/ac16.py` | 02 §9 整表 **13 行 = 11 行实开 + 2 行明确不开**：实开行判「码 + 默认级别 + 退出码」，不开行（LINT-003 不可表达 / LINT-005 与 REF-001 重叠，裁决 19/20）判**该码不出现**，第 10 行另判该现象由 `ONTO-REF-001` 独占（02 §9 注 + §5.3）；clean 样本 0 error；同输入两次 diagnostics 一致 | 无 |
@@ -225,6 +241,30 @@ v1 的 17 条 AC 全绿，但**约束谓词的语义没有一条 AC 覆盖** —
 | AC-08 | `tests/fixtures/inject/sql-ld-hostile.jsonld`（@fixtures #229 已交付） | JSON-LD 形态，类型名/属性名带 `"`、`;`、`\`、`--`；经 `export --format sql` 直接吃进 SQL 层。期望的表名整串（5 张）写在 `ac08.py` 的 `EXPECTED_IDENT_LD` |
 
 AC-12 的非法参数载荷**内联在用例里**（它们是 JSON 字面量，「非法」必须由构造保证，落到磁盘反而多一层失效依赖）。
+
+### AC-12 的工具面从规格反解，不抄写（brief #344）
+
+03 §五 原来写「工具面固定为五个」，后来变成「原有五 + OWL 2 七 = **12**」。AC-12 里那句
+`名字恰为 eval,inspect,tx,query,export` 的抄写值于是红了一条**已经升级的契约**——而红文案会
+把人推去改**正确的实现**（与 #342 的陈旧产物假红同型：判据在说谎）。
+
+现在 `chk_mcp_tools(..., "@spec")` 走 `load_mcp_toolset()`，**解析** 03 §五 的三处并交叉校验：
+
+| 解析对象 | 用途 |
+|---|---|
+| `**原有N工具**：\`a\`、\`b\`…` 行 | 原有工具清单 |
+| `**OWL 2 M工具**` 之后的表格首列 | OWL 工具清单 |
+| `MCP 工具总数 = 原有 N + OWL M = **T**` | **规格自己的算术校验**（解析数 ≠ 声明数 ⇒ 硬错） |
+| `**不做**：\`x\` / \`y\`…` | NG-01 的禁用推理工具 |
+
+判据是**集合相等**（多一个少一个都红），`detail` 必须把**差集**列出来（`缺=[…] 多=[…]`），
+否则「红了」但没人知道该改哪边。AC-30 的 OWL 工具面同样改成 `@spec`（它原来写死五个，
+§五 变七个之后会假红「多出 owl_edit/owl_diff」）。
+
+自证：`⑮` 替身（也从规格反解）⇒ PASS / `⑯` 多一个 ⇒ FAIL 且 `多=['extra']` /
+`⑯b` **少一个** ⇒ FAIL 且 `缺=['owl_diff']` /
+`⑯c` 受控规格（临时删掉 `owl_diff` 行并把等式改成 11）⇒ 同一个缺工具的替身**反而 PASS=1**：
+期望集若还是抄写值，改规格不可能改变判定 —— 这条就是「反解生效」的机械证据。
 
 ## AC-30 双入口同源（brief #319）
 

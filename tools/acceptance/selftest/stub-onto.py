@@ -233,10 +233,31 @@ def by_fixture(verb, path):
     return 0, []
 
 
+def _spec_toolset():
+    """工具面**从 03 §五 反解**（brief #344）：替身也得跟着规格走。
+
+    替身里再抄一份写死的列表，就是「控制组绿」靠的是一份过期的抄写值——规格一改，
+    控制组立刻假红。解析不到才回落到下面的内联快照（并让降级可见，别静默）。
+    """
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import check as _acc
+        existing, owl, _forbidden = _acc.load_mcp_toolset()
+        return list(existing), list(owl)
+    except SystemExit as e:
+        sys.stderr.write("stub: 规格工具面解析失败（%s），回落到内联快照\n" % e)
+        return list(MCP_TOOLS), list(OWL_TOOLS)
+
+
+# 只在解析失败时当回落快照用（正常路径一律走 03 §五 反解）
 MCP_TOOLS = ["eval", "inspect", "tx", "query", "export"]
-# AC-30 自证用：03 §5 的五个 OWL 工具。默认**不接**（要求 AC-30 在入口未上岗时记 NOT-RUN），
-# `ONTO_STUB_OWL=1` 才挂上 —— 控制组与变红组都靠这个开关。
 OWL_TOOLS = ["owl_import", "owl_export", "owl_check", "owl_profile", "owl_render"]
+# 自证开关：
+#   ONTO_STUB_NO_OWL=1          ⇒ 不挂 owl_* 工具面（AC-30 未上岗 ⇒ NOT-RUN）
+#   ONTO_STUB_MCP_SIX_TOOLS=1   ⇒ 多一个工具（AC-12 必须红）
+#   ONTO_STUB_MCP_DROP_TOOL=x   ⇒ 从反解出的工具面里**删掉** x（少一个也必须红）
+#   ONTO_STUB_OWL=1             ⇒ 已作废（默认即按规格挂上，保留只为了让旧命令不报错）
+
 
 
 # AC-30 的罐头诊断：样本里故意让**两条违规共用同一个码、subject 不同**。
@@ -267,12 +288,15 @@ def _owl_diags(path, mcp=False):
 
 
 def mcp_loop(fin, fout):
-    """stdio MCP 替身：只够让判据「会绿也会红」。ONTO_STUB_MCP_SIX_TOOLS=1 ⇒ 多一个工具（红）。"""
-    names = list(MCP_TOOLS)
+    """stdio MCP 替身：工具面**按 03 §五 反解**（不抄写）；
+    ONTO_STUB_NO_OWL=1 ⇒ 摘掉 owl_*；ONTO_STUB_MCP_SIX_TOOLS=1 ⇒ 多一个（红）。"""
+    existing, owl = _spec_toolset()
+    names = list(existing) + ([] if os.environ.get("ONTO_STUB_NO_OWL") else list(owl))
     if os.environ.get("ONTO_STUB_MCP_SIX_TOOLS"):
         names.append("extra")
-    if os.environ.get("ONTO_STUB_OWL"):
-        names.extend(OWL_TOOLS)
+    drop = (os.environ.get("ONTO_STUB_MCP_DROP_TOOL") or "").strip()
+    if drop:
+        names = [n for n in names if n != drop]   # 少一个也必须红（brief #344 的负例）
     if os.environ.get("ONTO_STUB_OWL_EXTRA_REASONING"):
         names.append("owl_reason")   # NG-01 变红：推理工具不得出现
     tools = [{"name": n, "description": "stub %s" % n,

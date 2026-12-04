@@ -1,12 +1,16 @@
 # -*- coding: utf-8 -*-
-"""AC-12 MCP：五个工具均返回结构化信封；非法输入不崩溃；工具 schema 总量不超过 1500 tokens。
+"""AC-12 MCP：工具面与规格集合相等；工具均返回结构化信封；非法输入不崩溃；schema 总量 ≤1500 tokens。
 
 判据出处（只读规格，不读实现）：
   04 §三 AC-12：MCP 客户端；调用 eval、inspect、tx、query、export；
                五个工具均返回结构化信封；非法输入不崩溃；工具 schema 总量不超过 1500 tokens。
-  03 §五：MCP 服务使用 stdio，工具面**固定为五个**（5.1 eval / 5.2 inspect / 5.3 tx /
-          5.4 query / 5.5 export）；完整 JSON Schema 由 `onto spec --json` 输出。
-  03 §5.6：五个工具的描述总量目标不超过 1500 tokens；所有错误返回 `diagnostics`，**不抛裸异常**；
+  03 §五：**工具面 = 原有五工具（eval/inspect/tx/query/export）+ OWL 2 七工具 = 12**。
+          本用例**不抄写**这两个清单：`load_mcp_toolset()` 从 §五 的「原有…工具」行与
+          OWL 工具表反解，并用规格自己的等式「原有 N + OWL M = **T**」校验（brief #344）。
+          完整 JSON Schema 由 `onto spec --json` 输出。
+  03 §5.6：工具的描述总量目标不超过 1500 tokens（04 AC-12 的口径是「工具 schema 总量不超过
+          1500 tokens」——按 AC 判，**不按工具个数折算**：个数一变预算就变松，那是改松）；
+          所有错误返回 `diagnostics`，**不抛裸异常**；
           单次调用输入/输出有上限，超限报 `ONTO-LIMIT-001`；参数不合法报 `ONTO-MCP-001`。
   03 §4：`ONTO-MCP-001`（MCP 错误，工具参数不合法或协议错误）。
   03 §2.1：`onto mcp` 启动 stdio MCP 服务。
@@ -31,11 +35,14 @@
 import json
 
 AC = "AC-12"
-TITLE = "MCP 五工具与预算"
-SPEC = ("04 §三 AC-12；03 §五（5.1–5.6）；03 §4 ONTO-MCP-001；03 §2.1 mcp"
-        "｜待 03 补写：token 计量口径与「结构化信封」的字段判据")
+TITLE = "MCP 工具面与预算"
+SPEC = ("04 §三 AC-12；03 §五（工具面 = 原有五 + OWL 七，5.1–5.6）；03 §4 ONTO-MCP-001；"
+        "03 §2.1 mcp｜待 03 补写：token 计量口径与「结构化信封」的字段判据")
 
-_FIVE = "eval,inspect,tx,query,export"
+# 工具面**不写死**：`@spec` = 从 03 §五 的两张表反解期望集合（brief #344 / 04 §一 第 6 条衍生）。
+# 抄一份「恰为五个」进判据的后果已经实测过：03 §五 从五改到十二之后，AC-12 红的是
+# 一条已经升级的契约（假红），而 red 的文案会让人去改**正确的实现**。
+_SPEC = "@spec"
 
 # 一份最小合法模型（内联给 eval 的 source）：两个类型、一个实体，无时间/随机/绝对路径。
 _SRC = "\n".join([
@@ -60,12 +67,13 @@ _SRC = "\n".join([
 STEPS = [
     {
         "id": "AC-12/S1 工具面与 schema 预算",
-        "spec": "initialize + tools/list：工具面恰为五个（03 §五）；五个工具 schema 总量 ≤1500 tokens"
-                "（03 §5.6，口径见文件头 ①）",
+        "spec": "initialize + tools/list：工具面**恰为** 03 §五 定义的工具集合"
+                "（原有五 + OWL 七；集合相等，多一个少一个都红）；全部工具 schema 总量 "
+                "≤1500 tokens（03 §5.6，口径见文件头 ①）",
         "mcp": {"calls": []},
         "exit": "eq:0",
         "checks": [
-            ("mcp_tools", _FIVE),
+            ("mcp_tools", _SPEC),
             ("mcp_budget", 1500),
             ("data_field", "schema_bytes", "int_pos"),
             ("data_field", "schema_tokens", "int_pos"),
@@ -73,9 +81,10 @@ STEPS = [
         ],
     },
     {
-        "id": "AC-12/S2 五个工具各调一次都返回结构化信封",
+        "id": "AC-12/S2 原有五工具各调一次都返回结构化信封",
         "spec": "依次调用 eval / inspect / tx / query / export（inspect·query·export 用 eval 返回的 "
-                "model_id）：5/5 次 result 含 ok 与 diagnostics；连接在最后仍可用",
+                "model_id）：5/5 次 result 含 ok 与 diagnostics；连接在最后仍可用"
+                "（04 AC-12 点名的五个调用；工具面是否包含 OWL 七由 S1 判，不在这里重复）",
         "mcp": {"calls": [
             {"tool": "eval", "args": {"source": _SRC}},
             {"tool": "inspect", "args": {"model_id": "$model_id", "lint": True}},
