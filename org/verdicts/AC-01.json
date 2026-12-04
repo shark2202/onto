@@ -1,56 +1,21 @@
 {
   "ac": "AC-01",
-  "verdict": "PASS",
+  "verdict": "NOT-RUN",
   "title": "解析错误定位",
   "spec": "01 §七 AC-01；04 §三 AC-01；03 §2.3 退出码；03 §3.1/§3.2 信封与诊断对象",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": null,
   "steps": [
     {
       "id": "AC-01/S1",
-      "cmd": "onto --root target/acceptance/ac-01 eval --json work/parse-error.onto",
-      "exit": 1,
-      "status": "PASS",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
       "spec": "eval --json 于含语法错误的模型：exit 非 0（error 级诊断 ⇒ 03 §2.3 的 1）、ONTO-PARSE-001、span.file/line/column 均给出",
       "evidence": [
         {
-          "what": "exit",
-          "ok": true,
-          "detail": "exit=1（非 0 且属于校验失败语义）"
-        },
-        {
-          "what": "code_present(ONTO-PARSE-001)",
-          "ok": true,
-          "detail": "出现 ONTO-PARSE-001"
-        },
-        {
-          "what": "all_codes_known()",
-          "ok": true,
-          "detail": "1 条诊断全部在 03 §4 码表内"
-        },
-        {
-          "what": "no_internal()",
-          "ok": true,
-          "detail": "无 ONTO-INTERNAL-001"
-        },
-        {
-          "what": "diag_field(ONTO-PARSE-001, severity, eq:error)",
-          "ok": true,
-          "detail": "ONTO-PARSE-001.severity = 'error'（期望 'error'）"
-        },
-        {
-          "what": "diag_field(ONTO-PARSE-001, span.file, contains:parse-error.onto)",
-          "ok": true,
-          "detail": "ONTO-PARSE-001.span.file 含 'parse-error.onto' → 是"
-        },
-        {
-          "what": "diag_field(ONTO-PARSE-001, span.line, int_pos)",
-          "ok": true,
-          "detail": "ONTO-PARSE-001.span.line = 14"
-        },
-        {
-          "what": "diag_field(ONTO-PARSE-001, span.column, int_pos)",
-          "ok": true,
-          "detail": "ONTO-PARSE-001.span.column = 13"
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
         }
       ]
     }

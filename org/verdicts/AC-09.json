@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "SVG 确定性",
   "spec": "04 §三 AC-09；04 §3.1 字节一致；04 §9.1 确定性输出；04 §八 SVG；03 §2.1/§2.2 render",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-09/S1 第一次渲染",

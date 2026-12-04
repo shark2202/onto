@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "lint 整表 13 行（11 实开 + 2 不开）",
   "spec": "04 §三 AC-16；02 §9 lint 表（13 行，其中 2 行 v1 不开，裁决 19/20）；03 §4 默认级别；03 §2.3 退出码与 --level",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-16/L01 孤立实体",

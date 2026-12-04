@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "路径查询",
   "spec": "04 §三 AC-06；03 §2.1/§2.2 query；03 §1.1/§1.2 信封；03 §5.4 行形状；03 §2.3 退出码｜待 03 补写：rows[*].relations（见文件头 ①）",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-06/S1 pv.onto 单行",

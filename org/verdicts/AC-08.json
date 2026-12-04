@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "SQL 转义与注入",
   "spec": "04 §三 AC-08（含裁决 21/22 的两条取证路径）；04 §八 SQL DDL；04 §十 SQL 注入；03 §2.1/§2.2 export（输入格式按扩展名识别）",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-08/S1 sql-ident.onto 导出 DDL",

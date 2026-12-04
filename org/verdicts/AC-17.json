@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "五视图渲染",
   "spec": "04 §三 AC-17；03 §2.2 render；04 §八 SVG；04 §9.1｜待 03 补写：data.stats{nodes,edges,layers}",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-17/S0 基线计数（instance 视图的下界来源）",

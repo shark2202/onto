@@ -3,11 +3,11 @@
   "verdict": "PASS",
   "title": "断网与越界拒绝",
   "spec": "04 §三 AC-13；04 §二 验收环境；04 §十 路径穿越；03 §1.1 沙箱；03 §2.3 退出码 5；03 §4 ONTO-SEC-001",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-13/S1 断网 eval",
-      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/debug/onto --root target/acceptance/ac-13 eval --json work/pv.onto",
+      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/release/onto --root target/acceptance/ac-13 eval --json work/pv.onto",
       "exit": 0,
       "status": "PASS",
       "spec": "eval --json 在断网沙箱里：exit=0（核心命令不依赖网络）",
@@ -31,7 +31,7 @@
     },
     {
       "id": "AC-13/S2 断网 validate",
-      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/debug/onto --root target/acceptance/ac-13 validate --json work/pv.onto",
+      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/release/onto --root target/acceptance/ac-13 validate --json work/pv.onto",
       "exit": 0,
       "status": "PASS",
       "spec": "validate --json 在断网沙箱里：exit=0",
@@ -55,7 +55,7 @@
     },
     {
       "id": "AC-13/S3 断网 export",
-      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/debug/onto --root target/acceptance/ac-13 export --format jsonld --out work/offline.jsonld --json work/pv.onto",
+      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/release/onto --root target/acceptance/ac-13 export --format jsonld --out work/offline.jsonld --json work/pv.onto",
       "exit": 0,
       "status": "PASS",
       "spec": "export --format jsonld 在断网沙箱里：exit=0 且产出文件",

@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "diff 与三方合并",
   "spec": "04 §三 AC-10；03 §2.1/§2.2 diff·merge；03 §2.3 退出码 4；03 §3.1；03 §4 CONFLICT-001｜待 03 补写：data.changes[*].{kind,id} 与 data.conflicts[*].{path,base,ours,theirs}",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-10/S1 diff 按稳定 ID 列增删改",

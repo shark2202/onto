@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "基数冲突",
   "spec": "01 §七 AC-03；04 §三 AC-03；03 §2.3；03 §3.2（CARD-001 示例）",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-03/S1",

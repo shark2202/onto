@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "MCP 五工具与预算",
   "spec": "04 §三 AC-12；03 §五（5.1–5.6）；03 §4 ONTO-MCP-001；03 §2.1 mcp｜待 03 补写：token 计量口径与「结构化信封」的字段判据",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/release/onto",
   "steps": [
     {
       "id": "AC-12/S1 工具面与 schema 预算",
