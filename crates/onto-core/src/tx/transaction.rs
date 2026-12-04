@@ -42,7 +42,7 @@ impl Transaction {
         let lock = WriteLock::acquire(storage.layout().lock_path())?;
         // 持有锁的地盘里，残留 .tmp 只可能来自上一次崩溃。
         clean_stale_tmp(&storage.layout().onto_dir())?;
-        let base = storage.load_bytes()?;
+        let base = storage.read_snapshot_bytes()?;
         Ok(Self {
             storage: storage.clone(),
             lock: Some(lock),
@@ -68,7 +68,7 @@ impl Transaction {
 
     /// 磁盘上当前快照的内容指纹。
     pub fn current_hash(&self) -> Result<Option<String>, OntoError> {
-        Ok(self.storage.load_bytes()?.as_deref().map(content_hash))
+        Ok(self.storage.read_snapshot_bytes()?.as_deref().map(content_hash))
     }
 
     /// 事务前字节。
@@ -150,7 +150,7 @@ impl Transaction {
         let snapshot = self.storage.layout().snapshot_path();
         match &self.base {
             Some(base) => {
-                let current = self.storage.load_bytes()?;
+                let current = self.storage.read_snapshot_bytes()?;
                 if current.as_deref() != Some(base.as_slice()) {
                     atomic_write(&snapshot, base)?;
                 }

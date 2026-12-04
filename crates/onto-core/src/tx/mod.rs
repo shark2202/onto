@@ -63,7 +63,7 @@ mod tests {
             node_id: "before".into(),
         })
         .unwrap();
-        let before = st.load_bytes().unwrap().unwrap();
+        let before = st.read_snapshot_bytes().unwrap().unwrap();
 
         let mut tx = Transaction::begin(&st).unwrap();
         assert_eq!(tx.base_hash().unwrap(), crate::store::content_hash(&before));
@@ -73,12 +73,12 @@ mod tests {
         .unwrap();
         // 真落盘一次，再回滚 —— 这才证明恢复路径有效
         tx.apply().unwrap();
-        assert_ne!(st.load_bytes().unwrap().unwrap(), before);
+        assert_ne!(st.read_snapshot_bytes().unwrap().unwrap(), before);
         assert!(is_locked(&st.layout().lock_path()), "事务期间必须持锁");
 
         tx.rollback().unwrap();
 
-        assert_eq!(st.load_bytes().unwrap().unwrap(), before);
+        assert_eq!(st.read_snapshot_bytes().unwrap().unwrap(), before);
         assert_eq!(
             st.snapshot_hash().unwrap().unwrap(),
             crate::store::content_hash(&before),
@@ -97,7 +97,7 @@ mod tests {
             node_id: "keep".into(),
         })
         .unwrap();
-        let before = st.load_bytes().unwrap().unwrap();
+        let before = st.read_snapshot_bytes().unwrap().unwrap();
 
         let mut tx = Transaction::begin(&st).unwrap();
         let err = tx.stage_bytes(b"{\"format\":1,\"model\":".to_vec()).unwrap_err();
@@ -109,7 +109,7 @@ mod tests {
             codes::STORE_001
         );
         assert!(tx.staged_bytes().is_none());
-        assert_eq!(st.load_bytes().unwrap().unwrap(), before, "非法数据不得落盘");
+        assert_eq!(st.read_snapshot_bytes().unwrap().unwrap(), before, "非法数据不得落盘");
 
         tx.rollback().unwrap();
         assert_eq!(st.snapshot_hash().unwrap().unwrap(), crate::store::content_hash(&before));
@@ -151,7 +151,7 @@ mod tests {
         let staged = tx.staged_bytes().unwrap().to_vec();
         tx.commit().unwrap();
 
-        assert_eq!(st.load_bytes().unwrap().unwrap(), staged);
+        assert_eq!(st.read_snapshot_bytes().unwrap().unwrap(), staged);
         let log = read_changes(&st.layout().changes_path());
         assert_eq!(log.len(), 1, "一次提交一条日志");
         assert_eq!(log[0].hash, crate::store::content_hash(&staged));
@@ -169,7 +169,7 @@ mod tests {
             node_id: "keep".into(),
         })
         .unwrap();
-        let before = st.load_bytes().unwrap().unwrap();
+        let before = st.read_snapshot_bytes().unwrap().unwrap();
         {
             let mut tx = Transaction::begin(&st).unwrap();
             tx.stage_model(&StubModel {
@@ -179,7 +179,7 @@ mod tests {
             tx.apply().unwrap();
             // 不 commit 也不 rollback，直接 drop
         }
-        assert_eq!(st.load_bytes().unwrap().unwrap(), before);
+        assert_eq!(st.read_snapshot_bytes().unwrap().unwrap(), before);
         assert!(!is_locked(&st.layout().lock_path()));
         let _ = fs::remove_dir_all(&root);
     }
