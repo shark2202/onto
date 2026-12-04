@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "事务回滚与原子写入",
   "spec": "01 §七 AC-11；01 R-10；04 §三 AC-11；03 §2.2/§2.3/§5.3",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/render/target/debug/onto",
   "steps": [
     {
       "id": "AC-11/S1 基线快照",
@@ -20,7 +20,7 @@
         {
           "what": "file_exists({work}/snapshot.json)",
           "ok": true,
-          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-11/work/snapshot.json 存在且非空"
+          "detail": "/Users/mac/本体论/onto-wt/render/target/acceptance/ac-11/work/snapshot.json 存在且非空"
         },
         {
           "what": "all_codes_known()",
@@ -131,7 +131,7 @@
         {
           "what": "file_exists({work}/replay.json)",
           "ok": true,
-          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-11/work/replay.json 存在且非空"
+          "detail": "/Users/mac/本体论/onto-wt/render/target/acceptance/ac-11/work/replay.json 存在且非空"
         },
         {
           "what": "all_codes_known()",

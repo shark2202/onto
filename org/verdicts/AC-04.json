@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "非法环与环路径",
   "spec": "01 §七 AC-04；04 §三 AC-04；04 §9.1 确定性；03 §2.3 退出码；03 §3.2 机读尾缀",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/render/target/debug/onto",
   "steps": [
     {
       "id": "AC-04/S1",

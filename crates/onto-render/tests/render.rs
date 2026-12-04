@@ -574,6 +574,37 @@ fn undeclared_relation_endpoint_degrades_to_node_with_diagnostic() {
 }
 
 #[test]
+fn property_with_undeclared_owner_is_reported_not_silently_dropped() {
+    // schema 漂移：属性声明在一个不存在的类型上（LINT-005 的输入形态）。
+    let mut schema = demo_schema();
+    schema.add_property(PropertyDef::new(
+        "pv:Ghost.x",
+        "pv:Ghost",
+        "x",
+        DataType::String,
+    ));
+    let graph = demo_graph(&schema);
+
+    let projection = project(&graph, View::Schema);
+    assert!(
+        projection
+            .nodes
+            .iter()
+            .any(|node| node.id == "property:pv:Ghost.x"),
+        "属性节点本身仍在图里"
+    );
+    let note = projection
+        .notes
+        .iter()
+        .find(|d| d.code == codes::EXPORT_001 && d.subject.as_deref() == Some("property:pv:Ghost.x"))
+        .expect("宿主类型未声明导致边画不出来，必须报诊断（R4）");
+    assert!(note.message.contains("pv:Ghost"), "{}", note.message);
+
+    let render = render(&graph, View::Schema, Format::Svg);
+    assert!(render.codes().contains(&codes::EXPORT_001));
+}
+
+#[test]
 fn cyclic_relations_terminate_and_stay_deterministic() {
     let schema = demo_schema();
     let mut graph = Graph::new(schema.clone());
