@@ -23,6 +23,7 @@
 //! | `evidence-as-literal` | 证据引用以字面量承载（不解析为节点引用） |
 //! | `ref-as-literal` | 属性里的实体引用以字面量承载（JSON-LD 侧亦然，不产生 node reference） |
 //! | `time-as-literal` | 业务时间以字面量挂 `time:hasBeginning` / `time:hasEnd`，不展开 `time:Instant` 结构 |
+//! | `relation-as-statement` | 关系实例是**标准 RDF 具体化**（`rdf:Statement` + 三个位置），不是一条命名边；具体化主语的 IRI 是关系标识的百分号编码（[`reification_iri`]），双射、可回读 |
 //!
 //! # 确定性（R4）
 //!
@@ -37,12 +38,86 @@ use onto_core::version::Bitemporal;
 
 use super::{
     unsupported, Vocabulary, ASSERTIONS_KEY, ENTITY_KEY, EVIDENCE_KEY, FROM_KEY, KIND_ENTITY, KIND_KEY,
-    KIND_RELATION, LABEL_KEY, MODEL_FORMAT, SCHEMA_KEY, SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY,
-    TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
+    KIND_RELATION, LABEL_KEY, MODEL_FORMAT, OBJECT_KEY, PREDICATE_KEY, SCHEMA_KEY, SPAN_KEY,
+    STATUS_KEY, SUBJECT_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
 };
 
 /// `rdf:type` 的 IRI。
 pub const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+/// `rdf:Statement` 的 IRI（关系实例的具体化节点类型）。
+pub const RDF_STATEMENT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#Statement";
+/// `rdf:subject`（具体化的主语位置）。
+pub const RDF_SUBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#subject";
+/// `rdf:predicate`（具体化的谓词位置）。
+pub const RDF_PREDICATE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#predicate";
+/// `rdf:object`（具体化的宾语位置）。
+pub const RDF_OBJECT: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#object";
+/// 具体化节点的 IRI 基座（见 [`reification_iri`]）。
+pub const REIFICATION_BASE: &str = "urn:onto:reif:";
+
+/// `unreserved`（RFC 3986 §2.3）：百分号编码后**不需要**再转义的那批字符。
+fn is_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
+}
+
+/// 关系实例标识 → 具体化节点的 IRI。
+///
+/// # 为什么不直接把关系标识拼进 IRI（缺陷 #26）
+///
+/// 关系标识是属性图的名字（`pv:located_at@pv:Device/INV-001->pv:Station/ST-001`，
+/// 由 onto-lang 的 `{relation}@{from}->{to}` 生成）。里面的 `@` 与 `>` 让它**不是**合法
+/// IRI：`>` 在 `IRIREF` 里根本不能出现，rdflib 会报 `does not look like a valid URI`。
+///
+/// # 为什么是百分号编码，而不是另造一个身份
+///
+/// 编码是**双射**（[`relation_id_from_reification`] 是它的逆），所以具体化节点承载的
+/// 就是关系实例**原本的身份**，不是一个新发明的标识；换一种写法而已（RFC 3986 §2.1
+/// 规定的做法：把不能出现在 IRI 里的字节写成 `%XX`）。因此往返后 `RelationInstance.id`
+/// 逐字节不变。
+///
+/// # 为什么不用空白节点
+///
+/// 02 §19.3.1 第 6 条：空白节点只允许承载匿名类表达式，**不得**承载关系实例
+/// （nodeID 一变化就把语义丢了）。另一条硬约束是判据侧：`04 AC-23` 的
+/// 「jsonld 覆盖 turtle 的全部三元组」是**集合包含**，而 rdflib 解析 Turtle / N-Triples
+/// 时会给空白节点**重新编号**（每次运行都不同），所以任何空白节点三元组都不可能
+/// 出现在「覆盖」关系里。命名节点是能同时满足「身份确定」「三格式同图」「IRI 合法」
+/// 的唯一形式。
+pub fn reification_iri(relation_id: &str) -> String {
+    let mut out = String::with_capacity(REIFICATION_BASE.len() + relation_id.len());
+    out.push_str(REIFICATION_BASE);
+    for byte in relation_id.as_bytes() {
+        if is_unreserved(*byte) {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// [`reification_iri`] 的逆：具体化 IRI → 关系实例标识。
+///
+/// 不是本格式的具体化 IRI（前缀不对）、或百分号转义坏了 ⇒ `None`（调用方报
+/// `ONTO-EXPORT-001`，不静默换一个标识）。
+pub fn relation_id_from_reification(iri: &str) -> Option<String> {
+    let encoded = iri.strip_prefix(REIFICATION_BASE)?;
+    let bytes = encoded.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hex = encoded.get(index + 1..index + 3)?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            index += 3;
+        } else {
+            out.push(bytes[index]);
+            index += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// `xsd:string` 的 IRI。
 pub const XSD_STRING: &str = "http://www.w3.org/2001/XMLSchema#string";
 /// `xsd:integer` 的 IRI。
@@ -177,51 +252,83 @@ pub fn project(graph: &Graph) -> Result<Vec<Triple>, OntoError> {
         let relation = graph.relation(id).ok_or_else(|| {
             unsupported(format!("关系 {id} 在图上取不到"), "重试导出；持续失败请报内部缺陷")
         })?;
-        let subject = vocabulary.expand(&relation.id, "@id", &relation.id)?;
+        // 关系**不是**一条命名边。关系实例是属性图里的一个节点（它带属性、证据、
+        // 双时态、源位置），所以用 RDF 1.1 标准具体化表示：一个 `rdf:Statement`
+        // 节点，三者位置给它承载的三元组，边属性挂在这个节点上。
+        //
+        // 主语用**命名节点**（[`reification_iri`] 的百分号编码，双射）而不是空白节点：
+        // 空白节点在 rdflib 解析 Turtle/N-Triples 时会被重新编号，于是
+        // 「jsonld 覆盖 turtle 全部三元组」（04 AC-23 第 2 句）永远不成立。
+        let statement = reification_iri(&relation.id);
         triples.push(Triple::new(
-            subject.clone(),
+            statement.clone(),
             RDF_TYPE.to_owned(),
-            Term::Iri(vocabulary.expand(&relation.type_name, "@type", &relation.id)?),
+            Term::Iri(RDF_STATEMENT.to_owned()),
+        ));
+        // 第二个类型 = 关系自己的类（与 JSON-LD 侧 `@type` 的两项一一对应；
+        // 它也是 SHACL 按关系实例类下形状的靶子）。
+        triples.push(Triple::new(
+            statement.clone(),
+            RDF_TYPE.to_owned(),
+            Term::Iri(vocabulary.expand(&relation.type_name, PREDICATE_KEY, &relation.id)?),
         ));
         triples.push(Triple::new(
-            subject.clone(),
+            statement.clone(),
+            RDF_SUBJECT.to_owned(),
+            Term::Iri(vocabulary.expand(&relation.from, SUBJECT_KEY, &relation.id)?),
+        ));
+        triples.push(Triple::new(
+            statement.clone(),
+            RDF_PREDICATE.to_owned(),
+            Term::Iri(vocabulary.expand(&relation.type_name, PREDICATE_KEY, &relation.id)?),
+        ));
+        triples.push(Triple::new(
+            statement.clone(),
+            RDF_OBJECT.to_owned(),
+            Term::Iri(vocabulary.expand(&relation.to, OBJECT_KEY, &relation.id)?),
+        ));
+        // 属性图视图的边谓词（02 §10.1 映射表：下游与 SHACL shapes 按 onto:from/onto:to
+        // 读边）。它们与 rdf:subject/rdf:object 指的是同一对端点，导入口会校验两者一致，
+        // 所以不存在「两个真相」的静默分歧。
+        triples.push(Triple::new(
+            statement.clone(),
+            predicate(&vocabulary, FROM_KEY, &relation.id)?,
+            Term::Iri(vocabulary.expand(&relation.from, FROM_KEY, &relation.id)?),
+        ));
+        triples.push(Triple::new(
+            statement.clone(),
+            predicate(&vocabulary, TO_KEY, &relation.id)?,
+            Term::Iri(vocabulary.expand(&relation.to, TO_KEY, &relation.id)?),
+        ));
+        triples.push(Triple::new(
+            statement.clone(),
             predicate(&vocabulary, KIND_KEY, &relation.id)?,
             Term::string(KIND_RELATION),
         ));
-        triples.push(Triple::new(
-            subject.clone(),
-            predicate(&vocabulary, FROM_KEY, &relation.id)?,
-            Term::Iri(vocabulary.expand(&relation.from, "@id", &relation.id)?),
-        ));
-        triples.push(Triple::new(
-            subject.clone(),
-            predicate(&vocabulary, TO_KEY, &relation.id)?,
-            Term::Iri(vocabulary.expand(&relation.to, "@id", &relation.id)?),
-        ));
         collect_properties(
             &vocabulary,
-            &subject,
+            &statement,
             &relation.properties,
             &relation.id,
             &mut triples,
         )?;
         for reference in &relation.evidence_refs {
             triples.push(Triple::new(
-                subject.clone(),
+                statement.clone(),
                 predicate(&vocabulary, EVIDENCE_KEY, &relation.id)?,
                 Term::string(reference.clone()),
             ));
         }
         collect_temporal(
             &vocabulary,
-            &subject,
+            &statement,
             &relation.temporal,
             &relation.id,
             &mut triples,
         )?;
         if let Some(span) = &relation.span {
             triples.push(Triple::new(
-                subject.clone(),
+                statement.clone(),
                 predicate(&vocabulary, SPAN_KEY, &relation.id)?,
                 Term::string(span_text(span.file.as_str(), span.line, span.col, span.len)),
             ));
@@ -365,6 +472,7 @@ pub const LOSSES: &[&str] = &[
     "evidence-as-literal: 证据引用以字面量承载（不解析为节点引用）",
     "ref-as-literal: 属性里的实体引用以字面量承载（不产生 node reference）",
     "time-as-literal: 业务时间以字面量挂 time:hasBeginning / time:hasEnd，不展开 time:Instant 结构",
+    "relation-as-statement: 关系实例落成 rdf:Statement 具体化（rdf:subject/predicate/object），不是一条命名边；具体化 IRI = urn:onto:reif: + 关系标识的百分号编码（双射、可回读）",
 ];
 
 /// N-Triples 文档（文件头 + 每行一条三元组）。

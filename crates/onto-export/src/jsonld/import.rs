@@ -9,6 +9,14 @@
 //!
 //! 恢复顺序与 `@graph` 内的节点顺序无关：先收齐实体，再收关系，最后把关系挂上
 //! 邻接表；同一份输入两次导入得到相同的 `Graph`（`Graph` 内部容器是 `BTreeMap`）。
+//!
+//! # 关系节点认什么形态
+//!
+//! 只认**标准 RDF 具体化**（与 [`super::export`] 同形）：`@id` = 关系标识的百分号
+//! 编码（[`super::rdf::reification_iri`] 的逆）、`@type` = `["rdf:Statement", <关系类>]`、
+//! 被描述的三元组由 `rdf:subject` / `rdf:predicate` / `rdf:object` 给出。`type_name`
+//! 从 `@type` 里的关系类还原（`rdf:predicate` 是展开后的 IRI，不可逆）；镜像位置
+//! （`rdf:subject` ↔ `onto:from`、`rdf:object` ↔ `onto:to`）必须一致，否则报错。
 
 use std::collections::BTreeMap;
 
@@ -22,11 +30,13 @@ use onto_core::schema::{
 };
 use onto_core::version::Bitemporal;
 
+use super::rdf;
 use super::{
     diagnostic_to_error, is_reserved_prefix, parse_error, unsupported, Vocabulary,
     ASSERTIONS_KEY, ENTITY_KEY, EVIDENCE_KEY, FROM_KEY, KIND_ENTITY, KIND_KEY, KIND_RELATION,
-    LABEL_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY,
-    VALID_FROM_KEY, VALID_TO_KEY,
+    LABEL_KEY, OBJECT_KEY, PREDICATE_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY, SPAN_KEY,
+    STATEMENT_TYPE_KEY, STATUS_KEY, SUBJECT_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY,
+    VALID_TO_KEY,
 };
 
 /// 解析 JSON-LD 字节，还原成与导出前同构的 [`Graph`]。
@@ -68,7 +78,8 @@ pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
 
     // `@context` 由模型生成（02 §10.1 v1.1），所以只能先还原 schema 再校验：
     // 固定常量已不存在，校验的是「与这个模型应该得到的上下文是否一致」。
-    check_context(context, &Vocabulary::from_schema(&schema)?, &schema)?;
+    let vocabulary = Vocabulary::from_schema(&schema)?;
+    check_context(context, &vocabulary, &schema)?;
 
     let nodes = top
         .get("@graph")
@@ -84,7 +95,7 @@ pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
             let object = node.as_object().ok_or_else(|| {
                 unsupported("@graph 的每个节点必须是对象", "检查是否混入了字符串或数组节点")
             })?;
-            ParsedNode::parse(object)
+            ParsedNode::parse(object, &vocabulary)
         })
         .collect::<Result<_, _>>()?;
 
@@ -218,24 +229,121 @@ struct ParsedNode {
 }
 
 impl ParsedNode {
-    fn parse(object: &Map<String, Value>) -> Result<Self, OntoError> {
-        let id = required_str(object, "@id", "@graph 节点")?;
-        let type_name = required_str(object, "@type", &format!("节点 {id}"))?;
-        let kind_text = required_str(object, KIND_KEY, &format!("节点 {id}"))?;
+    fn parse(object: &Map<String, Value>, vocabulary: &Vocabulary) -> Result<Self, OntoError> {
+        let raw_id = required_str(object, "@id", "@graph 节点")?;
+        let kind_text = required_str(object, KIND_KEY, &format!("节点 {raw_id}"))?;
         let kind = match kind_text.as_str() {
             KIND_ENTITY => Kind::Entity,
             KIND_RELATION => Kind::Relation,
             other => {
                 return Err(unsupported(
-                    format!("节点 {id} 的 {KIND_KEY} = {other} 不是已知取值"),
+                    format!("节点 {raw_id} 的 {KIND_KEY} = {other} 不是已知取值"),
                     format!("只能是 {KIND_ENTITY} 或 {KIND_RELATION}"),
                 )
-                .with_subject(id))
+                .with_subject(raw_id))
             }
         };
 
-        let from = optional_iri_ref(object, FROM_KEY, &id)?;
-        let to = optional_iri_ref(object, TO_KEY, &id)?;
+        // 关系节点是**标准 RDF 具体化**：`@id` = 具体化 IRI（关系标识的双射百分号编码）、
+        // `@type` = `rdf:Statement`，被描述的三元组由 `rdf:subject` / `rdf:predicate` /
+        // `rdf:object` 三个位置给出（与 `export` / `rdf::project` 同一形状）。
+        let (id, type_name, from, to) = match kind {
+            Kind::Relation => {
+                let declared = required_types(object, &raw_id)?;
+                // `@type` = `["rdf:Statement", <关系类>]`：具体化声明 + 关系的类。
+                // 关系类是 `type_name` 的**无损携带者**（`rdf:predicate` 是展开后的
+                // IRI，不可逆，所以不能拿它当 type_name）。
+                if !declared.iter().any(|t| t == STATEMENT_TYPE_KEY) {
+                    return Err(unsupported(
+                        format!("关系节点 {raw_id} 的 @type 里没有 {STATEMENT_TYPE_KEY}"),
+                        "关系用标准 RDF 具体化表示：@type 必须包含 rdf:Statement 与关系类（如 [\"rdf:Statement\", \"located_at\"]）",
+                    )
+                    .with_subject(raw_id));
+                }
+                let classes: Vec<&String> = declared
+                    .iter()
+                    .filter(|name| *name != STATEMENT_TYPE_KEY)
+                    .collect();
+                if classes.len() != 1 {
+                    return Err(unsupported(
+                        format!(
+                            "关系节点 {raw_id} 的 @type 除 {STATEMENT_TYPE_KEY} 之外恰好只能有一个关系类，实际 {} 个",
+                            classes.len()
+                        ),
+                        "关系类用来还原 type_name；多一个少一个都无法无损回读",
+                    )
+                    .with_subject(raw_id));
+                }
+                let type_name = classes[0].clone();
+                let id = rdf::relation_id_from_reification(&raw_id).ok_or_else(|| {
+                    unsupported(
+                        format!("关系节点 {raw_id} 的 @id 不是本格式的具体化 IRI"),
+                        format!(
+                            "@id 必须是 {} 加关系标识的百分号编码（由 onto export 生成，见 02 §19.3.1）",
+                            rdf::REIFICATION_BASE
+                        ),
+                    )
+                    .with_subject(raw_id.clone())
+                })?;
+                // `rdf:predicate` 是镜像（写出来就为了让 RDF 图的三元组闭合），必须等于
+                // 关系类展开后的 IRI。不一致就是两个真相，不静默取一个。
+                let predicate = required_iri_ref(object, PREDICATE_KEY, &raw_id)?;
+                let expected = vocabulary.expand(&type_name, PREDICATE_KEY, &id)?;
+                if predicate != expected {
+                    return Err(unsupported(
+                        format!(
+                            "关系节点 {raw_id} 的 {PREDICATE_KEY} = {predicate} 与关系类 {type_name} 展开后不一致（期望 {expected}）"
+                        ),
+                        "具体化位置必须与 @type 里的关系类同指一个谓词；从导出结果重新生成",
+                    )
+                    .with_subject(raw_id));
+                }
+                let from = required_iri_ref(object, SUBJECT_KEY, &raw_id)?;
+                let to = required_iri_ref(object, OBJECT_KEY, &raw_id)?;
+                // 属性图视图的两个边谓词必须与 rdf:subject / rdf:object 同指一处。
+                // 不一致就是「两个真相」，宁可报错也不静默取一个。
+                for (edge_key, position_key, position) in [
+                    (FROM_KEY, SUBJECT_KEY, from.as_str()),
+                    (TO_KEY, OBJECT_KEY, to.as_str()),
+                ] {
+                    if let Some(edge) = optional_iri_ref(object, edge_key, &raw_id)? {
+                        if edge != position {
+                            return Err(unsupported(
+                                format!(
+                                    "关系节点 {raw_id} 的 {edge_key} = {edge} 与 {position_key} = {position} 不一致"
+                                ),
+                                "具体化位置与属性图边谓词必须同指一处；从导出结果重新生成",
+                            )
+                            .with_subject(raw_id));
+                        }
+                    }
+                }
+                (id, type_name, Some(from), Some(to))
+            }
+            Kind::Entity => {
+                let types = required_types(object, &raw_id)?;
+                if types.len() != 1 || types[0] == STATEMENT_TYPE_KEY {
+                    return Err(unsupported(
+                        format!(
+                            "实体节点 {raw_id} 的 @type 必须恰好是一个类型名，实际 {types:?}"
+                        ),
+                        "实体只带自己的类；rdf:Statement 与多类型只出现在关系节点上",
+                    )
+                    .with_subject(raw_id.clone()));
+                }
+                let type_name = types[0].clone();
+                for key in [SUBJECT_KEY, PREDICATE_KEY, OBJECT_KEY, FROM_KEY, TO_KEY] {
+                    if object.contains_key(key) {
+                        return Err(unsupported(
+                            format!("节点 {raw_id} 标为实体却带 {key}"),
+                            format!("关系位置只写在 {KIND_RELATION} 节点上"),
+                        )
+                        .with_subject(raw_id.clone()));
+                    }
+                }
+                (raw_id, type_name, None, None)
+            }
+        };
         let key = optional_str(object, ENTITY_KEY, &id)?;
         let status = optional_str(object, STATUS_KEY, &id)?;
         let labels = string_array(object, LABEL_KEY, &id)?;
@@ -284,23 +392,8 @@ impl ParsedNode {
         }
 
         match kind {
-            Kind::Entity => {
-                if from.is_some() || to.is_some() {
-                    return Err(unsupported(
-                        format!("节点 {id} 标为实体却带 {FROM_KEY}/{TO_KEY}"),
-                        format!("关系两端只写在 {KIND_RELATION} 节点上"),
-                    )
-                    .with_subject(id));
-                }
-            }
+            Kind::Entity => {}
             Kind::Relation => {
-                if from.is_none() || to.is_none() {
-                    return Err(unsupported(
-                        format!("关系节点 {id} 缺少 {FROM_KEY} 或 {TO_KEY}"),
-                        "关系节点必须同时给出两端标识",
-                    )
-                    .with_subject(id));
-                }
                 if key.is_some() || !labels.is_empty() || status.is_some() {
                     return Err(unsupported(
                         format!("关系节点 {id} 带 {ENTITY_KEY}/{LABEL_KEY}/{STATUS_KEY}，v1 关系无这些字段"),
@@ -566,6 +659,54 @@ fn parse_cardinality(
             "基数写法为 min..max 或 min..*，且 min <= max",
         )
         .with_subject(subject.to_owned())
+    })
+}
+
+/// 必填的 `@type`：接受字符串或字符串数组（关系节点是两个类型）。
+fn required_types(object: &Map<String, Value>, what: &str) -> Result<Vec<String>, OntoError> {
+    let value = object.get("@type").ok_or_else(|| {
+        unsupported(
+            format!("{what} 缺少必填成员 @type"),
+            "每个节点都必须给出 @type（实体是自己的类，关系是 [rdf:Statement, 关系类]）",
+        )
+        .with_subject(what.trim_start_matches("节点 ").to_owned())
+    })?;
+    let items = match value {
+        Value::Array(items) => items.as_slice(),
+        other => std::slice::from_ref(other),
+    };
+    let mut out: Vec<String> = Vec::with_capacity(items.len());
+    for item in items {
+        let text = item.as_str().ok_or_else(|| {
+            unsupported(
+                format!("{what} 的 @type 里有非字符串项"),
+                "@type 必须是字符串或字符串数组",
+            )
+            .with_subject(what.trim_start_matches("节点 ").to_owned())
+        })?;
+        out.push(text.to_owned());
+    }
+    if out.is_empty() {
+        return Err(unsupported(
+            format!("{what} 的 @type 是空数组"),
+            "节点至少要有一个类型",
+        ));
+    }
+    Ok(out)
+}
+
+/// 必填的 IRI 位置（具体化的三个位置）：缺了就无法还原关系的语义，报错不降级。
+fn required_iri_ref(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<String, OntoError> {
+    optional_iri_ref(object, key, what)?.ok_or_else(|| {
+        unsupported(
+            format!("{what} 缺少必填成员 {key}"),
+            "关系用标准 RDF 具体化表示：rdf:subject / rdf:predicate / rdf:object 缺一不可；从导出结果重新生成",
+        )
+        .with_subject(what.trim_start_matches("节点 ").to_owned())
     })
 }
 

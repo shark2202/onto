@@ -6,6 +6,10 @@
 //! 与 Turtle / JSON-LD **同源**：三者都出自 [`crate::jsonld::rdf::project`] 的
 //! 同一张实例图，顺序按 `(主语, 谓词, 宾语)` 字典序排序并去重 ⇒ 确定性（R4）。
 //!
+//! 关系实例落成 `rdf:Statement` 具体化（`rdf:subject` / `rdf:predicate` / `rdf:object`），
+//! 主语是关系标识的百分号编码（[`crate::jsonld::rdf::reification_iri`]，双射）；
+//! 不把 `@` / `->` 直接拼进 IRI（缺陷 #26）。
+//!
 //! 失败语义与 JSON-LD 一致：无法表达 ⇒ `ONTO-EXPORT-001`。
 
 use std::io::Write;
