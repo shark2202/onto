@@ -15,16 +15,17 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use onto_core::api::{OntoError, Severity, SourceSpan};
-use onto_core::graph::{Entity, Graph, RelationInstance};
+use onto_core::graph::{Assertion, Entity, Graph, RelationInstance};
 use onto_core::schema::{
-    Cardinality, ConstraintDef, ConstraintKind, Namespace, RelationDef, Schema, TypeDef, TypeKind,
+    Cardinality, ConstraintDef, ConstraintKind, Namespace, PropertyDef, RelationDef, Schema,
+    TypeDef, TypeKind,
 };
 use onto_core::version::Bitemporal;
 
 use super::{
-    diagnostic_to_error, parse_error, unsupported, ENTITY_KEY, EVIDENCE_KEY, FROM_KEY,
-    KIND_ENTITY, KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY, SPAN_KEY,
-    STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
+    diagnostic_to_error, parse_error, unsupported, ASSERTIONS_KEY, ENTITY_KEY, EVIDENCE_KEY,
+    FROM_KEY, KIND_ENTITY, KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY,
+    SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
 };
 
 /// 解析 JSON-LD 字节，还原成与导出前同构的 [`Graph`]。
@@ -107,7 +108,38 @@ pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
             "这是内部缺陷；请附输入文件报给维护者",
         ));
     }
+
+    // 断言（顶层 `onto:assertions`）；缺键视为空（向 W2a/W2c 之前没有断言段的字节兼容）。
+    // `add_assertion` 自己维持 `sort_key` 升序，所以数组顺序不影响结果。
+    for item in objects(top, ASSERTIONS_KEY, "顶层")? {
+        let assertion = parse_assertion(item)?;
+        graph.add_assertion(assertion);
+    }
+
     Ok(graph)
+}
+
+/// 断言：复用 `Assertion::from_json`，但把内部码统一收敛成 `ONTO-EXPORT-001`
+/// （本格式对外的契约：无法还原的字节一律是导出错误，不是存储错误）。
+fn parse_assertion(object: &Map<String, Value>) -> Result<Assertion, OntoError> {
+    let subject = object
+        .get("subject")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    Assertion::from_json(&Value::Object(object.clone())).map_err(|error| {
+        let mapped = unsupported(
+            format!("断言无法还原：{}", error.message),
+            error
+                .hint
+                .unwrap_or_else(|| "从导出结果重新生成；断言需 subject / predicate / value".to_owned()),
+        );
+        if subject.is_empty() {
+            mapped
+        } else {
+            mapped.with_subject(subject)
+        }
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -280,6 +312,7 @@ fn parse_schema(value: &Value) -> Result<Schema, OntoError> {
         "defaultNamespace",
         "namespaces",
         "types",
+        "properties",
         "relations",
         "constraints",
     ];
@@ -330,6 +363,7 @@ fn parse_schema(value: &Value) -> Result<Schema, OntoError> {
         def.description = optional_str(item, "description", &id)?;
         def.parent = optional_str(item, "parent", &id)?;
         def.is_abstract = optional_bool(item, "abstract", &id)?.unwrap_or(false);
+        def.span = optional_span(item, "span", &id)?;
         if schema.resolve_type(&def.id).is_some() {
             return Err(unsupported(
                 format!("类型 {id} 重复声明"),
@@ -338,6 +372,18 @@ fn parse_schema(value: &Value) -> Result<Schema, OntoError> {
             .with_subject(id));
         }
         schema.add_type(def);
+    }
+
+    for item in objects(object, "properties", SCHEMA_KEY)? {
+        let def = parse_property(item)?;
+        if schema.property(&def.id).is_some() {
+            return Err(unsupported(
+                format!("属性 {} 重复声明", def.id),
+                "同一限定名只能声明一次；合并重复声明后再导入",
+            )
+            .with_subject(def.id));
+        }
+        schema.add_property(def);
     }
 
     for item in objects(object, "relations", SCHEMA_KEY)? {
@@ -399,6 +445,59 @@ fn parse_schema(value: &Value) -> Result<Schema, OntoError> {
     }
 
     Ok(schema)
+}
+
+/// 属性定义：复用 `PropertyDef::from_json`（与 02 §6.1 同一套字段名），
+/// 错误码统一收敛成 `ONTO-EXPORT-001`。
+///
+/// `datatype` 的 enum/ref/list、`range` 双端、`enum_values`、`unit`、`span` 都由内核
+/// 那份解析器负责，本层不重写第二遍（两处解析必然漂移）。
+fn parse_property(object: &Map<String, Value>) -> Result<PropertyDef, OntoError> {
+    let id = object
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    PropertyDef::from_json(&Value::Object(object.clone())).map_err(|error| {
+        let mapped = unsupported(
+            format!("属性定义无法还原：{}", error.message),
+            error.hint.unwrap_or_else(|| {
+                "从导出结果重新生成；属性需 id / owner_type / name / datatype".to_owned()
+            }),
+        );
+        if id.is_empty() {
+            mapped
+        } else {
+            mapped.with_subject(id)
+        }
+    })
+}
+
+/// 可选源位置：缺省/`null` → `None`；其他形态报 `ONTO-EXPORT-001`（不当缺省吞掉）。
+fn optional_span(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Option<SourceSpan>, OntoError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value @ Value::Object(_)) => {
+            serde_json::from_value::<SourceSpan>(value.clone())
+                .map(Some)
+                .map_err(|e| {
+                    unsupported(
+                        format!("{what} 的 {key} 不合法：{e}"),
+                        "span 需要 file / line / column（可选 len）",
+                    )
+                    .with_subject(what.to_owned())
+                })
+        }
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是 span 对象或 null"),
+            "span 需要 file / line / column（可选 len）",
+        )
+        .with_subject(what.to_owned())),
+    }
 }
 
 fn parse_cardinality(

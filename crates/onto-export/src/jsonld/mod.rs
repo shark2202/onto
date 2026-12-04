@@ -19,12 +19,22 @@
 //! | 键、标签、状态、源位置 | `onto:key` / `onto:label` / `onto:status` / `onto:span` |
 //! | 图/关系的区分 | `onto:kind` = `entity` / `relation`（显式，不靠键推断） |
 //! | schema（类型/关系/约束/命名空间） | 顶层 `onto:schema`（类型层不塞进 `@graph`，避免与实例同名混淆） |
+//! | 属性定义（`Schema.properties`） | `onto:schema.properties` 数组，每项用 `PropertyDef::to_json()`（键名与 02 §6.1 一致） |
+//! | 断言（`Graph.assertions`） | 顶层 `onto:assertions` 数组，每项用 `Assertion::to_json()`（键名与 02 §6.1 一致） |
+//!
+//! # 为何属性与断言直用内核的规范字节形态
+//!
+//! 属性与断言字段多（`datatype` 的 enum/ref/list 嵌套、`range` 双端、`enum_values`、
+//! `unit`、`span`；断言的 JSON 值、`status`、`evidence_refs`、`span`）。手写第二套键名
+//! 就意味着有两处要同步，历史上 W2a 正是因为这两个字段还没出生而静默丢了它们。
+//! 所以这两类直接复用 [`PropertyDef::to_json`] / [`Assertion::to_json`]，**一套键名**。
 //!
 //! # 有损项：本期为零
 //!
-//! 上表覆盖了 `graph::Graph`（含 `schema::Schema`）的全部字段，因此导出→导入是
-//! **同构**的：`import_jsonld(export_jsonld(g))` 应与 `g` 逐字段相等（`Graph` 的
-//! `PartialEq`），双时态与 `span` 也在内。没有丢弃就没有丢弃诊断。
+//! 上表覆盖了 `graph::Graph`（含 `schema::Schema`、`Schema.properties`、`Graph.assertions`）
+//! 的全部字段，因此导出→导入是 **同构**的：`import_jsonld(export_jsonld(g))` 应与
+//! `g` 逐字段相等（`Graph` 的 `PartialEq`），双时态、`span`、类型 `span`、属性定义与
+//! 断言也在内。没有丢弃就没有丢弃诊断。
 //!
 //! 这不是「静默丢」（05 Q-12 / Q-13）：一旦出现本格式**无法**表达的结构（属性名
 //! 与保留谓词冲突、导入时遇到未知保留谓词或未知顶层成员），函数**返回**
@@ -75,6 +85,8 @@ pub fn context() -> Value {
 
 /// 顶层 schema 成员名。
 pub const SCHEMA_KEY: &str = "onto:schema";
+/// 顶层断言数组（`Graph.assertions`；W2c 裁决 5：断言落图，必须可导出）。
+pub const ASSERTIONS_KEY: &str = "onto:assertions";
 /// 节点的对象种类（`entity` / `relation`）。
 pub const KIND_KEY: &str = "onto:kind";
 /// 关系的源端。
@@ -124,7 +136,7 @@ pub const RESERVED_NODE_KEYS: &[&str] = &[
 ];
 
 /// 顶层被本格式占用的成员。
-pub const RESERVED_TOP_KEYS: &[&str] = &["@context", "@graph", SCHEMA_KEY];
+pub const RESERVED_TOP_KEYS: &[&str] = &["@context", "@graph", SCHEMA_KEY, ASSERTIONS_KEY];
 
 /// 把 [`Diagnostic`] 折叠成 [`OntoError`]，不丢 subject/span/hint。
 pub(crate) fn diagnostic_to_error(diagnostic: Diagnostic) -> OntoError {
