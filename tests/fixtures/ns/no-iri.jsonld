@@ -1,0 +1,27 @@
+{
+    "@context": {
+      "@vocab": "https://onto.example/vocab#",
+      "onto": "https://onto.example/onto#",
+      "prov": "http://www.w3.org/ns/prov#",
+      "xsd": "http://www.w3.org/2001/XMLSchema#"
+    },
+    "@graph": [
+      {"@id":"noir:Station/ST-N01","@type":"noir:Station","code":"ST-N01","name":"无 IRI 站点","onto:key":"ST-N01","onto:kind":"entity"}
+    ],
+    "onto:assertions": [],
+    "onto:schema": {
+      "constraints": [],
+      "defaultNamespace": "noir",
+      "namespaces": [
+        {"id":"noir","iriBase":"","prefix":"noir"}
+      ],
+      "properties": [
+        {"datatype":"string","enum_values":[],"id":"noir:Station.code","name":"code","owner_type":"noir:Station","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"noir:Station.name","name":"name","owner_type":"noir:Station","range":null,"required":true,"unique":false,"unit":null}
+      ],
+      "relations": [],
+      "types": [
+        {"abstract":false,"description":null,"id":"noir:Station","kind":"entity","label":null,"name":"Station","parent":null}
+      ]
+    }
+  }

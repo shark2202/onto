@@ -1,0 +1,38 @@
+{
+    "@context": {
+      "@vocab": "https://onto.example/vocab#",
+      "onto": "https://onto.example/onto#",
+      "prov": "http://www.w3.org/ns/prov#",
+      "xsd": "http://www.w3.org/2001/XMLSchema#"
+    },
+    "@graph": [
+      {"@id":"pv:Device/INV-001","@type":"pv:Device","onto:key":"INV-001","onto:kind":"entity","onto:status":"verified","prov:wasDerivedFrom":["E1"],"sn":"INV-001","station":"pv:Station/ST-001","onto:validFrom":"2024-01-01T00:00:00Z","onto:validTo":"2024-12-31T23:59:59Z","onto:txFrom":"2024-01-02T03:04:05Z","onto:txTo":"2025-01-02T03:04:05Z"},
+      {"@id":"pv:Evidence/E-001","@type":"pv:Evidence","id":"E-001","onto:key":"E-001","onto:kind":"entity","uri":"https://logs.invalid/observation/1"},
+      {"@id":"pv:Station/ST-001","@type":"pv:Station","code":"ST-001","name":"海翼光伏","onto:key":"ST-001","onto:kind":"entity"},
+      {"@id":"pv:located_at@pv:Device/INV-001->pv:Station/ST-001","@type":"located_at","onto:from":"pv:Device/INV-001","onto:kind":"relation","onto:to":"pv:Station/ST-001"}
+    ],
+    "onto:assertions": [],
+    "onto:schema": {
+      "constraints": [],
+      "defaultNamespace": "pv",
+      "namespaces": [
+        {"id":"pv","iriBase":"urn:onto:pv:","prefix":"pv"}
+      ],
+      "properties": [
+        {"datatype":"string","enum_values":[],"id":"pv:Device.sn","name":"sn","owner_type":"pv:Device","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":{"ref":"pv:Station"},"enum_values":[],"id":"pv:Device.station","name":"station","owner_type":"pv:Device","range":null,"required":true,"unique":false,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Evidence.id","name":"id","owner_type":"pv:Evidence","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Evidence.uri","name":"uri","owner_type":"pv:Evidence","range":null,"required":true,"unique":false,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Station.code","name":"code","owner_type":"pv:Station","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Station.name","name":"name","owner_type":"pv:Station","range":null,"required":true,"unique":false,"unit":null}
+      ],
+      "relations": [
+        {"acyclic":false,"dstCard":"0..*","fromType":"pv:Device","id":"pv:located_at","inverse":null,"name":"located_at","srcCard":"1..1","toType":"pv:Station"}
+      ],
+      "types": [
+        {"abstract":false,"description":null,"id":"pv:Device","kind":"entity","label":null,"name":"Device","parent":null},
+        {"abstract":false,"description":null,"id":"pv:Evidence","kind":"entity","label":null,"name":"Evidence","parent":null},
+        {"abstract":false,"description":null,"id":"pv:Station","kind":"entity","label":null,"name":"Station","parent":null}
+      ]
+    }
+  }
