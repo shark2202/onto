@@ -636,7 +636,9 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>W2d 样本</td><td>@fixtures</td><td>31 个 fixture + AC→文件映射表（<code>dcb0f9b</code>）</td><td>0</td><td>93</td></tr>
     <tr><td>W2d 实现</td><td>@lang / @cli / @tx-store</td><td>lowering 适配新结构、CLI 四命令（1194 行）、消除同名遮蔽（<code>e9e1912</code> <code>cf411ff</code> <code>2a04a23</code>）</td><td><strong>1</strong>（语义冲突而非 diff 冲突：<code>load_bytes</code> 改名后调用点静默绑到 trait 方法）</td><td>93 → 116</td></tr>
     <tr><td>W3 验收器</td><td>@acceptance</td><td>八条 AC 独立检查器 + 变异自证（<code>1cd5501</code>）</td><td>0</td><td><strong>首次真 verdict：PASS=3 / FAIL=5 / NOT-RUN=0</strong></td></tr>
-    <tr><td>W2g 修复</td><td>5 成员</td><td><em>进行中。首轮因 worktree 基座过期作废（缺陷 #8），重发后不以"进行中"记成功</em></td><td>—</td><td>—</td></tr>
+    <tr><td>W2g 修复</td><td>@lang / @constraints / @evidence / @cli / @acceptance</td><td>环路径机读尾缀、断言侧证据检查、<code>spec --json</code>、<code>.jsonld</code> 回读、默认只显示 error、取证路径落进 <code>--root</code></td><td>0（首轮因 worktree 基座过期整体作废，见缺陷 #8）</td><td>116 → 132；verdict 3/5/0 → <strong>7/0/1</strong></td></tr>
+    <tr><td>W2i 收口</td><td>@jsonld / @acceptance</td><td>JSON-LD 往返补 <code>properties</code>(11→11) 与 <code>assertions</code>(2→2)、AC-07 取证入口改为 <code>eval .jsonld</code></td><td>1（<code>org/verdicts/*.json</code> 生成物冲突，取其一后由 <code>run.sh</code> 重生成）</td><td>132 → 137；verdict 7/0/1 → <strong>8/0/0</strong></td></tr>
+    <tr><td><strong>P0 门禁</strong></td><td>@lead 复核</td><td><code>cargo clean &amp;&amp; cargo build --workspace</code> 干净重建后复跑验收；<code>selftest</code> 仍能证红（6 组负例）；判据严格度对比首版只增未减（<code>all_codes_known</code> 15→16）</td><td>—</td><td><strong>PASS=8 / FAIL=0 / NOT-RUN=0，检查器 rc=0</strong></td></tr>
   </tbody>
 </table>
 
@@ -692,6 +694,43 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
   与代码行数关系不大。把 4 项结构改造塞进一个 brief（W2c）时单 agent 冲到 3.8 M 仍未收口——
   派工粒度应按"能独立自证的一个判据"切，不按"一个成员能顺手做完的几件事"切。
 </div>
+
+<h3 id="s13-5">13.5 P0 通过是怎么判定的，以及它不包含什么</h3>
+
+<h4>判定入口（可复跑，不采信任何人的总结）</h4>
+<pre><code>cargo clean &amp;&amp; cargo build --workspace     # 04 §十一 第 2 条：干净环境重建，不复用实现者产物
+bash tools/acceptance/run.sh              # 八条 P0 AC 的三态
+bash tools/acceptance/selftest/run_selftest.sh   # 检查器自证会红（6 组负例）
+echo $?                                   # 0=全 PASS；1=有 FAIL；3=有 NOT-RUN（不得当通过）</code></pre>
+
+<p>判据由 <code>@acceptance</code> 从 01/03/04 的规格写出（<strong>禁止读实现源码</strong>），
+由 <code>@lead</code> 在合并后的 main 上独立复跑。三道保险缺一不可：</p>
+<table>
+  <thead><tr><th>保险</th><th>怎么验</th><th>实测</th></tr></thead>
+  <tbody>
+    <tr><td>干净重建</td><td><code>cargo clean</code> 后重编再跑</td><td>✅ PASS=8 / FAIL=0 / NOT-RUN=0，rc=0</td></tr>
+    <tr><td>检查器会红</td><td><code>run_selftest.sh</code> 的 6 组负例（改期望码 / 改期望退出码 / 缺二进制 / 缺机读尾缀 / 有损往返 / 缺一类计数）</td><td>✅ 全红，且控制组会绿</td></tr>
+    <tr><td>判据没被改松</td><td>与 W3 首版逐项对比</td><td>✅ <code>all_codes_known</code> 15→16、<code>code_present</code> 7→7（只增未减）</td></tr>
+  </tbody>
+</table>
+
+<div class="rule">
+  <strong>P0 通过 ≠ 功能正确。这句话必须写进交付说明，不许省。</strong><br>
+  P0 八条 AC 覆盖的是「解析定位 / 悬空引用 / 基数 / 环路径 / 断言缺证据 / JSON-LD 五类计数同构 /
+  事务回滚 / 跨命令码表一致」。它<strong>没有</strong>覆盖：<code>require</code> / <code>unique</code> /
+  <code>range</code> / <code>enum</code> 这些约束谓词的语义（实测中 <code>require</code> 曾在合法模型上恒定假报 error，
+  是 <code>@fixtures</code> 的 D-3 加我的一条接缝探针抓到的，<strong>不是门禁抓到的</strong>）。<br>
+  所以正确的说法是：「P0 判据覆盖的部分通过」；错误的说法是「约束校验正确了」。想关掉这个盲区，
+  要在 04 里给这几类谓词各补一条 AC（P1 范畴）。
+</div>
+
+<h4>P0 交付时的如实边界</h4>
+<ul>
+  <li><strong>P1 一条都没过</strong>：AC-06/08/09/10/12/13/14/16/17 尚未验收，<code>onto-render</code> 与 <code>onto-mcp</code> 仍是桩。</li>
+  <li><strong>已知有损</strong>：Q-11～Q-15 全部仍然有效。最显眼的一条是 <code>ONTO-LINT-008</code> 会对每个源文件命中至少一次——所以本项目只承诺「零 error」，不承诺「零诊断」。</li>
+  <li><strong>断言没有独立标识</strong>（Q-15）：诊断只能靠 <code>span</code> 定位到断言行，不能按断言名引用。</li>
+  <li><strong>验收器曾被我自己抓到自造严格度</strong>：AC-05 要求 <code>subject</code> 含 DSL 的断言名 <code>A1</code>，而判据原文没有这一条。裁决见 #144：撤回期望值，不是改松判据。判断两者的分界线只有一个——<strong>判据原文里有没有这一条</strong>。</li>
+</ul>
 
 <footer>
   onto · AI-native 研发组织建设方案 v1.0 ·
