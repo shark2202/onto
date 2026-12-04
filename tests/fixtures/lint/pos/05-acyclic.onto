@@ -1,0 +1,25 @@
+// AC-16 第 5 行「非法环」正例：part_of 声明为 acyclic，实际是两层链（无环）。
+// 判据：0 条 ONTO-CYCLE-001；且 lint 的 jsonld 目标下 0 条诊断（每个实体都有边）。
+namespace lp05
+
+type Station {
+  code: string! @key
+  name: string!
+  parent: Station?
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation part_of: Station -> Station { src: 0..1, dst: 0..* }
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+constraint no_cycle on Station { acyclic part_of }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity ST2: Station { code = "ST-002" name = "鹭岛储能" parent = ST1 }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }
+entity D2: Device { sn = "INV-002" name = "二号逆变器" station = ST2 }

@@ -1,0 +1,21 @@
+// AC-16 第 6 行「重复键」正例：两个 Station 的 code（@key）不同。
+// 判据：0 条 ONTO-KEY-001。
+namespace lp06
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity ST2: Station { code = "ST-002" name = "鹭岛储能" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }
+entity D2: Device { sn = "INV-002" name = "二号逆变器" station = ST2 }

@@ -1,0 +1,21 @@
+// AC-16 第 9 行「冲突主张」正例：同一主体/谓词只有一条断言。
+// 判据：0 条 ONTO-LINT-004（与 lint/09-conflicting-claim.onto 只差断言行数）。
+namespace lp09
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }
+
+assert A1: Station.name = "海翼光伏"

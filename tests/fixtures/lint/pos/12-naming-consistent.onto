@@ -1,0 +1,19 @@
+// AC-16 第 12 行「命名不一致」正例：同命名空间内两个类型名既非仅大小写不同、也非单复数对。
+// 判据：0 条 ONTO-LINT-007（与 12-naming-inconsistent.onto 只差类型名）。
+namespace lp12
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

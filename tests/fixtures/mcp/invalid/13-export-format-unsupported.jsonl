@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"export","arguments":{"model_id":"x","format":"sql","path":"out.sql"}}}

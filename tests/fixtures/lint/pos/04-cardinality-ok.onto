@@ -1,0 +1,20 @@
+// AC-16 第 4 行「基数冲突」正例：located_at 两端都是 1..1，实际 1 台设备 ↔ 1 个电站。
+// 判据：0 条 ONTO-CARD-001。
+namespace lp04
+
+type Station {
+  code: string! @key
+  name: string!
+  device: Device!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 1..1 }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" device = D1 }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

@@ -1,10 +1,9 @@
 // AC-05 / AC-07 断言样本：两条 assert 声明，一条带证据、一条不带。
-// 期望（看板 #74 裁决落地后）：A1 有 @evidence(E1) 不报；A2 状态 supported 不报；
-//   若把 A1 的 @evidence 去掉则应报 ONTO-EVID-001。
-// 状态：未验证 —— main 上 to_graph 对每条 assert 只产生一条「断言不落 Graph」的
-//   ONTO-LINT-008 info（Q-12(c)），Graph 里没有 assertions 字段，
-//   所以 check_evidence 看不到任何断言，本文件当前既不红也不绿。
-// 复跑门槛：等 @graph 的 Graph.assertions + @lang 的降级落地后重跑本表。
+// 期望：A1 有 @evidence(E1) ⇒ 不报 EVID-001；A2 状态 supported ⇒ 不在 EVID 范围内。
+// 状态：verified（brief #214 复跑）—— Graph.assertions 已落地；实测 evidence 层 0 条
+//   EVID-001（把 A1 的 @evidence 去掉就会报，形态见 invalid/missing-evidence.onto）。
+// 已知副作用（非本 AC 判据）：两条断言同主体同谓词不同值 ⇒ lint 报 1 条 ONTO-LINT-004
+//   （02 §9「冲突主张」），这是模型本身的意思，不是丢诊断。
 namespace pv
 
 type Station {

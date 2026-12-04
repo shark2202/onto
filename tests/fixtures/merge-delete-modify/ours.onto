@@ -1,0 +1,20 @@
+// AC-10 删改交叉组 ours：删掉 D1（同步删掉它的关系）。
+// 期望：与 theirs 的「改 D1.capacity」交叉 ⇒ 记录级冲突（field="", base/ours/theirs 三方值明确），
+//       merged=None（v1 不挑赢家）。
+namespace md
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+  capacity: decimal?
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }

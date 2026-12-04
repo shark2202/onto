@@ -1,0 +1,19 @@
+// AC-16 第 2 行「缺失标签/描述」正例：每个类型都有 name 字段，每个关键实体都给了非空值。
+// 判据：lint 的 jsonld 目标下 0 条 ONTO-LINT-002。
+namespace lp02
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

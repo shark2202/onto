@@ -1,0 +1,29 @@
+// AC-09 / AC-17 渲染样本：五个视图都非空（pv.onto 的 evidence/state 两视图合法为空）。
+// schema/impact ← 类型+属性+关系；instance ← 实体+关系实例；evidence ← 断言+证据；
+// state ← 带 @status 的实体。期望：每视图两次渲染 SHA-256 相同；节点/边数稳定。
+// 注：v1 语言没有 transition 构造，所以 state 视图只有「类型 -> 状态」边（迁移边恒 0）。
+namespace rv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+type Evidence {
+  id: string! @key
+  uri: string!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 } @status("verified") @evidence(E1)
+entity E1: Evidence { id = "E-001" uri = "https://example.invalid/log/1" }
+
+assert A1: Station.name = "海翼光伏" @status("verified") @evidence(E1)

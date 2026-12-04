@@ -1,0 +1,20 @@
+// AC-10 无冲突组 ours：只把 D1.capacity 改成 120.0。
+// 期望：merge 干净（conflicts=0，merged!=None），D1.capacity=120.0。
+namespace mc
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+  capacity: decimal?
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 capacity = 120.0 }

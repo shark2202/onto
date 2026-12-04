@@ -1,0 +1,19 @@
+// AC-16 第 1 行「孤立实体」正例：两个实体由 located_at 相连，两侧都有边。
+// 判据：lint 的 jsonld 目标下 0 条 ONTO-LINT-001（也不应有别的 lint 诊断）。
+namespace lp01
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }
