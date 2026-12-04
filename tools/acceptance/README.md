@@ -16,6 +16,9 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 依赖只有 `bash` + `python3`（stdlib，无第三方包）。二进制查找顺序：
 `$ONTO_BIN` → `PATH` 里的 `onto` → `target/release/onto` → `target/debug/onto`。
 
+**跑之前先构建：`cargo build -p onto-cli`。** 验收器现在会核对「你跑的那份二进制是不是用这份
+源码建的」（见下节），旧产物会让整轮记 `NOT-RUN`（退出码 3），而不是给你一堆看不出来历的三态。
+
 ## 三态判定（NOT-RUN 绝不折算 PASS）
 
 | 状态 | 含义 | 判据 |
@@ -50,6 +53,39 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 | 4 | SELFTEST-ONLY：喂的是测试替身，结果一律不可作为项目证据，且不写 verdict |
 
 报告末尾**必须同时**打印 `PASS` / `FAIL` / `NOT-RUN` 三个计数（04 §十一 第 5 条）。
+
+## 观测对象归因：判据吃的是哪份二进制（brief #319）
+
+**事故**（AC-08/S3·S4）：@lead 手工复跑同一命令得到 `rc=0`、零诊断，验收器却记 `exit=1` +
+1 条 `ONTO-EXPORT-001`（「@context 与本实现固定的上下文不一致」）。根因既不是 cwd/env，
+也不是 work 目录残留 —— **是验收器吃的那份二进制和签出的源码不是同一次构建**：
+
+| 二进制 | mtime | sha256（前 12） | 含 `@context 与本实现固定的…` | 同一命令 |
+|---|---|---|---|---|
+| `<worktree>/target/debug/onto`（旧） | 18:33:08 | `f293df349261` | 有（只存在于 `5440fb8^` 的 `import.rs`） | `rc=1`，1 条 EXPORT-001，0 字节 |
+| 同路径重建后 | 19:49:02 | `d4fbe1784c8d` | 无（源码里该报文 0 次） | `rc=0`，零诊断，2989 字节 |
+
+两行是**同一 cwd / 同一 env / 同一 argv / 同一 `--root` / 同一 fixture**，只有二进制不同。
+@lead 那条「交互式 rc=0」用的是仓库根的 `onto/target/debug/onto`（19:44，新）——**同名不同内容**。
+所以「同一二进制」这句话必须能机检，否则所有三态结论都建在无法归因的对象上。
+
+两道判据（`check.py` 的 `binary_provenance` / `binary_staleness` / `apply_stale_gate`）：
+
+1. 报告头与每条 `org/verdicts/AC-*.json` 都记 **`binary_sha256` + `bytes` + `mtime` + 归因结论**；
+2. 二进制在 `<repo>/target/` 之内且比**最新源码**（`crates/**/*.rs|*.toml`、根 `Cargo.toml`/`Cargo.lock`）
+   还旧 ⇒ 本轮**不产生任何三态结论**：每条用例降为 `NOT-RUN`，`original_verdict` 原样保留，
+   报告里明说「原本的判定 = AC-08=FAIL」，退出码 3。
+
+为什么降级而不是维持原判：旧产物可能把该红的判绿（假绿），也可能把绿的判红（这次）。
+两种都不能入账；`FAIL` 的语义是「输出与规格不符」，而这里根本没观测到那份源码的行为。
+为什么不是「自动 cargo build」：验收器不替被测实现做构建决策，它只核对身份。
+`$ONTO_BIN` 指到 `<repo>/target` 之外（自测替身、别的 worktree）时返回「不可归因」并在报告写明
+**未判** —— 不可归因 ≠ 新鲜。
+
+同一条教训的第二面（AC-13/S4）：`file_absent`（越界目录不得出现）会被**上一轮遗留的残留文件**
+弄成假红（`<repo>/target/etc/passwd` 停在 18:47）。解法是步骤级的 `"clean": ["{repo}/target/etc"]`：
+先清声明的观测面，再跑命令 —— 清完还会出现 ⇒ 确实是它写的。红路径已自证：用一个「先创建越界
+文件再 exec 真二进制」的包装喂进去，`file_absent` 必红。
 
 ## P1 九条 AC 的判据（brief #213）
 
@@ -190,6 +226,31 @@ v1 的 17 条 AC 全绿，但**约束谓词的语义没有一条 AC 覆盖** —
 
 AC-12 的非法参数载荷**内联在用例里**（它们是 JSON 字面量，「非法」必须由构造保证，落到磁盘反而多一层失效依赖）。
 
+## AC-30 双入口同源（brief #319）
+
+`cases/ac30.py` 按 04 §三 AC-30 与 02 §19.7 判「同一本体经 CLI 与 MCP 得到同一诊断集合」。
+**相等单位 = （码 / severity / subject）三元组的多重集**（排序后逐条比）：
+比 `message` 会把两套话术判红；比条数会让「换了个实体」判绿；只比 `code` 会让「级别写错」判绿。
+四条步骤两侧都跑（违规样本 + 干净样本）：
+
+| 步 | 入口 | 判据 |
+|---|---|---|
+| S1 | CLI `onto owl check --json` | 违规样本 `exit=1`、诊断非空、每条 `subject` 非空、码在 03 §4 表内 |
+| S2 | MCP `owl_check` | 三元组有序集合 == S1；信封**字段集**相同；`owl_*` 工具**恰为**五个且无 `owl_reason`/`classify`/`consistency` |
+| S3 | CLI（干净样本） | `exit=0` 且**零**诊断（拒绝「永远报同一份诊断」的实现） |
+| S4 | MCP（干净样本） | 两端均 0 条（空集侧也是同一集合） |
+
+样本 `samples/owl/ac30-{violations,clean}.ofn` 由本目录承载（`tests/fixtures/**` 属 @fixtures，
+且此前无 AC-26/30 可用的 OWL 2 样本）。违规样本故意让**两条违规共用同一个码、subject 不同**
+（非简单属性 + punning），所以「只对 code」「只数条数」两种弱判据都过不了。
+样本的**可报性**已在 crate 级实测（`read_functional` + `check_report` ⇒ 2 条 `ONTO-TYPE-001`，
+干净样本 0 条），不是写完就算。
+
+**入口未上岗时记 NOT-RUN、不折算 PASS**：CLI 侧靠 `needs_cmd: owl`（`--help` 里无 `owl`），
+MCP 侧靠 `require_tools`（`tools/list` 里无 `owl_check`）。入口合入后同一条用例自动可判定，
+判据一个字不用改。自证：㉝ 两端一致 ⇒ PASS / ㉞ MCP 级别写错（码与条数全对）⇒ FAIL /
+㉟ 多一个 `owl_reason` ⇒ FAIL / ㊱ 工具面未接 ⇒ NOT-RUN。
+
 ## 目录
 
 ```
@@ -199,9 +260,11 @@ tools/acceptance/
   cases/ac01.py … ac21.py   每条 AC 一个用例脚本（声明式 STEPS）
                             P0 = 01/02/03/04/05/07/11/15；P1 = 06/08/09/10/12/13/14/16/17
                             新增（约束谓词，brief #266）= 19/20/21
-                            分组常量在 check.py 的 P0_SET / P1_SET / NEW_SET，报告末尾打印
-                            「分组三态（PASS/FAIL/NOT-RUN）: P0 x/y/z | P1 x/y/z | 新增 x/y/z」
+                            P2（标准互操作与 OWL 2）= 30（本波）；22–29 待补
+                            分组常量在 check.py 的 P0_SET / P1_SET / NEW_SET / P2_SET，报告末尾打印
+                            「分组三态（PASS/FAIL/NOT-RUN）: P0 x/y/z | P1 x/y/z | 新增 x/y/z | P2 x/y/z」
                             —— 总数变绿不得掩盖单条失守。
+  samples/owl/              AC-30 的 OWL 2 样本（violations / clean），本目录自产、可审
   selftest/                 测试替身 + 自证变红脚本（不是被测实现）
   org-verdicts 输出         → ../../org/verdicts/AC-xx.json
 ```
@@ -215,6 +278,9 @@ tools/acceptance/
 `capture` 只接**字符串**（供后续 `argv` 模板用，如 `tx_id`）；结构化观测值（`data.counts`、`data.identity`）
 用 `capture_json` —— 它存 dict/list、**不参与 argv 展开**，只供 `counts_five` / `counts_equal` /
 `identity_equal` 这类断言读取。捕获在断言**之前**执行，所以同一个 step 可以先取本步计数再比对。
+`capture_json` 的路径写 `"$"` 就是**整个信封**（AC-30 比两端信封字段集时用）。
+步骤级还有两个可选字段：`"clean": ["{repo}/target/etc"]`（跑之前先清声明的观测面，防上一轮残留把
+「不存在」类断言弄成假红）与 `"require_tools": [...]`（在 `mcp` 段里，缺工具记 NOT-RUN 而不是 FAIL）。
 
 ## 关键判据口径（写给将来接手的人）
 

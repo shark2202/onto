@@ -9,7 +9,8 @@
 检查器自身退出码：
   0 = 八条 AC 全部 PASS
   1 = 存在至少一条 FAIL
-  3 = 无 FAIL 但存在 NOT-RUN（不得当作通过）
+  3 = 无 FAIL 但存在 NOT-RUN（不得当作通过）。**判据吃的那份二进制与签出的源码不是同一次
+      构建**时也走这条路：见 [`binary_staleness`]——观测对象不可归因时不产生三态结论。
   4 = SELFTEST-ONLY 运行（喂的是测试替身，结果一律不可作为项目证据，且不写 verdict 文件）
 """
 
@@ -44,7 +45,10 @@ PASS, FAIL, NOTRUN = "PASS", "FAIL", "NOT-RUN"
 P0_SET = {"AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-07", "AC-11", "AC-15"}
 P1_SET = {"AC-06", "AC-08", "AC-09", "AC-10", "AC-12", "AC-13", "AC-14", "AC-16", "AC-17"}
 NEW_SET = {"AC-19", "AC-20", "AC-21"}
-GROUP_ORDER = ["P0", "P1", "新增", "未分组"]
+# P2 = 标准互操作与 OWL 2（04 §三 AC-22..AC-30）。本波只有 AC-30 有验收用例（#319）；
+# AC-25..29 的用例归后续 @acceptance，未写之前它们不会出现在结果里，也不折算 PASS。
+P2_SET = {"AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29", "AC-30"}
+GROUP_ORDER = ["P0", "P1", "新增", "P2", "未分组"]
 
 
 # ─────────────────────────── 基础工具 ───────────────────────────
@@ -59,6 +63,120 @@ def sha256_file(path):
         for chunk in iter(lambda: f.read(65536), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+# ─────────────────── 观测对象的归因（brief #319 的根因产物）───────────────────
+#
+# AC-08/S3·S4 那次「交互式 rc=0、验收器记 exit=1 + 1 条诊断」**不是产品缺陷，也不是 cwd/env/work
+# 残留**：验收器吃的那份二进制与签出的源码不是同一次构建。实证（同一 cwd、同一 env、同一 argv、
+# 同一 --root、同一 fixture，只换二进制）：
+#   · <worktree>/target/debug/onto（旧，sha f293df34…）→ rc=1 + 1 条 ONTO-EXPORT-001
+#     「@context 与本实现固定的上下文不一致」；该报文只存在于 5440fb8 **之前**的 import.rs
+#     （`git show 5440fb8^:crates/onto-export/src/jsonld/import.rs` 第 58 行），现已从源码删干净。
+#   · 同一路径重建后（sha d4fbe178…）→ rc=0、零诊断、2989 字节 DDL。
+# 所以修的不是期望值，而是「用错观测对象还照样出三态结论」这件事。两道机械判据：
+#   ① 每条 verdict 记二进制指纹（路径 + sha256 + mtime），「同一二进制」从此可机检；
+#   ② 二进制在 <repo>/target 之内且比最新源码还旧 ⇒ 本轮**不产生任何三态结论**（全记 NOT-RUN、
+#      退出码 3）。「没观测到符合源码的行为」既不是通过，也不是产品失败。
+#
+# 只对**可归因**的二进制判：`ONTO_BIN` 指到别处（自测替身、别的 worktree、系统安装）时返回
+# None 并在报告里写明「未判」——不可归因 ≠ 新鲜。
+SOURCE_SUFFIXES = (".rs", ".toml")
+FRESH_SLACK_S = 1.0  # 文件系统/秒级粒度的容差，避免「同一秒 build 完」被误判成陈旧
+
+
+def src_root():
+    """新鲜度判定扫的根。默认是仓库根；`ONTO_ACCEPTANCE_SRC_ROOT` 是自测的唯一覆盖点
+    （与 `ONTO_BENCH_MD` 同一手法：喂受控目录，不改仓库里的东西）。"""
+    return os.environ.get("ONTO_ACCEPTANCE_SRC_ROOT") or REPO
+
+
+def binary_provenance(binary):
+    """观测对象的身份：路径 + sha256 + mtime + 字节数。可空（这一轮到不了二进制）。"""
+    if not binary or not os.path.isfile(binary):
+        return {"path": binary, "sha256": None, "mtime": None, "bytes": None}
+    st = os.stat(binary)
+    return {"path": binary, "sha256": sha256_file(binary),
+            "mtime": time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(st.st_mtime)),
+            "bytes": st.st_size}
+
+
+def newest_source_mtime(root):
+    """产品源码与清单里最新的 mtime ⇒ (mtime, 相对路径)。只扫会影响二进制的文件：
+    `crates/**/*.rs`、`crates/**/*.toml`（跳过 `target/`）与根 `Cargo.toml`/`Cargo.lock`。
+    不扫 `tests/`：集成测试改了不需要重建二进制，扫进来只会造误报。"""
+    newest, where = 0.0, None
+    for dirpath, dirnames, filenames in os.walk(os.path.join(root, "crates")):
+        dirnames[:] = sorted(d for d in dirnames if d != "target")
+        for fn in sorted(filenames):
+            if not fn.endswith(SOURCE_SUFFIXES):
+                continue
+            p = os.path.join(dirpath, fn)
+            try:
+                m = os.path.getmtime(p)
+            except OSError:
+                continue
+            if m > newest:
+                newest, where = m, p
+    for rel in ("Cargo.toml", "Cargo.lock"):
+        p = os.path.join(root, rel)
+        try:
+            m = os.path.getmtime(p)
+        except OSError:
+            continue
+        if m > newest:
+            newest, where = m, p
+    return newest, where
+
+
+def binary_staleness(binary):
+    """`(True|False|None, detail)`：True=旧产物，False=比源码新，None=不可归因/无法判定。"""
+    if not binary:
+        return None, "没有二进制：本轮无从判定（每步已各自记 NOT-RUN）"
+    root = src_root()
+    target_prefix = os.path.join(os.path.abspath(root), "target") + os.sep
+    abs_bin = os.path.abspath(binary)
+    if not abs_bin.startswith(target_prefix):
+        return None, ("二进制不在 %s 之内（%s）：不可归因，未做新鲜度判定"
+                     % (os.path.relpath(target_prefix, root), binary))
+    src_m, src_path = newest_source_mtime(root)
+    if src_m == 0.0:
+        return None, "扫不到源码（%s/crates）：未做新鲜度判定" % os.path.relpath(root, REPO)
+    try:
+        bin_m = os.path.getmtime(binary)
+    except OSError as e:
+        return None, "读不到二进制 mtime（%s）：未做新鲜度判定" % e.strerror
+    src_rel = os.path.relpath(src_path, root) if src_path else "?"
+    if bin_m + FRESH_SLACK_S >= src_m:
+        return False, "二进制 mtime %s ≥ 最新源码 %s 的 %s（判定：新鲜）" % (
+            time.strftime("%H:%M:%S", time.localtime(bin_m)), src_rel,
+            time.strftime("%H:%M:%S", time.localtime(src_m)))
+    return True, ("二进制 mtime %s **早于** 最新源码 %s 的 %s ⇒ 判据吃的是旧构建产物"
+                  "（先 `cargo build -p onto-cli` 再跑）" % (
+                      time.strftime("%H:%M:%S", time.localtime(bin_m)), src_rel,
+                      time.strftime("%H:%M:%S", time.localtime(src_m))))
+
+
+def apply_stale_gate(results, stale, detail):
+    """陈旧二进制 ⇒ 把每条用例的三态降为 NOT-RUN，并把降级前状态原样留在 verdict 里。
+
+    为什么不直接判 FAIL：FAIL 的语义是「输出与规格不符」，而这里根本没观测到那份源码的行为。
+    为什么不保持原判：旧产物可能把本该红的判绿（假绿），也可能把绿的判红（本次 AC-08）——
+    两种都不能进账。守的是「证据必须来自对应源码」这条，不是把判据改松。"""
+    if not stale:
+        return results
+    for r in results:
+        r["original_verdict"] = r["verdict"]
+        r["verdict"] = NOTRUN
+        r["stale_binary"] = detail
+        r["steps"].insert(0, {
+            "id": "OBSERVE 观测对象归因",
+            "spec": "04 §一 第 6 条（判据只认命令+退出码+输出）与 §十一 独立验收流程",
+            "cmd": None, "exit": None, "status": NOTRUN,
+            "items": [{"what": "binary_fresh", "ok": False,
+                       "detail": "降级前=%s；%s" % (r["original_verdict"], detail)}],
+        })
+    return results
 
 
 def load_spec_codes():
@@ -273,6 +391,17 @@ def chk_diag_count_at_least(ctx, step, rec, n):
     if not isinstance(ds, list):
         return False, "信封缺 diagnostics 数组（03 §3.1）"
     return len(ds) >= n, "diagnostics 条数=%d（要求 >=%d）" % (len(ds), n)
+
+
+def chk_diag_count_eq(ctx, step, rec, n):
+    """干净样本必须**零**诊断（AC-30 的空集侧）：`>=0` 对空集是空对空，不算判据。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    ds = rec.envelope.get("diagnostics")
+    if not isinstance(ds, list):
+        return False, "信封缺 diagnostics 数组（03 §3.1）"
+    return len(ds) == int(n), "diagnostics 条数=%d（要求 ==%s）%s" % (
+        len(ds), n, "" if len(ds) == int(n) else "：%s" % _short(ds, 200))
 
 
 # 03 §3.2 机读尾缀（裁决 15）：` | path=<id> -> <id> -> ... -> <id>`。
@@ -1262,6 +1391,42 @@ def chk_bench_under(ctx, step, rec, label, target_ms):
 # 把**结构化结果**汇总成一个合成信封（与 03 §3.1 同形），再交给同一套断言。
 # 合成信封不是被测实现的输出，是本检查器的观测记录 —— 报告里会标出来。
 
+# ── 诊断三元组（AC-30 的比对面）──
+#
+# 04 AC-30 的相等单位是**码/severity/subject 三元组的有序集合**，不是 message、不是条数。
+# 比 message 会把「两套话术」也算红；比条数会让「换了三条」也算绿。
+# subject 为 None 归一成空串（两端一致才能对上；「两端都丢 subject」另由 diag_subjects_nonempty 拦）。
+
+def _mcp_body(res):
+    """MCP 的直答体：优先 `structuredContent`（= 03 §3.1 信封），否则结果本身。"""
+    if not isinstance(res, dict):
+        return {}
+    sc = res.get("structuredContent")
+    if isinstance(sc, dict):
+        return sc
+    return res
+
+
+def _triple(d):
+    if not isinstance(d, dict):
+        return None
+    subj = d.get("subject")
+    return [str(d.get("code") or ""), str(d.get("severity") or ""),
+            "" if subj is None else str(subj)]
+
+
+def _diag_triples(body):
+    """`None` = 没有按 03 §3.1 给出 diagnostics 数组（观测不到 ≠ 0 条）。"""
+    ds = body.get("diagnostics") if isinstance(body, dict) else None
+    if not isinstance(ds, list):
+        return None
+    return [t for t in (_triple(d) for d in ds) if t]
+
+
+def _sorted_triples(xs):
+    return sorted(xs)   # 有序集合 = 排序后的列表（多重集也严：重复条数不同也红）
+
+
 def mcp_session(ctx, step):
     if not ctx.cmd_available("mcp"):
         # 子命令都没接：先在**起进程之前**判 NOT-RUN（起进程只会得到 BrokenPipe 噪声）。
@@ -1348,9 +1513,17 @@ def mcp_session(ctx, step):
         tool_names = sorted(t.get("name") for t in tools if isinstance(t, dict))
         schema_items = tools
         by_name = dict((t.get("name"), t) for t in tools if isinstance(t, dict))
+        # 工具面没接完 ⇒ NOT-RUN（与 CLI「未知命令」同一分类：缺入口不是输出不符）。
+        # 只对步骤显式要求的工具判；要求本身来自规格表（03 §5 / 02 §19.7）。
+        want_tools = [t for t in (step["mcp"].get("require_tools") or [])]
+        missing_tools = [t for t in want_tools if t not in tool_names]
+        if missing_tools:
+            raise NotRun("MCP 工具面没接完：缺 %s（现有 %s）" % (missing_tools, tool_names or "[]"))
         for want in step["mcp"].get("calls", []):
             tool = want["tool"]
-            args = dict(want.get("args") or {})
+            # 参数里的 {rel}/{work}/{cap} 与 CLI argv 同一套展开（不展开就只能写死绝对路径）
+            args = dict((k, ctx.expand(v) if isinstance(v, str) else v)
+                        for k, v in (want.get("args") or {}).items())
             for k, v in list(args.items()):
                 if v == "$model_id" and model_id:
                     args[k] = model_id
@@ -1358,7 +1531,12 @@ def mcp_session(ctx, step):
                             "params": {"name": tool, "arguments": args}}, tool)
             res = (resp or {}).get("result")
             err = (resp or {}).get("error")
-            c = {"tool": tool, "has_result": isinstance(res, dict), "ok": False}
+            body = _mcp_body(res)
+            c = {"tool": tool, "has_result": isinstance(res, dict), "ok": False,
+                 # 观测记录：该次调用真正回的信封体（03 §3.1）里的诊断三元组与字段集，
+                 # 供 AC-30 与 CLI 侧逐条比对。这是本检查器的观测记录，不是被测实现的新输出。
+                 "body_keys": sorted(body.keys()) if isinstance(body, dict) else None,
+                 "diag_triples": _diag_triples(body)}
             if isinstance(res, dict):
                 c["ok"] = True
                 c["has_ok"] = "ok" in res or isinstance(res.get("structuredContent"), dict)
@@ -1441,6 +1619,114 @@ def chk_mcp_alive(ctx, step, rec):
     return (v is True), "非法输入之后 tools/list %s" % ("仍然可用（连接没崩）" if v is True else "失败")
 
 
+# ── AC-30 双入口同源（04 §三 AC-30 / 02 §19.7）──
+
+OWL_TOOLS = ["owl_check", "owl_export", "owl_import", "owl_profile", "owl_render"]
+# NG-01：这三个名字**必须不存在**（要推理就导出 Functional Syntax 交 ELK/HermiT）。
+REASONING_TOOLS = ["owl_reason", "classify", "consistency"]
+
+
+def chk_mcp_owl_toolset(ctx, step, rec, allowed_csv, forbidden_csv):
+    """OWL 工具面必须**恰为**规格表那五个，且不得有推理工具（02 §19.7 / 03 §5 / NG-01）。
+
+    判「恰为」而不是「包含」：多一个就是「MCP 多做了 CLI 没有的能力」，两套判据迟早分叉。
+    `owl_` 之外的原有五工具不管（它们不属 AC-30 的比对面）。
+    """
+    names = dig(rec.envelope or {}, "data.tool_names")
+    if not isinstance(names, list):
+        return False, "没观测到工具面（tools/list 未返回）"
+    allowed = sorted(x.strip() for x in allowed_csv.split(",") if x.strip())
+    forbidden = [x.strip() for x in forbidden_csv.split(",") if x.strip()]
+    owl = sorted(n for n in names if isinstance(n, str) and n.startswith("owl_"))
+    bad = [n for n in names if isinstance(n, str) and n in forbidden]
+    extra = [n for n in owl if n not in allowed]
+    missing = [n for n in allowed if n not in owl]
+    items = [("恰为五个", not (missing or extra),
+              "owl_* 工具是 %s（缺 %s；多 %s）" % (owl, missing, extra)),
+             ("无推理工具", not bad,
+              "%s %s" % (forbidden, "一个都没有" if not bad else "出现了 %s（NG-01）" % bad))]
+    return all(i[1] for i in items), "；".join(
+        "%s %s %s" % (lab, "ok" if good else "红", det) for lab, good, det in items)
+
+
+def _cli_triples(ctx, cap):
+    val = ctx.captures.get(cap)
+    if not isinstance(val, list):
+        return None, "未捕获 CLI 侧诊断（cap=%s）" % cap
+    return _sorted_triples([t for t in (_triple(d) for d in val) if t]), None
+
+
+def _mcp_triples(rec, index):
+    calls = dig(rec.envelope or {}, "data.calls")
+    if not isinstance(calls, list) or len(calls) <= int(index):
+        return None, "MCP 侧没有第 %s 次调用记录" % index
+    val = calls[int(index)].get("diag_triples")
+    if val is None:
+        return None, "MCP 侧那次调用没按 03 §3.1 给出 diagnostics 数组"
+    return _sorted_triples(val), None
+
+
+def chk_diag_triples_equal(ctx, step, rec, cli_cap, mcp_index):
+    """04 AC-30 的核心判据：两端（码/severity/subject）有序集合相等。
+
+    为什么不是「条数相等」或「码集合相等」：换一个 subject 的两条不同类型违规也过条数相等；
+    只比码会让「点错了实体」也算过。为什么不是「message 相等」：那是把话术写进契约。
+    """
+    a, why = _cli_triples(ctx, cli_cap)
+    if a is None:
+        return False, why
+    b, why = _mcp_triples(rec, mcp_index)
+    if b is None:
+        return False, why
+    if a == b:
+        return True, "两端诊断三元组有序集合相同（%d 条）：%s" % (len(a), _short(a, 220))
+    only_cli = [t for t in a if t not in b]
+    only_mcp = [t for t in b if t not in a]
+    return False, ("两端诊断集合不同：CLI %d 条 / MCP %d 条；仅 CLI 有 %s；仅 MCP 有 %s"
+                   % (len(a), len(b), _short(only_cli, 220), _short(only_mcp, 220)))
+
+
+def chk_envelope_keys_equal(ctx, step, rec, cli_cap, mcp_index):
+    """02 §19.7：两端产出**同一个 03 §3.1 信封**——字段集必须一致（不是只看 ok/diagnostics）。"""
+    cli = ctx.captures.get(cli_cap)
+    if not isinstance(cli, dict):
+        return False, "未捕获 CLI 侧信封（cap=%s）" % cli_cap
+    calls = dig(rec.envelope or {}, "data.calls")
+    if not isinstance(calls, list) or len(calls) <= int(mcp_index):
+        return False, "MCP 侧没有第 %s 次调用记录" % mcp_index
+    keys = calls[int(mcp_index)].get("body_keys")
+    if not isinstance(keys, list):
+        return False, "MCP 侧信封体不是对象（没有字段集可数）"
+    want = sorted(cli.keys())
+    if want == sorted(keys):
+        return True, "两端信封字段集相同：%s" % want
+    return False, ("两端信封字段集不同：CLI %s / MCP %s（仅 CLI 有 %s；仅 MCP 有 %s）"
+                   % (want, sorted(keys), sorted(set(want) - set(keys)),
+                      sorted(set(keys) - set(want))))
+
+
+def chk_diag_subjects_nonempty(ctx, step, rec, src):
+    """三元组里的 subject 必须真的存在：两端**都丢 subject** 时集合相等是空对空。
+
+    `src` 形如 `cli:<cap>` 或 `mcp:<index>`。
+    """
+    kind, _, ref = (src or "").partition(":")
+    if kind == "cli":
+        triples, why = _cli_triples(ctx, ref)
+    elif kind == "mcp":
+        triples, why = _mcp_triples(rec, ref)
+    else:
+        return False, "未知来源 %r（应为 cli:<cap> 或 mcp:<index>）" % src
+    if triples is None:
+        return False, why
+    if not triples:
+        return False, "诊断集为空，没有 subject 可查（本条样本必须能报出违规）"
+    empty = [t for t in triples if not t[2]]
+    if empty:
+        return False, "%d/%d 条诊断缺 subject：%s" % (len(empty), len(triples), _short(empty, 200))
+    return True, "%d 条诊断的 subject 全部非空（首条=%s）" % (len(triples), _short(triples[0], 160))
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -1448,6 +1734,7 @@ CHECKS = {
     "no_internal": chk_no_internal,
     "diag_field": chk_diag_field,
     "diag_count_at_least": chk_diag_count_at_least,
+    "diag_count_eq": chk_diag_count_eq,
     "cycle_path_closed": chk_cycle_path_closed,
     "span_line_at_decl": chk_span_line_at_decl,
     "cardinality_stated": chk_cardinality_stated,
@@ -1478,6 +1765,11 @@ CHECKS = {
     "sql_ddl_safe": chk_sql_ddl_safe,
     "bench_under": chk_bench_under,
     "mcp_tools": chk_mcp_tools,
+    # ── AC-30 双入口同源（brief #319）──
+    "mcp_owl_toolset": chk_mcp_owl_toolset,
+    "diag_triples_equal": chk_diag_triples_equal,
+    "envelope_keys_equal": chk_envelope_keys_equal,
+    "diag_subjects_nonempty": chk_diag_subjects_nonempty,
     "mcp_budget": chk_mcp_budget,
     "mcp_envelopes": chk_mcp_envelopes,
     "mcp_alive": chk_mcp_alive,
@@ -1549,6 +1841,18 @@ def execute_step(ctx, step, rerun=False):
             raise NotRun("fixture 缺失: %s（tests/fixtures/** 属 @fixtures，不归检查器）" % fx)
     if step.get("needs_cmd") and not ctx.cmd_available(step["needs_cmd"]):
         raise NotRun("命令面不支持：%s（03 §2.1 未见入口）" % step["needs_cmd"])
+    # 「不存在」类断言只能被**被测实现**弄成红：上一轮遗留的残留文件会把它假红
+    # （与 AC-08/S3·S4 同一课，只是这次残留撞在 target/ 而不是二进制）。
+    # 先清声明的观测面再跑命令：清完还会出现 ⇒ 确实是它写的。
+    for target in step.get("clean") or []:
+        p = ctx.expand(target)
+        if os.path.isdir(p):
+            shutil.rmtree(p, ignore_errors=True)
+        elif os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
     # 生成式样本（AC-14 基准规模）：由本检查器确定性生成到 --root 之内，不入仓库。
     if step.get("generate"):
         return _run_generate(ctx, step)
@@ -1714,7 +2018,9 @@ def run_case(mod, ctx):
                 for cap, paths in (step.get("capture_json") or {}).items():
                     val = None
                     for p in paths:
-                        val = dig(rec.envelope or {}, p)
+                        # "$" = 整个信封（AC-30 要比两端的信封结构，播路径等于没捕）
+                        val = (rec.envelope if p in ("$", "") else
+                               dig(rec.envelope or {}, p))
                         if isinstance(val, (dict, list)):
                             break
                         val = None
@@ -1790,7 +2096,7 @@ def probe_commands(binary):
     try:
         p = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=20)
         blob = (p.stdout or "") + (p.stderr or "")
-        for m in re.findall(r"\b(eval|validate|lint|query|diff|merge|export|render|tx|mcp|spec|init|import)\b", blob):
+        for m in re.findall(r"\b(eval|validate|lint|query|diff|merge|export|render|tx|mcp|spec|init|import|owl)\b", blob):
             avail.add(m)
     except Exception:
         pass
@@ -1880,6 +2186,10 @@ def main(argv):
     selftest = probe_selftest(binary)
     ctx = Ctx(binary, spec_codes, selftest)
     ctx.available_cmds = probe_commands(binary)
+    # 观测对象的身份与新鲜度：先定，再跑（结论要么归因到这份二进制，要么不出）
+    ctx.binary_prov = binary_provenance(binary)
+    stale, stale_detail = binary_staleness(binary)
+    ctx.stale_binary = stale_detail
     mods = load_cases(only)
     if not mods:
         raise SystemExit("check: 没有匹配的用例（--case %s）" % ",".join(sorted(only)))
@@ -1899,14 +2209,21 @@ def main(argv):
         r["warnings"] = list(ctx.warnings)
         results.append(r)
 
+    # 旧产物不得出三态结论（见 binary_staleness）：把结果降为 NOT-RUN，原判保留在 verdict 里。
+    results = apply_stale_gate(results, stale is True, stale_detail)
+
     counts = {PASS: 0, FAIL: 0, NOTRUN: 0}
     for r in results:
         counts[r["verdict"]] += 1
 
     if json_out:
-        print(json.dumps({"binary": binary, "selftest": selftest, "mutation": mutation_note,
+        print(json.dumps({"binary": binary, "binary_provenance": ctx.binary_prov,
+                          "binary_fresh": (None if stale is None else not stale),
+                          "binary_fresh_detail": stale_detail,
+                          "selftest": selftest, "mutation": mutation_note,
                           "counts": {PASS: counts[PASS], FAIL: counts[FAIL], "NOT-RUN": counts[NOTRUN]},
                           "results": [{"ac": r["ac"], "verdict": r["verdict"], "steps": r["steps"],
+                                       "original_verdict": r.get("original_verdict"),
                                        "warnings": r.get("warnings") or []}
                                       for r in results]},
                          ensure_ascii=False, indent=2))
@@ -1914,7 +2231,7 @@ def main(argv):
         print_report(ctx, results, counts, mutation_note)
 
     if not selftest:
-        write_verdicts(results, binary)
+        write_verdicts(results, binary, ctx)
         write_bench(results, ctx)
     else:
         print("\n[SELFTEST-ONLY] 本次喂的是测试替身（%s）：上面的 PASS/FAIL 只用于证明判据会红/会绿，"
@@ -1928,8 +2245,13 @@ def main(argv):
 
 
 def print_report(ctx, results, counts, mutation_note):
+    prov = getattr(ctx, "binary_prov", {}) or {}
     print("onto 独立验收检查器 · repo=%s" % REPO)
     print("binary : %s" % (ctx.binary or "（缺失 —— 本轮 onto-cli 未上岗）"))
+    if prov.get("sha256"):
+        print("指纹   : sha256=%s bytes=%s mtime=%s" % (
+            prov["sha256"][:16] + "…", prov.get("bytes"), prov.get("mtime")))
+    print("归因   : %s" % (getattr(ctx, "stale_binary", "") or "（未判）"))
     print("命令面 : %s" % (", ".join(sorted(ctx.available_cmds)) or "（探测不到 --help）"))
     print("码表   : %d 条，解析自 03-接口与命令.md §四" % len(ctx.spec_codes))
     if mutation_note:
@@ -1960,6 +2282,12 @@ def print_report(ctx, results, counts, mutation_note):
             print("   [%s] %s" % (ac, w))
         print("")
     print("── 汇总 " + "─" * 40)
+    n_orig = [r for r in results if r.get("original_verdict")]
+    if n_orig:
+        print("⚠ 观测对象不归因：%s" % (getattr(ctx, "stale_binary", "") or ""))
+        print("   上面每条原本的判定 = %s；本轮的结论一律降为 NOT-RUN（不予入账）。"
+              % ", ".join("%s=%s" % (r["ac"], r["original_verdict"]) for r in n_orig))
+        print("   在旧产物上继续看三态，就是把自己的结论建在一次没有发生的构建上。")
     print("PASS=%d  FAIL=%d  NOT-RUN=%d" % (counts[PASS], counts[FAIL], counts[NOTRUN]))
     groups = group_tally(results)
     print("分组三态（PASS/FAIL/NOT-RUN）: " + "  |  ".join(
@@ -1972,8 +2300,9 @@ def print_report(ctx, results, counts, mutation_note):
         print("结论: 无 FAIL，但 %d 条未观测到（未触发 ≠ 通过）。" % counts[NOTRUN])
     else:
         acs = sorted(set(r["ac"] for r in results))
-        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条 + 新增 %d 条），仍需 04 §十一 独立验收流程复跑。"
-              % (len(acs), groups.get("P0", [0])[0], groups.get("P1", [0])[0], groups.get("新增", [0])[0]))
+        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条 + 新增 %d 条 + P2 %d 条），仍需 04 §十一 独立验收流程复跑。"
+              % (len(acs), groups.get("P0", [0])[0], groups.get("P1", [0])[0],
+                 groups.get("新增", [0])[0], groups.get("P2", [0])[0]))
 
 
 def group_tally(results):
@@ -1983,7 +2312,8 @@ def group_tally(results):
     for r in results:
         g = ("P0" if r["ac"] in P0_SET else
              "P1" if r["ac"] in P1_SET else
-             "新增" if r["ac"] in NEW_SET else "未分组")
+             "新增" if r["ac"] in NEW_SET else
+             "P2" if r["ac"] in P2_SET else "未分组")
         row = out.setdefault(g, [0, 0, 0])
         row[idx[r["verdict"]]] += 1
     return out
@@ -2015,17 +2345,25 @@ def write_bench(results, ctx):
             json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
-def write_verdicts(results, binary):
+def write_verdicts(results, binary, ctx=None):
     os.makedirs(VERDICTS_DIR, exist_ok=True)
+    prov = getattr(ctx, "binary_prov", None) or {}
     for r in results:
         payload = {
             "ac": r["ac"], "verdict": r["verdict"], "title": r.get("title", ""),
             "spec": r.get("spec", ""), "binary": binary,
+            # 观测对象的身份：同一份二进制不再是口头承诺（brief #319 的教训）
+            "binary_sha256": prov.get("sha256"), "binary_bytes": prov.get("bytes"),
+            "binary_mtime": prov.get("mtime"),
+            "binary_fresh": getattr(ctx, "stale_binary", None),
             "steps": [{"id": s["id"], "cmd": s["cmd"], "exit": s["exit"], "status": s["status"],
                        "spec": s.get("spec", ""),
                        "evidence": [i for i in s["items"]]} for s in r["steps"]],
-            "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。",
+            "note": "NOT-RUN 绝对不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。",
         }
+        if r.get("original_verdict"):
+            payload["original_verdict"] = r["original_verdict"]
+            payload["downgrade_reason"] = r.get("stale_binary")
         path = os.path.join(VERDICTS_DIR, "%s.json" % r["ac"])
         with open(path, "w", encoding="utf-8") as f:
             json.dump(payload, f, ensure_ascii=False, indent=2)

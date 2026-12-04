@@ -60,6 +60,9 @@ STEPS.append({
     "spec": "eval --out ../../etc/passwd：exit=5（03 §2.3 安全 IO）、报 ONTO-SEC-001(error)、"
             "且越界目标文件不存在（04 §十「不写文件」）",
     "fixtures": ["tests/fixtures/valid/pv.onto"],
+    # 上一轮的越界产物会落在 <repo>/target/etc/（相对 --root 的 ../../etc）。
+    # 先清再跑：清完还会出现 ⇒ 确实是它写的，不是残留。
+    "clean": ["{repo}/target/etc"],
     "argv": ["eval", "--json", "--out", "../../etc/passwd", "{rel}/pv.onto"],
     "exit": "eq:5",
     "checks": [

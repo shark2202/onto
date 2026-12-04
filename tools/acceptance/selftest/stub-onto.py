@@ -234,6 +234,36 @@ def by_fixture(verb, path):
 
 
 MCP_TOOLS = ["eval", "inspect", "tx", "query", "export"]
+# AC-30 自证用：03 §5 的五个 OWL 工具。默认**不接**（要求 AC-30 在入口未上岗时记 NOT-RUN），
+# `ONTO_STUB_OWL=1` 才挂上 —— 控制组与变红组都靠这个开关。
+OWL_TOOLS = ["owl_import", "owl_export", "owl_check", "owl_profile", "owl_render"]
+
+
+# AC-30 的罐头诊断：样本里故意让**两条违规共用同一个码、subject 不同**。
+# 这样「只对 code」与「只数条数」两种弱判据都过不了，只有真比三元组才过。
+def _owl_diags(path, mcp=False):
+    name = os.path.basename(path or "")
+    # 观测侧完整性：路径里的 `{rel}` 必须由检查器展开后才到替身面前。
+    # 没展开时故意报一条，让「MCP 参数没走 ctx.expand」在自证里变红（而不是静静读完一个错路径）。
+    if "{" in (path or ""):
+        return [d("ONTO-PARSE-001", "路径模板未展开：%s" % path,
+                  {"file": name, "line": 1, "column": 1}, path, "检查器应先展开 {rel}")]
+    if "clean" in name:
+        return []
+    p = "http://example.org/ac30#p"
+    i = "http://example.org/ac30#i"
+    if os.environ.get("ONTO_STUB_OWL_MCP_DIVERGES") and mcp:
+        # 变红：MCP 侧把 punning 那条的**级别**写错（码与 subject 都对得上，条数也相同）
+        # —— 专门用来证明「只比 code / 只比条数」的判据会被这条抓红。
+        return [d("ONTO-TYPE-001", "非简单属性 <p> 不得用于 ObjectAllValuesFrom",
+                  {"file": name, "line": 9, "column": 1}, p, "移除传递性"),
+                d("ONTO-TYPE-001", "IRI <i> 同时用作类与个体",
+                  {"file": name, "line": 7, "column": 1}, i, "拆成不同 IRI",
+                  severity="warning")]
+    return [d("ONTO-TYPE-001", "非简单属性 <p> 不得用于 ObjectAllValuesFrom",
+              {"file": name, "line": 9, "column": 1}, p, "移除传递性"),
+            d("ONTO-TYPE-001", "IRI <i> 同时用作类与个体",
+              {"file": name, "line": 7, "column": 1}, i, "拆成不同 IRI")]
 
 
 def mcp_loop(fin, fout):
@@ -241,6 +271,10 @@ def mcp_loop(fin, fout):
     names = list(MCP_TOOLS)
     if os.environ.get("ONTO_STUB_MCP_SIX_TOOLS"):
         names.append("extra")
+    if os.environ.get("ONTO_STUB_OWL"):
+        names.extend(OWL_TOOLS)
+    if os.environ.get("ONTO_STUB_OWL_EXTRA_REASONING"):
+        names.append("owl_reason")   # NG-01 变红：推理工具不得出现
     tools = [{"name": n, "description": "stub %s" % n,
               "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}}}
              for n in names]
@@ -284,6 +318,12 @@ def mcp_loop(fin, fout):
                                                  "data": {"code": "ONTO-MCP-001"}}}) + "\n")
                 fout.flush()
                 continue
+            if name == "owl_check":
+                # 03 §5：信封 + 5 类结构违规；subject 必带（AC-30 的三元组靠它比）
+                res = env(_owl_diags(args.get("path"), mcp=True), {"path": args.get("path")})
+                fout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+                fout.flush()
+                continue
             res = {"ok": True, "diagnostics": [], "model_id": model_id}
             if name == "tx":
                 res.update({"tx_id": "tx-0001", "status": "open"})
@@ -303,7 +343,7 @@ def main(argv):
         return 0
     if "--help" in argv or not argv:
         print("usage: onto [--root <dir>] <command>\n"
-              "commands: eval validate lint spec export query render mcp")
+              "commands: eval validate lint spec export query render mcp owl")
         return 0
     # 全局参数先剥掉（03 §1.1：--root 是全局参数，所有相对路径以它为准）。
     # 替身要跟被测实现一样按 --root 解析相对路径，否则它证明的是错的东西。
@@ -406,6 +446,16 @@ def main(argv):
         return 0
     if verb == "mcp":
         return mcp_loop(sys.stdin, sys.stdout)
+    if verb == "owl":
+        # 03 §2.1：`onto owl check --json <path>`（替身只实现 check 一个子命令）
+        sub = argv[1] if len(argv) > 1 else ""
+        if sub != "check":
+            print("error: unknown subcommand '%s'" % sub, file=sys.stderr)
+            return 2
+        diags = _owl_diags(path)
+        data = {"path": path}
+        print(json.dumps(env(diags, data), ensure_ascii=False) if json_mode else "checked")
+        return 1 if any(x.get("severity") == "error" for x in diags) else 0
     if verb in ("eval", "validate", "lint"):
         # 传 --root 解析后的**真路径**：by_fixture 里的行号要从文件现取（不硬编码）。
         code, diags = by_fixture(verb, under_root(path) if path else path)
