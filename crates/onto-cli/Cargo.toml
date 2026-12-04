@@ -13,4 +13,6 @@ path = "src/main.rs"
 onto-core = { path = "../onto-core" }
 onto-lang = { path = "../onto-lang" }
 onto-export = { path = "../onto-export" }
+# P1 渲染接线（brief #212）：`render --view X` 与 `export --format svg|mermaid`。
+onto-render = { path = "../onto-render" }
 serde_json = "1"

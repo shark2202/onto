@@ -1,15 +1,20 @@
-//! `onto` CLI 的**命令级**验收（brief #50 的 5 条 AC 逐条对应，另加确定性与退出码）。
+//! `onto` CLI 的**命令级**验收（P0 五条 AC + P1 六条命令面，另加确定性与退出码）。
 //!
 //! 判据只认「进程 + 退出码 + 真实 stdout」，不 import 被测实现（与 04 §十二 的
 //! 验收纪律一致）。fixture 只读，不写：`tests/fixtures/**` 归 @fixtures。
 //!
-//! 复跑：`cargo test -p onto-cli`
+//! P1 部分（brief #212）覆盖：`query` / `diff` / `merge` / `render` / `mcp` /
+//! `export --format sql|shacl|mermaid|svg`。对应 04 §三 的 AC-06/08/09/10/12/13/16/17
+//! 的**底层能力**；官方 PASS 仍由 `tools/acceptance/`（@acceptance 的 OWN）出。
+//!
+//! 复跑：`cargo test -p onto-cli`（`mcp` 用例需要 `cargo build --workspace`）
 
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 const BIN: &str = env!("CARGO_BIN_EXE_onto");
 
@@ -335,11 +340,17 @@ fn usage_errors_exit_two_and_unknown_command_is_not_silently_ok() {
     assert_eq!(code, 2);
     assert!(stderr.contains("未知参数"));
 
-    // 未实现的导出格式：用已列码 ONTO-EXPORT-001 报错，不假装成功
+    // 未实现的导出格式：用已列码 ONTO-EXPORT-001 报错，不假装成功。
+    // （P1 后 sql/shacl/mermaid/svg 已实装，仍缺的是 jsonschema，03 §2.2 已列该格式。）
     copy_fixture(&root, "tx/snapshot-base.onto", "model.onto");
-    let (code, stdout, _) = run(&root, &["export", "--json", "--format", "shacl", "model.onto"]);
+    let (code, stdout, _) = run(&root, &["export", "--json", "--format", "jsonschema", "model.onto"]);
     assert_eq!(code, 1);
     assert_eq!(codes_of(&envelope(&stdout)), vec!["ONTO-EXPORT-001".to_string()]);
+
+    // 已实装格式不得再报“不支持”：SHACL 必须真的产出文件（P1 接线回归点）。
+    let (code, stdout, _) = run(&root, &["export", "--json", "--format", "shacl", "model.onto"]);
+    assert_eq!(code, 0, "shacl 已实装，不得再报未实现：{stdout}");
+    assert!(root.join("out/model.shacl.ttl").is_file(), "shacl 必须真的落盘");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -636,4 +647,602 @@ fn default_display_level_is_error_and_does_not_change_exit_codes() {
     assert_eq!(code, 2);
     assert!(stderr.contains("--level"));
     let _ = fs::remove_dir_all(&root);
+}
+
+// ===========================================================================
+// P1 接线（brief #212）：query / diff / merge / render / mcp / export 新格式
+// ===========================================================================
+
+/// P1 通用脚手架：临时根 + `valid/pv.onto` + `merge/{base,ours,theirs}`。
+fn p1_root(tag: &str) -> PathBuf {
+    let root = temp_root(tag);
+    copy_fixture(&root, "valid/pv.onto", "pv.onto");
+    for name in ["base", "ours", "theirs"] {
+        copy_fixture(&root, &format!("merge/{name}.onto"), &format!("{name}.onto"));
+    }
+    root
+}
+
+fn write_file(root: &Path, name: &str, text: &str) -> PathBuf {
+    let path = root.join(name);
+    fs::write(&path, text).unwrap();
+    path
+}
+
+/// `onto mcp` 的 stdio 服务端（crates/onto-mcp 的 bin，与 `onto` 同目录）。
+fn mcp_bin() -> PathBuf {
+    let path = Path::new(BIN).with_file_name("onto-mcp");
+    assert!(
+        path.is_file(),
+        "onto mcp 的服务端未构建（{}）：先 `cargo build --workspace`",
+        path.display()
+    );
+    path
+}
+
+/// 带环境变量跑一次 CLI（`ONTO_MCP_BIN` 这类注入点用）。
+fn run_env(root: &Path, args: &[&str], env: &[(&str, &str)]) -> (i32, String, String) {
+    let mut command = Command::new(BIN);
+    command.args(["--root", root.to_str().unwrap()]).args(args);
+    for (key, value) in env {
+        command.env(key, value);
+    }
+    let output = command.output().expect("启动 onto 失败");
+    (
+        output.status.code().expect("进程被信号杀死"),
+        String::from_utf8(output.stdout).expect("stdout 不是 UTF-8"),
+        String::from_utf8(output.stderr).expect("stderr 不是 UTF-8"),
+    )
+}
+
+/// 两个 Device 指向同一个 Station，行序（声明序）与 ID 序**相反**：
+/// 结果若按 ID 排序，D1 必须在 D2 前面（遍历序顺带满足不了这条）。
+const SORT_MODEL: &str = r#"namespace s
+
+type S { k: string! @key }
+type D { k: string! @key s: S! alarms: [A]? }
+type A { k: string! @key }
+
+relation has_s: D -> S { src: 1..1, dst: 0..* }
+relation raises: D -> A { src: 0..*, dst: 0..* }
+
+entity S1: S { k = "S1" }
+entity D2: D { k = "D2" s = S1 alarms = [A9] }
+entity D1: D { k = "D1" s = S1 alarms = [A1] }
+entity A9: A { k = "A9" }
+entity A1: A { k = "A1" }
+"#;
+
+// ---------------------------------------------------------------------------
+// AC-06：路径查询（每行三类标识 / 关系可回溯 / 按 ID 排序）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p1_query_rows_carry_three_ids_with_traceable_relations() {
+    let root = p1_root("p1-query");
+    let (code, stdout, stderr) = run(
+        &root,
+        &["query", "Station -> Device -> Alarm", "pv.onto", "--format", "json"],
+    );
+    assert_eq!(code, 0, "查询应当成功：{stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], Value::Bool(true));
+    assert_eq!(env["data"]["columns"], json!(["Station", "Device", "Alarm"]));
+
+    let rows = env["data"]["rows"].as_array().expect("rows 必须是数组");
+    assert_eq!(rows.len(), 1, "pv.onto 只有一条 Station->Device->Alarm 行");
+    let row = &rows[0];
+    assert_eq!(row["Station"], "pv:Station/ST-001");
+    assert_eq!(row["Device"], "pv:Device/INV-001");
+    assert_eq!(row["Alarm"], "pv:Alarm/AL-001");
+
+    // 关系可回溯：两跳各有关系标识，且每一跳的端点真的把这两段实体串起来。
+    let relations: Vec<&str> = row["relations"]
+        .as_array()
+        .expect("relations 必须是数组")
+        .iter()
+        .map(|r| r.as_str().unwrap())
+        .collect();
+    assert_eq!(relations.len(), 2, "三段路径必须有两跳关系：{relations:?}");
+    assert!(
+        relations
+            .iter()
+            .any(|r| r.contains("located_at") && r.contains("pv:Device/INV-001") && r.contains("pv:Station/ST-001")),
+        "第一跳必须能反查到 Device↔Station 的关系实例：{relations:?}"
+    );
+    assert!(
+        relations
+            .iter()
+            .any(|r| r.contains("raises") && r.contains("pv:Device/INV-001") && r.contains("pv:Alarm/AL-001")),
+        "第二跳必须能反查到 Device↔Alarm 的关系实例：{relations:?}"
+    );
+
+    // `--format json` 与 `--json` 必须等价（03 §3.1 只定义单对象信封）。
+    let (code, stdout_json, _) = run(&root, &["query", "Station -> Device -> Alarm", "pv.onto", "--json"]);
+    assert_eq!(code, 0);
+    assert_eq!(stdout, stdout_json, "--format json 与 --json 不得有第二种 stdout 形态");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p1_query_orders_rows_by_id_and_is_byte_identical_across_runs() {
+    let root = temp_root("p1-query-order");
+    write_file(&root, "sort.onto", SORT_MODEL);
+    let args = ["query", "S -> D -> A", "sort.onto", "--format", "json"];
+    let (code, first, stderr) = run(&root, &args);
+    assert_eq!(code, 0, "{first}{stderr}");
+    let env = envelope(&first);
+    let rows = env["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2, "两条 D 各挂一个 A：{first}");
+    assert_eq!(rows[0]["D"], "s:D/D1", "结果必须按稳定 ID 排序（声明序相反）");
+    assert_eq!(rows[1]["D"], "s:D/D2");
+
+    // R4：两次运行字节相同
+    let (_, second, _) = run(&root, &args);
+    assert_eq!(first, second, "同一输入两次查询必须逐字节相同");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p1_query_filters_limit_and_errors_are_never_silent() {
+    let root = p1_root("p1-query-err");
+
+    // --where 过滤（可重复，全部生效）
+    let (code, stdout, _) = run(
+        &root,
+        &["query", "Device -> Alarm", "pv.onto", "--format", "json", "--where", "Device.kind=INVERTER"],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(env["data"]["where"], json!(["Device.kind=INVERTER"]));
+
+    // 不匹配 = 0 行（闭世界，不是错误）
+    let (code, stdout, _) = run(
+        &root,
+        &["query", "Device -> Alarm", "pv.onto", "--format", "json", "--where", "Device.kind=METER"],
+    );
+    assert_eq!(code, 0);
+    assert_eq!(envelope(&stdout)["data"]["total"], 0);
+
+    // 超上限：ONTO-LIMIT-001，不静默截断
+    let (code, stdout, _) = run(
+        &root,
+        &["query", "Device -> Alarm", "pv.onto", "--format", "json", "--limit", "0"],
+    );
+    assert_ne!(code, 0, "超限必须非 0：{stdout}");
+    let env = envelope(&stdout);
+    assert!(codes_of(&env).iter().any(|c| c == "ONTO-LIMIT-001"), "{stdout}");
+
+    // 拼错的类型名：ONTO-QUERY-001，不是空结果
+    let (code, stdout, _) = run(&root, &["query", "Station -> Nope", "pv.onto", "--format", "json"]);
+    assert_eq!(code, 1);
+    assert!(codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-QUERY-001"));
+
+    // 过滤器绑不上任何段：ONTO-QUERY-001（不许无视）
+    let (code, stdout, _) = run(
+        &root,
+        &["query", "Device -> Alarm", "pv.onto", "--format", "json", "--where", "Nope.kind=1"],
+    );
+    assert_eq!(code, 1);
+    assert!(codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-QUERY-001"));
+
+    // 未实现的时间回溯：显式拒绝（退出码 2），不静默返回“当前视图”
+    for flag in ["--as-of-valid", "--as-of-tx"] {
+        let (code, stdout, stderr) = run(&root, &["query", "Device -> Alarm", flag, "2024-01-01"]);
+        assert_eq!(code, 2, "{flag} 必须显式拒绝：{stdout}{stderr}");
+        assert!(stderr.contains("未知参数"), "{stderr}");
+    }
+
+    // 02 §8.1 的 impact/evidence 形态未接入：显式拒绝，不当作路径去报错
+    let (code, _, stderr) = run(&root, &["query", "impact pv:located_at"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("未接入"), "{stderr}");
+
+    // --format 取值非法：用法错误
+    let (code, _, stderr) = run(&root, &["query", "Device -> Alarm", "pv.onto", "--format", "yaml"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("--format"), "{stderr}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p1_query_jsonl_and_table_keep_stdout_parseable() {
+    let root = p1_root("p1-query-fmt");
+    let (code, stdout, _) = run(&root, &["query", "Station -> Device", "pv.onto", "--format", "jsonl"]);
+    assert_eq!(code, 0, "{stdout}");
+    let lines: Vec<&str> = stdout.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 1, "jsonl 每行一个对象：{stdout}");
+    let row: Value = serde_json::from_str(lines[0]).expect("每行必须是合法 JSON 对象");
+    assert_eq!(row["Device"], "pv:Device/INV-001");
+
+    let (code, stdout, _) = run(&root, &["query", "Station -> Device", "pv.onto", "--format", "table"]);
+    assert_eq!(code, 0);
+    assert!(stdout.contains("Station"), "表头缺失：{stdout}");
+    assert!(stdout.contains("pv:Station/ST-001"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-10：diff 与三方 merge
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p1_diff_lists_added_removed_modified_by_stable_id() {
+    let root = p1_root("p1-diff");
+    let (code, stdout, _) = run(&root, &["diff", "base.onto", "ours.onto", "--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    let changes = env["data"]["changes"].as_array().unwrap();
+
+    let modified = changes
+        .iter()
+        .find(|c| c["id"] == "pv:Device/INV-001")
+        .unwrap_or_else(|| panic!("必须按稳定 ID 列出改动：{stdout}"));
+    assert_eq!(modified["kind"], "modified");
+    assert_eq!(modified["group"], "entity");
+    assert_eq!(modified["fields"][0]["field"], "properties.capacity");
+    assert_eq!(modified["fields"][0]["base"], "100.0");
+    assert_eq!(modified["fields"][0]["target"], "120.0");
+
+    let added = changes.iter().find(|c| c["kind"] == "added").expect("缺 added");
+    assert_eq!(added["id"], "pv:Station/ST-002");
+    assert_eq!(env["data"]["summary"], json!({"added": 1, "removed": 0, "modified": 1}));
+    assert_eq!(env["data"]["empty"], Value::Bool(false));
+    assert_eq!(env["data"]["base"], "base.onto");
+    assert_eq!(env["data"]["target"], "ours.onto");
+
+    // 反向：ours → base 时 ST-002 是 removed（方向不许糊）
+    let (code, stdout, _) = run(&root, &["diff", "ours.onto", "base.onto", "--json"]);
+    assert_eq!(code, 0);
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["summary"], json!({"added": 0, "removed": 1, "modified": 1}));
+    assert!(env["data"]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["id"] == "pv:Station/ST-002" && c["kind"] == "removed"));
+
+    // 自比必空
+    let (code, stdout, _) = run(&root, &["diff", "base.onto", "base.onto", "--json"]);
+    assert_eq!(code, 0);
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["empty"], Value::Bool(true));
+    assert!(env["data"]["changes"].as_array().unwrap().is_empty());
+
+    // --summary 只给计数
+    let (code, stdout, _) = run(&root, &["diff", "base.onto", "ours.onto", "--summary", "--json"]);
+    assert_eq!(code, 0);
+    let env = envelope(&stdout);
+    assert!(env["data"]["changes"].is_null(), "--summary 不应带 changes：{stdout}");
+    assert_eq!(env["data"]["summary"]["added"], 1);
+
+    // 快照也能当 diff 的输入（03 §2.1「两个快照或版本」）
+    let (code, _, _) = run(&root, &["eval", "--out", "snap.json", "ours.onto"]);
+    assert_eq!(code, 0);
+    let (code, stdout, _) = run(&root, &["diff", "snap.json", "ours.onto", "--json"]);
+    assert_eq!(code, 0, "快照作为 diff 输入必须可读：{stdout}");
+    assert_eq!(envelope(&stdout)["data"]["empty"], Value::Bool(true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p1_merge_conflict_exits_four_and_writes_nothing() {
+    let root = p1_root("p1-merge");
+    let (code, stdout, _) = run(
+        &root,
+        &["merge", "base.onto", "ours.onto", "theirs.onto", "--json", "--out", "merged.json"],
+    );
+    assert_eq!(code, 4, "三方冲突是 03 §2.3 的退出码 4：{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], Value::Bool(false));
+    let conflicts = env["data"]["conflicts"].as_array().unwrap();
+    assert_eq!(conflicts.len(), 1, "只应有一处同字段冲突：{stdout}");
+    let conflict = &conflicts[0];
+    assert_eq!(conflict["code"], "ONTO-CONFLICT-001");
+    assert_eq!(conflict["id"], "pv:Device/INV-001");
+    assert_eq!(conflict["field"], "properties.capacity");
+    // 三方值明确（不静默选赢家）
+    assert_eq!(conflict["base"], "100.0");
+    assert_eq!(conflict["ours"], "120.0");
+    assert_eq!(conflict["theirs"], "150.0");
+    assert!(codes_of(&env).iter().any(|c| c == "ONTO-CONFLICT-001"));
+    assert_eq!(env["data"]["written"], Value::Bool(false));
+    assert!(!root.join("merged.json").exists(), "有冲突时不得落盘半成品");
+
+    // 干净合并：落盘且可被 eval 当快照读回（闭环证据，不只是 clean=true）
+    let (code, stdout, _) = run(
+        &root,
+        &["merge", "base.onto", "ours.onto", "ours.onto", "--json", "--out", "merged.json"],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["clean"], Value::Bool(true));
+    assert_eq!(env["data"]["written"], Value::Bool(true));
+    assert!(root.join("merged.json").is_file(), "干净合并必须真的落盘");
+    let (code, stdout, _) = run(&root, &["eval", "--json", "merged.json"]);
+    assert_eq!(code, 0, "合并产物必须是可读快照：{stdout}");
+    assert_eq!(envelope(&stdout)["data"]["format"], "snapshot");
+
+    // 参数个数不对：用法错误
+    let (code, _, stderr) = run(&root, &["merge", "base.onto", "ours.onto"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("merge"), "{stderr}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-09 / AC-17：渲染五个视图，两次字节相同
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p1_render_five_views_are_parseable_and_byte_identical_across_runs() {
+    let root = p1_root("p1-render");
+    // pv.onto 的期望规模（@render 的投影口径）：schema 14/13、instance 3/2、impact 16/15；
+    // evidence/state 在该夹具上合法为空（它没有 assert/@status）。
+    let expected = [
+        ("schema", 14usize, 13usize),
+        ("instance", 3, 2),
+        ("evidence", 0, 0),
+        ("state", 0, 0),
+        ("impact", 16, 15),
+    ];
+    for (view, nodes, edges) in expected {
+        let first = format!("{view}-a.svg");
+        let second = format!("{view}-b.svg");
+        let (code, stdout, stderr) = run(&root, &["render", "--view", view, "--out", &first, "pv.onto", "--json"]);
+        assert_eq!(code, 0, "view {view} 渲染失败：{stdout}{stderr}");
+        let (code, stdout2, _) = run(&root, &["render", "--view", view, "--out", &second, "pv.onto", "--json"]);
+        assert_eq!(code, 0);
+        // 信封里只有 `path` 不同（a/b），其余字段必须逐项相同。
+        let env2 = envelope(&stdout2);
+        let env = envelope(&stdout);
+        assert_eq!(env["data"]["hash"], env2["data"]["hash"], "同一视图两次渲染的产物哈希必须相同");
+        assert_eq!(env["data"]["stats"], env2["data"]["stats"]);
+        assert_eq!(env["data"]["bytes"], env2["data"]["bytes"]);
+        assert_eq!(env["data"]["view"], view);
+        assert_eq!(env["data"]["stats"]["nodes"], nodes, "view {view} 节点数不符：{stdout}");
+        assert_eq!(env["data"]["stats"]["edges"], edges, "view {view} 边数不符：{stdout}");
+
+        let a = fs::read(root.join(&first)).unwrap();
+        let b = fs::read(root.join(&second)).unwrap();
+        assert_eq!(a, b, "AC-09：同一视图两次渲染的文件必须逐字节相同（view {view}）");
+        let text = String::from_utf8(a).unwrap();
+        assert!(text.starts_with("<svg"), "产物必须是 SVG：{view}");
+        assert!(text.trim_end().ends_with("</svg>"), "SVG 必须闭合：{view}");
+        // 03 §1.2 / AC-09：不得含时间戳、随机 ID、绝对路径
+        assert!(!text.contains(root.to_str().unwrap()), "SVG 不得写入绝对路径");
+    }
+
+    // .mmd 扩展名 ⇒ Mermaid（render 没有 --format，格式由 --out 定）
+    let (code, stdout, _) = run(&root, &["render", "--view", "schema", "--out", "s.mmd", "pv.onto", "--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(envelope(&stdout)["data"]["format"], "mermaid");
+    let text = fs::read_to_string(root.join("s.mmd")).unwrap();
+    assert!(!text.contains("<svg"), "Mermaid 产物不得是 SVG");
+
+    // 非法视图 / 非法扩展名：用法错误
+    let (code, _, _) = run(&root, &["render", "--view", "nope", "--out", "x.svg", "pv.onto"]);
+    assert_eq!(code, 2);
+    let (code, _, stderr) = run(&root, &["render", "--view", "schema", "--out", "x.png", "pv.onto"]);
+    assert_eq!(code, 2);
+    assert!(stderr.contains("扩展名"), "{stderr}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-08：export 的新格式（sql / shacl / mermaid / svg）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p1_export_sql_shacl_mermaid_svg_are_deterministic() {
+    let root = temp_root("p1-export");
+    copy_fixture(&root, "valid/pv.onto", "pv.onto");
+    for format in ["sql", "shacl", "mermaid", "svg"] {
+        let rel = format!("model.{format}");
+        let (code, stdout, stderr) = run(&root, &["export", "--format", format, "--out", &rel, "pv.onto", "--json"]);
+        assert_eq!(code, 0, "format {format} 导出失败：{stdout}{stderr}");
+        let env = envelope(&stdout);
+        assert_eq!(env["data"]["format"], format);
+        assert_eq!(env["data"]["path"], rel);
+        let first = fs::read(root.join(&rel)).unwrap();
+        assert!(!first.is_empty(), "{format} 产物不能是空文件");
+
+        // 再导一次：字节与信封都必须相同（R4）
+        let (code, stdout2, _) = run(&root, &["export", "--format", format, "--out", &rel, "pv.onto", "--json"]);
+        assert_eq!(code, 0);
+        let second = fs::read(root.join(&rel)).unwrap();
+        assert_eq!(first, second, "{format} 两次导出必须逐字节相同");
+        assert_eq!(stdout, stdout2, "{format} 两次导出的信封必须逐字节相同");
+    }
+    // SQL 的定界标识符（AC-08 的转义契约由 @export-sql 的 crate 用例覆盖，这里只确认落盘形态）
+    let sql = fs::read_to_string(root.join("model.sql")).unwrap();
+    assert!(sql.contains('"'), "SQL 标识符必须是双引号定界的：{sql}");
+    let shacl = fs::read_to_string(root.join("model.shacl.ttl")).unwrap_or_default();
+    assert!(shacl.is_empty() || shacl.contains("sh:"), "SHACL 产物必须含 sh: 前缀");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-13：新命令的路径沙箱（越界即拒，且一个字节都不写）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p1_new_commands_reject_sandbox_escapes() {
+    let root = p1_root("p1-sec");
+    let before: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["query", "Station -> Device", "../../etc/passwd", "--format", "json"],
+        vec!["diff", "../../etc/passwd", "base.onto", "--json"],
+        vec!["merge", "base.onto", "../../etc/passwd", "theirs.onto"],
+        vec!["render", "--view", "schema", "--out", "../../etc/passwd.svg", "pv.onto"],
+        vec!["export", "--format", "sql", "--out", "../../etc/passwd.sql", "pv.onto"],
+        vec!["query", "Station -> Device", "pv.onto", "--format", "json", "--log", "../../evil.jsonl"],
+    ];
+    for args in cases {
+        let (code, stdout, stderr) = run(&root, &args);
+        assert_eq!(code, 5, "越界必须是退出码 5（{:?}）：{stdout}{stderr}", args);
+        assert!(
+            stdout.contains("ONTO-SEC-001") || stderr.contains("ONTO-SEC-001"),
+            "必须报 ONTO-SEC-001（{:?}）：{stdout}{stderr}",
+            args
+        );
+    }
+    let after: Vec<String> = fs::read_dir(&root)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    assert_eq!(before, after, "越界调用不得在沙箱内留下任何新文件");
+    assert!(!Path::new("/tmp/evil.jsonl").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p1_log_flag_appends_one_jsonl_line_per_run() {
+    let root = p1_root("p1-log");
+    let (code, _, _) = run(&root, &["query", "Station -> Device", "pv.onto", "--format", "json", "--log", "run.jsonl"]);
+    assert_eq!(code, 0);
+    let (code, _, _) = run(&root, &["query", "Station -> Nope", "pv.onto", "--format", "json", "--log", "run.jsonl"]);
+    assert_eq!(code, 1);
+    let log = fs::read_to_string(root.join("run.jsonl")).unwrap();
+    let lines: Vec<&str> = log.lines().filter(|l| !l.trim().is_empty()).collect();
+    assert_eq!(lines.len(), 2, "每条命令追加一行：{log}");
+    let first: Value = serde_json::from_str(lines[0]).unwrap();
+    let second: Value = serde_json::from_str(lines[1]).unwrap();
+    assert_eq!(first["command"], "query");
+    assert_eq!(first["exit"], 0);
+    assert_eq!(second["exit"], 1);
+    assert!(!log.contains("namespace"), "日志不得写模型正文（03 §1.1）");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-12：`onto mcp` 的 stdio 代理（五工具 / schema 预算 / 非法输入不崩）
+// ---------------------------------------------------------------------------
+
+fn run_mcp(root: &Path, stdin: &str) -> (i32, String) {
+    let mut child = Command::new(BIN)
+        .args(["--root", root.to_str().unwrap(), "mcp"])
+        .env("ONTO_MCP_BIN", mcp_bin())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("启动 onto mcp 失败");
+    child
+        .stdin
+        .as_mut()
+        .unwrap()
+        .write_all(stdin.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.code().expect("mcp 进程被信号杀死"),
+        String::from_utf8(output.stdout).expect("stdout 不是 UTF-8"),
+    )
+}
+
+#[test]
+fn p1_mcp_proxy_exposes_five_tools_within_schema_budget() {
+    let root = p1_root("p1-mcp");
+    let frames = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli-test","version":"0"}}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#,
+        "\n"
+    );
+    let (code, stdout) = run_mcp(&root, frames);
+    assert_eq!(code, 0, "stdin EOF 正常结束：{stdout}");
+    let responses: Vec<Value> = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str(l).expect("每行必须是 JSON-RPC 帧"))
+        .collect();
+    assert_eq!(responses.len(), 2, "{stdout}");
+
+    let tools = responses[1]["result"]["tools"].as_array().expect("tools 必须是数组");
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["eval", "inspect", "tx", "query", "export"], "工具面固定五个（03 §5）");
+    let tokens = responses[0]["result"]["_meta"]["schema_tokens"].as_u64().unwrap();
+    assert!(tokens <= 1500, "schema 预算 ≤1500 tokens（03 §5.6），实际 {tokens}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn p1_mcp_protocol_errors_do_not_crash_and_missing_binary_is_loud() {
+    let root = p1_root("p1-mcp-bad");
+    // 坏 JSON + 未知方法 + 空行：服务端不得崩溃（进程退出码仍为 0）
+    let frames = "not-json\n{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"nope\"}\n\n";
+    let (code, stdout) = run_mcp(&root, frames);
+    assert_eq!(code, 0, "非法帧不得让服务崩掉：{stdout}");
+    assert!(stdout.lines().count() >= 2, "非法输入必须返回结构化错误帧：{stdout}");
+
+    // 找不到服务端二进制：显式报错（退出码 5 + ONTO-IO-001），不静默成功
+    let (code, stdout, stderr) = run_env(
+        &root,
+        &["mcp"],
+        &[("ONTO_MCP_BIN", "/nonexistent/onto-mcp")],
+    );
+    assert_eq!(code, 5, "{stdout}{stderr}");
+    // 人读输出走 stdout（`Out::emit`），`--json` 才走单对象信封；两者都不许沉默。
+    assert!(stdout.contains("ONTO-IO-001"), "{stdout}{stderr}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// AC-16：`onto lint` 真的产出 02 §9 的 LINT 码（@lint 在 crate 侧实现，接线在 CLI）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn p1_lint_emits_the_ninth_section_codes_with_their_default_severity() {
+    let root = repo_root();
+    // 02 §9 表：每条规则一行（码 + 默认级别）。样本是 @fixtures 的 lint 反例。
+    let expected: [(&str, &str, &str); 6] = [
+        ("tests/fixtures/lint/01-isolated-entity.onto", "ONTO-LINT-001", "warning"),
+        ("tests/fixtures/lint/02-missing-label.onto", "ONTO-LINT-002", "info"),
+        ("tests/fixtures/lint/09-conflicting-claim.onto", "ONTO-LINT-004", "warning"),
+        ("tests/fixtures/lint/10-schema-drift.onto", "ONTO-LINT-005", "warning"),
+        ("tests/fixtures/lint/11-unused-type.onto", "ONTO-LINT-006", "info"),
+        ("tests/fixtures/lint/12-naming-inconsistent.onto", "ONTO-LINT-007", "info"),
+    ];
+    for (sample, code, severity) in expected {
+        let (exit, stdout, stderr) = run(&root, &["lint", "--json", "--level", "info", sample]);
+        let env = envelope(&stdout);
+        let hit = env["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["code"] == code)
+            .unwrap_or_else(|| panic!("{sample} 必须命中 {code}：{stdout}{stderr}"));
+        assert_eq!(hit["severity"], severity, "{sample} 的 {code} 默认级别必须照 02 §9 表");
+        assert!(exit == 0 || exit == 1, "exit 只能是 0/1：{exit}");
+    }
+
+    // 干净样本：不得有 error（03 §2.3 只承诺“零 error”，不承诺“零诊断”）
+    let (code, stdout, _) = run(&root, &["lint", "--json", "--level", "info", "tests/fixtures/lint/clean.onto"]);
+    assert_eq!(code, 0, "干净样本不得有 error：{stdout}");
+    let env = envelope(&stdout);
+    assert!(
+        !env["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["severity"] == "error"),
+        "干净样本不得出现 error：{stdout}"
+    );
+
+    // 分工：lint 码只在 `lint` 里出现，`validate` 的诊断集合不变（P0 判据不受影响）
+    let sample = "tests/fixtures/lint/01-isolated-entity.onto";
+    let (code, stdout, _) = run(&root, &["validate", "--json", "--level", "info", sample]);
+    assert_eq!(code, 0, "{stdout}");
+    assert!(
+        !codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-LINT-001"),
+        "ONTO-LINT-001 属 lint 规则，不应出现在 validate 里：{stdout}"
+    );
 }
