@@ -1203,11 +1203,13 @@ fn p1_mcp_protocol_errors_do_not_crash_and_missing_binary_is_loud() {
 fn p1_lint_emits_the_ninth_section_codes_with_their_default_severity() {
     let root = repo_root();
     // 02 §9 表：每条规则一行（码 + 默认级别）。样本是 @fixtures 的 lint 反例。
-    let expected: [(&str, &str, &str); 6] = [
+    // 02 §9：v1 实开 5 条 lint 码。LINT-003 不可表达（DSL 无有效期语法，05 Q-16）、
+    // LINT-005 与 ONTO-REF-001 重叠（闭世界下已是 error，一现象一码）—— 两者均已退役，
+    // 退役不靠删测试，靠下面那条"必须不出现 + 更严的码必须出现"的断言（裁决 19/20）。
+    let expected: [(&str, &str, &str); 5] = [
         ("tests/fixtures/lint/01-isolated-entity.onto", "ONTO-LINT-001", "warning"),
         ("tests/fixtures/lint/02-missing-label.onto", "ONTO-LINT-002", "info"),
         ("tests/fixtures/lint/09-conflicting-claim.onto", "ONTO-LINT-004", "warning"),
-        ("tests/fixtures/lint/10-schema-drift.onto", "ONTO-LINT-005", "warning"),
         ("tests/fixtures/lint/11-unused-type.onto", "ONTO-LINT-006", "info"),
         ("tests/fixtures/lint/12-naming-inconsistent.onto", "ONTO-LINT-007", "info"),
     ];
@@ -1222,6 +1224,18 @@ fn p1_lint_emits_the_ninth_section_codes_with_their_default_severity() {
             .unwrap_or_else(|| panic!("{sample} 必须命中 {code}：{stdout}{stderr}"));
         assert_eq!(hit["severity"], severity, "{sample} 的 {code} 默认级别必须照 02 §9 表");
         assert!(exit == 0 || exit == 1, "exit 只能是 0/1：{exit}");
+    }
+
+    // 退役的两个码必须「不出现」，且该现象由更严的码接管（不是放过，是换了主）。
+    {
+        let (_, stdout, _) = run(&root, &["lint", "--json", "--level", "info", "tests/fixtures/lint/10-schema-drift.onto"]);
+        let env = envelope(&stdout);
+        let codes: Vec<String> = env["diagnostics"].as_array().unwrap().iter()
+            .map(|d| d["code"].as_str().unwrap_or("").to_string()).collect();
+        assert!(!codes.iter().any(|c| c == "ONTO-LINT-005"),
+            "LINT-005 已退役（裁决 19），不得再出现：{codes:?}");
+        assert!(codes.iter().any(|c| c == "ONTO-REF-001"),
+            "退役不是放过：schema 漂移必须由更严的 ONTO-REF-001(error) 接管：{codes:?}");
     }
 
     // 干净样本：不得有 error（03 §2.3 只承诺“零 error”，不承诺“零诊断”）
