@@ -1,0 +1,16 @@
+// AC-01 反例：最后一个 type 体缺少 `}`，直到文件结束仍未闭合。
+// 期望：ONTO-PARSE-001（error），诊断带文件名 + 行号 + 列号（指向 EOF 处）。
+namespace pv
+
+enum DeviceKind { INVERTER, METER, WEATHER }
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  kind: DeviceKind!
+  station: Station!
+  capacity: decimal? @unit("kW")

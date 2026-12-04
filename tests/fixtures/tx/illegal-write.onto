@@ -1,0 +1,27 @@
+// AC-11 反例载荷：要写进事务的「非法数据」。事务必须拒绝提交并回滚。
+// 两处非法：
+//   (1) ST9B 的 code 又是 "ST-001" —— 同一类型下键重复，稳定标识冲突（ONTO-KEY-001）；
+//   (2) D2 的 station 指向不存在的 ST9 —— 悬空引用（ONTO-REF-001）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+// 事务前已有的数据（与 tx/snapshot-base.onto 一致）。
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST1 }
+
+// (1) 键重复：本文件内两条 Station 共用 code = "ST-001"。
+entity ST9B: Station { code = "ST-001" name = "重复键样本" }
+
+// (2) 悬空引用。
+entity D2: Device { sn = "INV-002" station = ST9 }

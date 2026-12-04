@@ -1,0 +1,16 @@
+// AC-05 反例（红）：断言 A1 的状态为 verified，但没有 @evidence —— 缺证据。
+// 期望：ONTO-EVID-001（error），subject 指向断言 A1。
+// 对照：tests/fixtures/valid/evidence-ok.onto 是同一断言补上 @evidence 后的绿样本。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station {
+  code = "ST-001"
+  name = "海翼光伏"
+}
+
+assert A1: Station.code = "ST-001" @status("verified")

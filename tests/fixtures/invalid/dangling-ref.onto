@@ -1,0 +1,27 @@
+// AC-02 反例：Device 实例 D1 指向不存在的 Station `ST9`（悬空引用）。
+// 期望：ONTO-REF-001（error）；subject 为源实体（D1.station），带 span（源位置）
+//       与 hint（修复方向）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+// 只声明 ST1；D1 指向的 ST9 从未出现 —— 这就是悬空的目标。
+entity ST1: Station {
+  code = "ST-001"
+  name = "海翼光伏"
+}
+
+entity D1: Device {
+  sn = "INV-001"
+  station = ST9
+}

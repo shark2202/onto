@@ -1,0 +1,19 @@
+// AC-11 前置：已提交的快照内容（合法模型）。事务前记录本文件的快照哈希。
+// 步骤：tx begin → 用 tx/illegal-write.onto 的非法内容写入 → rollback →
+//       快照哈希必须与本文件派生的一致，且无临时文件残留。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST1 }
