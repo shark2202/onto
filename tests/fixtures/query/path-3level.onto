@@ -1,0 +1,35 @@
+// AC-06 路径查询样本：Station -> Device -> Alarm 三层，8 个实体（>=5 的要求）。
+// 期望：`query 'Station -> Device -> Alarm'` 出 3 行（ST1/D1/A1、ST1/D1/A2、ST1/D2/A3），
+//       每行含三段实体标识 + relations 逐跳关系标识，按稳定 ID 排序。
+// ST2/D3 没有报警，因此不产生第四行——这不是丢行，是链断了。
+namespace q
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+  alarms: [Alarm]?
+}
+
+type Alarm {
+  code: string! @key
+  name: string!
+  level: int!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity ST2: Station { code = "ST-002" name = "鹭岛储能" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 alarms = [A1, A2] }
+entity D2: Device { sn = "METER-002" name = "二号电表" station = ST1 alarms = [A3] }
+entity D3: Device { sn = "INV-003" name = "三号逆变器" station = ST2 }
+entity A1: Alarm { code = "AL-001" name = "直流过压" level = 2 }
+entity A2: Alarm { code = "AL-002" name = "直流欠压" level = 1 }
+entity A3: Alarm { code = "AL-003" name = "绝缘告警" level = 3 }

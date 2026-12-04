@@ -1,0 +1,23 @@
+// AC-16 第 13 行「导出不兼容」正例：jsonld 目标（02 §10.1）没有声明任何有损项。
+// 判据：lint 的 export_target=jsonld 下 0 条 ONTO-LINT-008。
+// 未验证（如实）：同一模型在 shacl / sql_ddl 目标下**会**报 LINT-008（双时态、多值、
+//   开放属性等，02 §10.2/§10.4）——那不是本行的反例，是「目标格式决定有损」。
+//   另：降级层（onto-lang::lower 的 Q-12）也会产同码的 LINT-008（看板 D-1），
+//   它发生在 parse→schema/graph 阶段，与本行的 lint 判据不同层。
+namespace lp13
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

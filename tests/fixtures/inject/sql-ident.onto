@@ -1,0 +1,30 @@
+// AC-08 恶意输入样本：类型名/字段名是 SQL 关键字，字符串值带引号、分号、反斜杠、注释起始。
+// 期望：`export --format sql` 的 DDL 里标识符一律双引号定界（含 `:` 与关键字），
+//       目标库（sqlite3 3.51）解析通过、建出 2 张表，注入不逃出定界符。
+// 未验证（如实）：DDL 不含 DML，字符串字面量的转义在这条链路上**没有出口**；
+//   quote_text_literal 的转义由 onto-export 的 crate 级用例验证（@export-sql 交付）。
+//   本文件的字符串值在此只证明「解析/降级不破坏它们」，不证明「SQL 字面量已转义」。
+// 不可表达（如实）：DSL 标识符只允许 [A-Za-z_][A-Za-z0-9_]*（lexer 的 is_ident_start），
+//   所以「类型名里带引号/分号/反斜杠」在 v1 语法里写不出来——这一面在 crate 级用例
+//   （onto-export 的 quote_ident 用例）已验证，不在本文件声称。本文件能真触发的是
+//   SQL 关键字型标识符 + 注入型字符串值。
+namespace inj
+
+type Select {
+  from: string! @key
+  name: string!
+  where: string?
+  group: string?
+}
+
+type Order {
+  order_no: string! @key
+  name: string!
+  by: string?
+  table: Select!
+}
+
+relation index_on: Order -> Select { src: 1..1, dst: 0..* }
+
+entity S1: Select { from = "'; DROP TABLE \"Select\"; --" name = "x\"y" where = "a\\b" group = "x\"--" }
+entity O1: Order { order_no = "O-1" name = "O" by = "id; DELETE FROM \"Order\"" table = S1 }

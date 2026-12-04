@@ -1,8 +1,8 @@
 // AC-05 正例（绿）：与 invalid/missing-evidence-entity.onto 同一断言，但补上 @evidence(E1)。
 // 期望：不再报 ONTO-EVID-001（证据引用 E1 可解析）。
-// 状态：verified —— evidence 层 0 条 EVID-001；只有 lowering 的 LINT-008 info。
-// 注：v1 的 check_evidence 只消费 Entity.status/evidence_refs，所以绿样本也写成实体形态；
-//     断言形态的绿样本见 valid/assertions.onto（current 未验证，等 #74 落地）。
+// 状态：verified —— evidence 层 0 条 EVID-001（断言形态的绿样本见 valid/assertions.onto）。
+// 已知副作用（非本 AC 判据）：三个实体彼此没有关系 ⇒ lint 报 3 条 ONTO-LINT-001（孤立实体）；
+//   另有降级层的 LINT-008（`@key`/Q-12，与内容无关，见 README §4 D-1）。
 namespace pv
 
 type Station {

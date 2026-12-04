@@ -1,0 +1,1 @@
+{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"query","arguments":{"model_id":"x","query":"Station","limit":999999}}}

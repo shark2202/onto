@@ -1,0 +1,27 @@
+// AC-16 第 7 行「证据缺失」正例：@status("verified") 的实体同时给了 @evidence(E1)。
+// 判据：0 条 ONTO-EVID-001（与 invalid/missing-evidence-entity.onto 只差一条注解）；
+//       实体仍在关系里，因此也不该出现 ONTO-LINT-001。
+namespace lp07
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+type Evidence {
+  id: string! @key
+  name: string!
+  uri: string!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 } @status("verified") @evidence(E1)
+entity E1: Evidence { id = "E-001" name = "运维日志" uri = "https://example.invalid/log/1" }

@@ -1,0 +1,20 @@
+// AC-10 删改交叉组 base：D1.capacity=100.0。
+namespace md
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+  capacity: decimal?
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 capacity = 100.0 }
+entity D2: Device { sn = "INV-002" name = "二号逆变器" station = ST1 capacity = 50.0 }

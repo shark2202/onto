@@ -1,0 +1,24 @@
+// AC-16 第 13 行「导出不兼容」反例之二：真正触发 **lint 层**的 ONTO-LINT-008（02 §10）。
+// 构造：继承（§10.3）+ 多值属性（§10.4）+ 多值关系（§10.2/§10.4）。
+// 期望：export_target=jsonld 时不报（§10.1 无有损项）；sql_ddl 报 3 条、json_schema 报 2 条，
+//       每条带 subject（类型/属性/关系），级别 warning。
+// 与同目录 13-inexpressible.onto 的分工：那个命中的是**降级层**（Q-12）的同码 LINT-008，
+// 两者同码不同层（README §4 D-1）。
+namespace le
+
+type Base {
+  code: string! @key
+  name: string!
+}
+
+type Child extends Base {
+  code: string! @key
+  name: string!
+  tags: [string]?
+  base: Base!
+}
+
+relation part_of: Child -> Base { src: 0..1, dst: 0..* }
+
+entity B1: Base { code = "B-001" name = "基类实体" }
+entity C1: Child { code = "C-001" name = "子类实体" tags = ["a", "b"] base = B1 }

@@ -1,0 +1,19 @@
+// AC-16 第 3 行「悬空引用」正例：引用型字段 station 指向存在的 ST1。
+// 判据：0 条 ONTO-REF-001（error 级 ⇒ 退出码不受影响）。
+namespace lp03
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

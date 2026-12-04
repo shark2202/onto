@@ -1,0 +1,20 @@
+// AC-10 破坏性 schema 组 theirs：保留 province，并把 ST1.province 改成「厦门」。
+// 期望：与 ours 的属性删除交叉 ⇒ 冲突（一侧删声明、另一侧实例在用）。
+namespace ms
+
+type Station {
+  code: string! @key
+  name: string!
+  province: string?
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" province = "厦门" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

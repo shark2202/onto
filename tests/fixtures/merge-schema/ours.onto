@@ -1,0 +1,20 @@
+// AC-10 破坏性 schema 组 ours：删掉 Station.province（属破坏性 schema 修改）。
+// 期望：与 theirs 的「实例还在用 province」同时出现 ⇒ 冲突（破坏性检查），
+//       group=schema.property 或 entity 级，merged=None。
+namespace ms
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }

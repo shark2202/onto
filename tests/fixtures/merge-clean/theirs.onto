@@ -1,0 +1,22 @@
+// AC-10 无冲突组 theirs：新增 ST2 + D2（不同主体），不碰 D1。
+// 期望：与 ours 自动合并成 6 个实体（ST1/ST2/D1/D2）与 2 条关系，无冲突。
+namespace mc
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+  capacity: decimal?
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 capacity = 100.0 }
+entity ST2: Station { code = "ST-002" name = "鹭岛储能" }
+entity D2: Device { sn = "INV-002" name = "二号逆变器" station = ST2 capacity = 50.0 }

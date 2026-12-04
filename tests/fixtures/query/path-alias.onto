@@ -1,0 +1,34 @@
+// AC-06 补充样本：段别名（`Station[site] -> Device[dev] -> Alarm[al]`）。
+// 期望：别名只改「行的键名」（site/dev/al），**不做键过滤**——实测 `Station[ST1]` 仍是
+//       把列改名为 ST1，两行都在（onto-core/query/path.rs 的 Segment 注释：别名 ⇒ column）。
+// 如果要收敛结果集，用 `--where` 过滤器（AC-06 的排序/过滤另判）。
+// 与 path-3level.onto 的差别只在键名，不引入新语法。
+namespace qa
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+  alarms: [Alarm]?
+}
+
+type Alarm {
+  code: string! @key
+  name: string!
+  level: int!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity ST2: Station { code = "ST-002" name = "鹭岛储能" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 alarms = [A1] }
+entity D2: Device { sn = "INV-002" name = "二号逆变器" station = ST2 alarms = [A2] }
+entity A1: Alarm { code = "AL-001" name = "直流过压" level = 2 }
+entity A2: Alarm { code = "AL-002" name = "交流欠压" level = 1 }

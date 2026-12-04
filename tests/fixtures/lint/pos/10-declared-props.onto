@@ -1,0 +1,19 @@
+// AC-16 第 10 行「schema 漂移」正例：实例只用了类型里声明过的属性名（code/name/station）。
+// 判据：0 条 ONTO-LINT-005；同时不应出现 ONTO-REF-001 / ONTO-TYPE-001（前端不抢报）。
+namespace lp10
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  name: string!
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" name = "一号逆变器" station = ST1 }
