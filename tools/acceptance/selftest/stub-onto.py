@@ -23,10 +23,81 @@ CODES = ["ONTO-PARSE-001", "ONTO-TYPE-001", "ONTO-CARD-001", "ONTO-REF-001", "ON
          "ONTO-MCP-001", "ONTO-INTERNAL-001"]
 
 
-def env(diags):
+def env(diags, data=None):
     return {"ok": not any(d.get("severity") == "error" for d in diags),
-            "data": {}, "diagnostics": diags,
+            "data": data or {}, "diagnostics": diags,
             "meta": {"tool": "onto", "version": "0.0.0-test-double", "model_format": "0.1"}}
+
+
+# ── 罐头五类计数（AC-07 用）
+# 替身不是被测实现：它只负责证明「判据在正确输出下会绿、在有损输出下会红」。
+STUB_COUNTS = {
+    "pv.onto": {"entities": 3, "relations": 2, "types": 3, "properties": 11, "assertions": 0},
+    "assertions.onto": {"entities": 2, "relations": 0, "types": 2, "properties": 4, "assertions": 2},
+}
+DEFAULT_COUNTS = {"entities": 1, "relations": 0, "types": 1, "properties": 1, "assertions": 0}
+
+
+def counts_for(path):
+    """按 fixture 名分发。`.jsonld` = 回读侧：默认与源相同（正确往返）；
+    ONTO_STUB_LOSSY=1 时故意让 properties/assertions 归零 —— 复现「导出静默丢属性定义与断言」
+    这个真缺陷，用来证明 AC-07 的判据真会红（自证变红，不是被测实现）。"""
+    name = os.path.basename(path or "")
+    if name.endswith(".jsonld"):
+        # 回读侧按去掉 .jsonld 后的源名取基线（AC-07 的导出名就是 `<样例>.jsonld`）
+        counts = dict(STUB_COUNTS.get(name[:-len(".jsonld")] + ".onto", DEFAULT_COUNTS))
+        if os.environ.get("ONTO_STUB_LOSSY"):
+            counts["properties"] = 0
+            counts["assertions"] = 0
+        # ONTO_STUB_DROP_COUNT_KEY=properties ⇒ 回读侧连这一类计数都不报。
+        # 用来证明「缺一项 ≠ 相等」：判据必须红，不许把缺失的类当 0 或直接跳过（brief #174 R6）。
+        drop = os.environ.get("ONTO_STUB_DROP_COUNT_KEY")
+        if drop:
+            counts.pop(drop, None)
+        return counts
+    return dict(STUB_COUNTS.get(name, DEFAULT_COUNTS))
+
+
+def snapshot_doc(counts, path):
+    """造一份与 counts 自洽的规范快照（长成 eval --out 的样子：format + model）。
+    确定性：所有内容只由 counts 与文件名决定，不含时间/随机/UUID。"""
+    span = {"file": os.path.basename(path or ""), "line": 1, "column": 1, "len": 6}
+
+    def sp(i):
+        d = dict(span)
+        d["line"] = i + 1
+        return d
+
+    entities = [{"id": "pv:Stub/E-%03d" % i, "key": "E-%03d" % i, "type": "pv:Stub",
+                 "properties": {"code": "E-%03d" % i}, "labels": [], "evidence_refs": [],
+                 "status": None,
+                 "temporal": {"tx_from": None, "tx_to": None,
+                              "valid_from": None, "valid_to": None},
+                 "span": sp(i)} for i in range(counts.get("entities", 0))]
+    n = max(1, counts.get("entities", 0))
+    relations = [{"from": "pv:Stub/E-000", "type": "pv:stub_rel",
+                  "to": "pv:Stub/E-%03d" % (i % n)} for i in range(counts.get("relations", 0))]
+    assertions = [{"subject": "pv:Stub/E-000", "predicate": "code",
+                   "value": "E-000", "status": "unverified"}
+                  for _ in range(counts.get("assertions", 0))]
+    types = [{"id": "pv:T%02d" % i, "name": "T%02d" % i} for i in range(counts.get("types", 0))]
+    props = [{"id": "pv:Stub.p%02d" % i, "name": "p%02d" % i, "datatype": "string",
+              "required": False, "unique": False, "enum_values": [], "range": None,
+              "unit": None, "owner_type": "pv:Stub", "span": sp(i)}
+             for i in range(counts.get("properties", 0))]
+    return {"format": 1,
+            "model": {"schema": {"default_namespace": "pv", "namespaces": [], "types": types,
+                                  "properties": props, "relations": [], "constraints": []},
+                      "entities": entities, "relations": relations, "assertions": assertions}}
+
+
+def identity_of(counts):
+    m = snapshot_doc(counts, "x")["model"]
+    return {"entities": sorted(e["id"] for e in m["entities"]),
+            "relations": sorted("%s|%s|%s" % (r["from"], r["type"], r["to"])
+                                for r in m["relations"]),
+            "types": sorted(t["id"] for t in m["schema"]["types"])}
+
 
 
 def d(code, msg, span, subject=None, hint=None, severity="error"):
@@ -124,6 +195,11 @@ def main(argv):
         return 0
     if verb in ("eval", "validate", "lint"):
         code, diags = by_fixture(verb, path)
+        data = {}
+        if verb == "eval" and path:
+            counts = counts_for(path)
+            data = {"counts": counts, "identity": identity_of(counts),
+                    "format": "jsonld" if os.path.basename(path).endswith(".jsonld") else "onto"}
         # 失败不落盘：只有成功才写 --out（01 R-10）
         if out and code == 0:
             dst = under_root(out)
@@ -131,8 +207,10 @@ def main(argv):
             if d:
                 os.makedirs(d, exist_ok=True)
             with open(dst, "w", encoding="utf-8") as f:
-                f.write('{"format":1,"model":{}}')
-        print(json.dumps(env(diags), ensure_ascii=False) if json_mode else "done")
+                json.dump(snapshot_doc(counts_for(path), path) if verb == "eval"
+                          else {"format": 1, "model": {}}, f,
+                          ensure_ascii=False, sort_keys=True)
+        print(json.dumps(env(diags, data), ensure_ascii=False) if json_mode else "done")
         return code
     print("error: unknown command '%s'" % verb, file=sys.stderr)
     return 2

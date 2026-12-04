@@ -58,9 +58,31 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ⑧ AC-07 控制组：替身 + 正确往返（五类计数全等）⇒ 必须 PASS"
+run_case "AC-07 控制组" "PASS=1" --case AC-07
+echo "== ⑨ 有损往返（properties/assertions 归零）⇒ AC-07 必须 FAIL=1 且点名「五类计数不等」"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_LOSSY=1 python3 "${acc}/check.py" --case AC-07 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "五类计数不等" <<<"${outp}" \
+   && grep -q "properties 11→0" <<<"${outp}" && grep -q "assertions 2→0" <<<"${outp}"; then
+  echo "  ok   有损往返 ⇒ FAIL=1 exit=1（报 properties 11→0 与 assertions 2→0）"
+else
+  echo "  RED  有损往返时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+echo "== ⑩ 回读少报一类计数（缺 properties）⇒ AC-07 必须 FAIL（缺项不按 0、不许跳过）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_DROP_COUNT_KEY=properties python3 "${acc}/check.py" --case AC-07 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "缺五类计数中的" <<<"${outp}"; then
+  echo "  ok   缺一类计数 ⇒ FAIL=1 exit=1（报「缺五类计数中的」）"
+else
+  echo "  RED  缺一类计数时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（三组控制）也会红（两组突变 + 缺机读尾缀），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK: 判据会绿（四组控制）也会红（两组突变 + 缺机读尾缀 + 有损往返 + 缺一类计数），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"

@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "诊断码跨命令一致",
   "spec": "01 §七 AC-15；04 §三 AC-15；03 §4 码表；03 §8 spec --json；03 §2.3",
-  "binary": "/Users/mac/本体论/onto-wt/jsonld/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
   "steps": [
     {
       "id": "AC-15/S1 eval",

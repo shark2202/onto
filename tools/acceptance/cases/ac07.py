@@ -1,59 +1,110 @@
 # -*- coding: utf-8 -*-
-"""AC-07 导出 JSON-LD 后回读必须同构（节点/边/标识/属性/双时态一致）。
+"""AC-07 导出 JSON-LD 后回读必须同构（五类计数 + 04 §3.2 的四项）。
 
 判据出处：
   01 七、AC-07：导出为 JSON-LD 再导入，节点数、边数、标识和属性值一致；差异为零。
-  04 三、AC-07：导出 JSON-LD 再导入；节点数、边数、标识、属性值一致；差异报告为空。
+  04 三 / §12.1 AC-07：`export --format jsonld --out …` → `eval --json …a.jsonld`；导出=0、回读=0、
+                      无诊断（成功即空诊断）；回读后节点数、边数、标识集合、属性值与源一致。
+  03 §2.1：**输入格式按扩展名/内容自动识别**，`.jsonld` 走 JSON-LD 回读（裁决 12）——
+          所以「回读入口」就是 `eval`。03 §2.1 命令表里**没有** `import` / `inspect`
+          （`inspect` 只在 03 §5.2 的 MCP 工具面），本条**不得**再依赖它们。
   04 §3.2：同构判定 = 节点集合（按标识）、边集合（按 from,type,to）、每节点类型与属性值、双时态字段。
-  03 §2.2：export --format jsonld --out <path>。
+  04 §八：JSON-LD 回读**允许的损失 = 无** ⇒ 属性定义（properties）与断言（assertions）也在比对里。
 
-已知缺口（本轮即判 NOT-RUN 的原因，写死在这里而不是靠猜）：
-  03 §2.1 命令表**没有** import / 回读入口；`inspect`（能给出 counts 与图内容）只在 MCP 里（03 §5.2）。
-  因此 CLI 级没有"把 JSON-LD 读回图"的命令，也没有可读的节点/边计数 → 04 §3.2 的逐项比对无从取证。
-  缺的两样：①「JSON-LD → 图」的 CLI 入口；②一个可读节点/边/属性计数的命令面。
-  不为凑 PASS 而替换成"导出两次字节一致"（那是 AC-09 确定性，不是同构）。
+五类计数（brief #174）：entities / relations / types / properties / assertions —— 逐项相等，
+**一项都不许从比对里删**（`check.py` 的 `RT_COUNT_KEYS` 是唯一定义处）。
+
+两个样本刻意分工，让五类各自都不是 0==0 的空对空（`nonzero` 参数把它钉进判据：
+某类的**源侧**计数为 0 即 FAIL，因为那一类根本没被观测到）：
+  · valid/pv.onto          → entities 3 / relations 2 / types 3 / properties 11 / assertions 0
+  · valid/assertions.onto  → entities 2 / relations 0 / types 2 / properties  4 / assertions 2
+分工的必要性来自实测缺陷（@lead 复现）：JSON-LD 导出曾静默丢掉属性定义与断言 ——
+pv.onto 的 properties 11→0、assertions.onto 的 assertions 2→0。只用一个样本会漏掉一半。
+
+已知边界（自陈，不掩饰）：本用例**不比** `model.schema` 内部结构（如 `PropertyDef.datatype`），
+04 §3.2 只列四项；schema 层的数量损失由五类计数里的 `types` / `properties` 抓住。
 """
+
+import os
 
 AC = "AC-07"
 TITLE = "JSON-LD 回读同构"
-SPEC = "01 §七 AC-07；04 §三 AC-07；04 §3.2 同构判定；03 §2.2 export；缺 import 入口见 03 §2.1"
+SPEC = ("01 §七 AC-07；04 §三/§3.2/§12.1；03 §2.1（.jsonld 由 eval 自动识别）；"
+        "04 §八（JSON-LD 允许的损失=无）；brief #174（五类计数）")
 
-STEPS = [
-    {
-        "id": "AC-07/S1 导出",
-        "spec": "export --json --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON；"
-                "--json 才输出信封（03 §1.1/§1.2），不带 --json 时是自由文本、无从判码表",
-        "fixtures": ["tests/fixtures/valid/pv.onto"],
-        "argv": ["export", "--json", "--format", "jsonld", "--out", "{rel}/a.jsonld",
-                 "{rel}/pv.onto"],
-        "exit": "eq:0",
-        "checks": [
-            ("file_exists", "{work}/a.jsonld"),
-            ("file_json", "{work}/a.jsonld"),
-            ("all_codes_known",),
-            ("no_internal",),
-        ],
-    },
-    {
-        "id": "AC-07/S2 回读+计数",
-        "spec": "同构判定的前置：需要一个 CLI 回读入口与可读的节点/边计数（04 §3.2）。"
-                "03 §2.1 未见该命令 → 本条 NOT-RUN，缺口见文件头注释",
-        "needs_cmd": "import",
-        "argv": ["import", "--json", "{rel}/a.jsonld"],
-        "exit": "eq:0",
-        "capture": {"model_id_imported": ["data.model_id"]},
-        "checks": [
-            ("diag_count_at_least", 0),
-        ],
-    },
-    {
-        "id": "AC-07/S3 同构比对",
-        "spec": "把回读得到的图与原图逐项比对（04 §3.2）。缺 CLI 图读取面时无从比对 → NOT-RUN",
-        "needs_cmd": "inspect",
-        "argv": ["inspect", "--json", "{rel}/a.jsonld"],
-        "exit": "eq:0",
-        "checks": [
-            ("all_codes_known",),
-        ],
-    },
+# (工作名, fixture, 本样本必须真带内容的类别)
+SAMPLES = [
+    ("pv", "tests/fixtures/valid/pv.onto", "entities,relations,types,properties"),
+    ("assertions", "tests/fixtures/valid/assertions.onto", "entities,types,properties,assertions"),
 ]
+
+STEPS = []
+for _key, _fx, _nonzero in SAMPLES:
+    _base = os.path.basename(_fx)
+    _src = "%s_src" % _key
+    _rt = "%s_rt" % _key
+    STEPS += [
+        {
+            "id": "AC-07/%s-S1 导出 JSON-LD" % _key,
+            "spec": "export --json --format jsonld --out %s.jsonld 于 %s：exit=0、产出可解析 JSON、"
+                    "空诊断。带 --json 才输出信封（03 §1.2）；不带时是自由文本，码表与字段都无从判定"
+                    % (_key, _base),
+            "fixtures": [_fx],
+            "argv": ["export", "--json", "--format", "jsonld",
+                     "--out", "{rel}/%s.jsonld" % _key, "{rel}/%s" % _base],
+            "exit": "eq:0",
+            "checks": [
+                ("file_exists", "{work}/%s.jsonld" % _key),
+                ("file_json", "{work}/%s.jsonld" % _key),
+                ("codes_subset_of", []),
+                ("all_codes_known",),
+                ("no_internal",),
+            ],
+        },
+        {
+            "id": "AC-07/%s-S2 源侧基线（计数 + 标识集合）" % _key,
+            "spec": "eval --json --out %s.src.snap 于源 %s：exit=0、空诊断。把源侧的 data.counts"
+                    "（五类）与 data.identity（节点/边/类型标识集合）记成基线，顺带落一份规范快照"
+                    "供 S3 做 04 §3.2 的逐条同构比对" % (_key, _base),
+            "fixtures": [_fx],
+            "argv": ["eval", "--json", "--out", "{rel}/%s.src.snap" % _key, "{rel}/%s" % _base],
+            "exit": "eq:0",
+            "capture_json": {
+                "%s_counts" % _src: ["data.counts"],
+                "%s_identity" % _src: ["data.identity"],
+            },
+            "checks": [
+                ("file_exists", "{work}/%s.src.snap" % _key),
+                ("codes_subset_of", []),
+                ("all_codes_known",),
+                ("no_internal",),
+            ],
+        },
+        {
+            "id": "AC-07/%s-S3 回读 + 同构比对" % _key,
+            "spec": "eval --json %s.jsonld 回读（03 §2.1 自动识别 .jsonld，裁决 12；不需要 import/inspect）："
+                    "exit=0 且空诊断；与 S2 的源基线比对 —— ①五类计数（entities/relations/types/"
+                    "properties/assertions）逐项相等 ②identity 标识集合全等（04 §3.2 前两项）"
+                    "③规范快照的 entities/relations/assertions 同构（04 §3.2 属性值与双时态）"
+                    % _key,
+            "argv": ["eval", "--json", "--out", "{rel}/%s.rt.snap" % _key,
+                     "{rel}/%s.jsonld" % _key],
+            "exit": "eq:0",
+            "capture_json": {
+                "%s_counts" % _rt: ["data.counts"],
+                "%s_identity" % _rt: ["data.identity"],
+            },
+            "checks": [
+                ("file_exists", "{work}/%s.rt.snap" % _key),
+                ("codes_subset_of", []),
+                ("all_codes_known",),
+                ("no_internal",),
+                ("counts_five", "%s_counts" % _src),
+                ("counts_five", "%s_counts" % _rt),
+                ("counts_equal", "%s_counts" % _src, "%s_counts" % _rt, _nonzero),
+                ("identity_equal", "%s_identity" % _src, "%s_identity" % _rt),
+                ("snapshots_isomorphic", "{work}/%s.src.snap" % _key,
+                 "{work}/%s.rt.snap" % _key),
+            ],
+        },
+    ]
