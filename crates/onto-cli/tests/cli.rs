@@ -533,9 +533,18 @@ fn ac07_eval_reads_jsonld_and_is_isomorphic_with_the_source() {
     assert_eq!(rt["data"]["source"], "a.jsonld");
     assert!(codes_of(&rt).is_empty(), "回读的成功路径不该有诊断");
 
-    // 04 §3.2：节点集合（按标识）、边集合（按 from,type,to）、类型集合逐项相等
+    // 04 §3.2：节点集合（按标识）、边集合（按 from,type,to）、类型集合逐项相等。
+    // 先钉住「源侧非空且条数对」（否则两边都缺 identity 也会判相等 —— 假绿），再比相等。
+    let src_identity = &src["data"]["identity"];
     assert_eq!(
-        src["data"]["identity"], rt["data"]["identity"],
+        src_identity["entities"].as_array().map(Vec::len),
+        Some(3),
+        "valid/pv.onto 有 3 个实体：{src_identity}"
+    );
+    assert_eq!(src_identity["relations"].as_array().map(Vec::len), Some(2));
+    assert_eq!(src_identity["types"].as_array().map(Vec::len), Some(3));
+    assert_eq!(
+        src_identity, &rt["data"]["identity"],
         "回读后标识集合必须与源一致"
     );
     assert_eq!(
