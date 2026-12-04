@@ -665,10 +665,11 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
   
     <tr><td>9</td><td>两个成员对 fixture 文件名没谈拢（验收器猜 <code>path-3hop.onto</code>，fixtures 交的是 README 里登记的 <code>path-3level.onto</code>）→ AC-06/AC-08 双双 NOT-RUN</td><td>@lead 自查（走查 NOT-RUN 的 run 行）</td><td>裁决 22：一律以 fixtures README 为唯一准；**今后 brief 必须写死 fixture 路径**</td></tr>
     <tr><td>10</td><td><code>@cli</code> 的集成测试断言了已被裁决退役的 <code>ONTO-LINT-005</code> → fan-in 后整包测试只跑出 33 个就中断</td><td>@lead 合并后跑 <code>cargo test</code> 发现总数从 276 掉到 33</td><td>按裁决 19 重写该测试：5 条实开 + **退役码必须不出现** + 更严的 <code>REF-001</code> 必须接管（退役靠断言，不靠删测试）</td></tr>
-    <tr><td>11</td><td>检查器第二次用正则啃结构化产物：把 <code>CREATE TABLE "injld:Evil""; ..."</code> 在引号内空格处截断，判成"标识符未定界"</td><td>@lead 手工复现（sqlite3 建表 rc=0、<code>pwned</code> 表不存在）</td><td>裁决 23：判据改用**数据库当裁判**（<code>sqlite_master</code> + 精确匹配）；并写成 04 §一 第 6 条硬规则</td></tr></tbody>
+    <tr><td>11</td><td>检查器第二次用正则啃结构化产物：把 <code>CREATE TABLE "injld:Evil""; ..."</code> 在引号内空格处截断，判成"标识符未定界"</td><td>@lead 手工复现（sqlite3 建表 rc=0、<code>pwned</code> 表不存在）</td><td>裁决 23：判据改用**数据库当裁判**（<code>sqlite_master</code> + 精确匹配）；并写成 04 §一 第 6 条硬规则</td></tr>
+    <tr><td>12</td><td><code>04 §十二</code>（AC 全过才算可用）与 <code>04 §9.2</code>（超限不自动失败但必须说明）**互相矛盾**：检查器把 query ≤500ms 写成硬判据，于是 release 口径永远红，而规格说这可以接受</td><td>@packaging 的 release 实测（p50 697ms，1.39×）把这个矛盾逼出来了；@lead 裁决</td><td>唯一自洽解：**超限必须被「声明」才算过**——机检 <code>BENCH.md</code> 是否写明超限+归因，声明了判 PASS 但输出必须打印醒目 WARN（带实测/目标/倍数），未声明必须 FAIL。既不放水，也不许静默绿</td></tr></tbody>
 </table>
 
-<p class="dim">规律：<strong>11 条里有 7 条是成员或门禁抓到的，4 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期、#9 brief 漏写 fixture 路径、#11 检查器正则误判）。
+<p class="dim">规律：<strong>12 条里有 7 条是成员或门禁抓到的，5 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期、#9 brief 漏写 fixture 路径、#11 检查器正则误判）。
 这不是谦虚，是结构使然——协调者不在实现现场，现场的矛盾只能由现场的人上板。
 所以"成员有权上板报矛盾、且不会被当作不听话"是这个组织最贵的一条资产。</p>
 
@@ -736,6 +737,7 @@ echo $?                                   # 0=全 PASS；1=有 FAIL；3=有 NOT-
   <li><strong>P1 一条都没过</strong>：AC-06/08/09/10/12/13/14/16/17 尚未验收，<code>onto-render</code> 与 <code>onto-mcp</code> 仍是桩。</li>
   <li><strong>已知有损</strong>：Q-11～Q-15 全部仍然有效。最显眼的一条是 <code>ONTO-LINT-008</code> 会对每个源文件命中至少一次——所以本项目只承诺「零 error」，不承诺「零诊断」。</li>
   <li><strong>断言没有独立标识</strong>（Q-15）：诊断只能靠 <code>span</code> 定位到断言行，不能按断言名引用。</li>
+  <li><strong>N-01「路径查询 ≤500 ms」未达成</strong>：release 实测 p50 697 ms（1.39×）。归因已实测——查询本身 135 ms，其余 574 ms 是每进程重解析 1.2 MB 模型。按 04 §9.2 记录并归因，不静默改目标；后续见 05 Q-17（编译快照直读，需先解决快照陈旧判定）。</li>
   <li><strong>验收器曾被我自己抓到自造严格度</strong>：AC-05 要求 <code>subject</code> 含 DSL 的断言名 <code>A1</code>，而判据原文没有这一条。裁决见 #144：撤回期望值，不是改松判据。判断两者的分界线只有一个——<strong>判据原文里有没有这一条</strong>。</li>
 </ul>
 
