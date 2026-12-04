@@ -342,15 +342,115 @@ pub fn entities_of<'a>(graph: &'a Graph, schema: &Schema, target: &str) -> Vec<&
     out
 }
 
+/// 谓词的字段参数是否是该目标类型上**已声明**的属性。
+///
+/// 只有拿到属性注册表（`properties` 非空）才判：没有注册表就不猜（与
+/// [`check_properties`] 的空表口径一致）。
+///
+/// 为什么必须判：约束引用了类型上不存在的字段时，前端已用 `ONTO-REF-001` 报过
+/// 「约束 `c` 引用了类型 `T` 上不存在的字段 `f`」。一个不存在的字段**永远无法满足**，
+/// 再按实体逐条报「缺少约束要求的属性」是假报（同一现象两条 error，裁决 9 只留前端的）。
+fn field_declared(
+    schema: &Schema,
+    properties: &[PropertyDef],
+    target: &str,
+    field: &str,
+) -> bool {
+    if properties.is_empty() {
+        return true; // 无注册表可依据：不做存在性判断，行为与旧版一致
+    }
+    let target = schema.qualify(target);
+    declared_properties(schema, properties, &target)
+        .iter()
+        .any(|prop| prop.name == field)
+}
+
+/// 解析一条 `range` 边界；不合法时**每条约束只报一次**（不是每个实体一次）。
+///
+/// 旧版在逐实体循环里报「range 下界 X 不是合法数值」，N 个实体 ⇒ N 条同样的 error，
+/// 而这是**声明**的毛病，与实例无关。subject 指向约束 id。
+fn parse_range_bound(
+    out: &mut Vec<Diagnostic>,
+    constraint_id: &str,
+    field: &str,
+    raw: &str,
+    which: &str,
+) -> Option<f64> {
+    match raw.trim().parse::<f64>() {
+        Ok(value) => Some(value),
+        Err(_) => {
+            out.push(diag(
+                codes::TYPE_001,
+                constraint_id,
+                format!(
+                    "约束 {constraint_id} 的 range {which} {raw} 不是合法数值（字段 {field}）"
+                ),
+                "range 边界写成十进制文本，如 0 / 100.0",
+            ));
+            None
+        }
+    }
+}
+
+/// 用已解析的边界比对单个取值；只比对解析成功的边界。
+fn check_against_bounds(
+    out: &mut Vec<Diagnostic>,
+    entity_id: &str,
+    field: &str,
+    actual: f64,
+    min: Option<f64>,
+    max: Option<f64>,
+) {
+    if let Some(min) = min {
+        if actual < min {
+            out.push(diag(
+                codes::TYPE_001,
+                entity_id,
+                format!("实体 {entity_id} 的属性 {field} = {actual} 小于下界 {min}"),
+                "调大取值，或放宽 range 下界",
+            ));
+        }
+    }
+    if let Some(max) = max {
+        if actual > max {
+            out.push(diag(
+                codes::TYPE_001,
+                entity_id,
+                format!("实体 {entity_id} 的属性 {field} = {actual} 大于上界 {max}"),
+                "调小取值，或放宽 range 上界",
+            ));
+        }
+    }
+}
+
 /// `require` / `unique` / `range` / `enum` 四个谓词（02 §4.2 固定词汇）。
 ///
 /// 参数个数不足的约束已由 [`super::check_schema`] 报 `ONTO-TYPE-001`，这里跳过，
-/// 避免同一处报两条。
+/// 避免同一处报两条。谓词引用了未声明字段时同样参考 [`field_declared`] 跳过
+/// （前端 `ONTO-REF-001` 已报）。
+///
+/// 无属性注册表时退化为只按实例属性判（与旧版一致）。
 pub fn check_constraint_predicates(graph: &Graph, schema: &Schema) -> Vec<Diagnostic> {
+    let registered: Vec<PropertyDef> = schema.properties().cloned().collect();
+    check_constraint_predicates_with_properties(graph, schema, &registered)
+}
+
+/// 同 [`check_constraint_predicates`]，但由调用方提供属性定义（`Schema` 注册表尚未
+/// 全量填充时的过渡入口，见 pipeline 的 `declared_properties`）。
+pub fn check_constraint_predicates_with_properties(
+    graph: &Graph,
+    schema: &Schema,
+    properties: &[PropertyDef],
+) -> Vec<Diagnostic> {
     let mut out = Vec::new();
 
     for constraint in schema.constraints() {
         let field = constraint.params.first().map(String::as_str);
+        if let Some(field) = field {
+            if !field_declared(schema, properties, &constraint.target, field) {
+                continue; // 未声明字段：前端 ONTO-REF-001 已报，不逐实体抢报
+            }
+        }
         match constraint.kind {
             ConstraintKind::Require => {
                 let Some(field) = field else { continue };
@@ -400,18 +500,41 @@ pub fn check_constraint_predicates(graph: &Graph, schema: &Schema) -> Vec<Diagno
                 }
             }
             ConstraintKind::Range => {
-                let (Some(field), Some(min), Some(max)) = (
+                let (Some(field), Some(min_raw), Some(max_raw)) = (
                     field,
                     constraint.params.get(1),
                     constraint.params.get(2),
                 ) else {
                     continue;
                 };
-                let range = crate::schema::ValueRange::new(Some(min.clone()), Some(max.clone()));
-                for entity in entities_of(graph, schema, &constraint.target) {
-                    if let Some(value) = entity.properties.get(field) {
-                        check_range_value(&mut out, &entity.id, field, value, &range);
+                // 边界是**声明**的一部分：每约束解析一次、最多各报一条，不随实体数放大。
+                let min = parse_range_bound(&mut out, &constraint.id, field, min_raw, "下界");
+                let max = parse_range_bound(&mut out, &constraint.id, field, max_raw, "上界");
+                if let (Some(lo), Some(hi)) = (min, max) {
+                    if lo > hi {
+                        // 边界倒置是声明自相矛盾：报一条说清，不再让每个实体各出两条
+                        // 「小于下界 / 大于上界」的回声（那不是实例的毛病）。
+                        out.push(diag(
+                            codes::TYPE_001,
+                            &constraint.id,
+                            format!(
+                                "约束 {} 的 range 下界 {lo} 大于上界 {hi}（字段 {field}）：该约束不可满足",
+                                constraint.id
+                            ),
+                            "把下界调到不大于上界，或拆成两条 range",
+                        ));
+                        continue;
                     }
+                }
+                for entity in entities_of(graph, schema, &constraint.target) {
+                    let Some(value) = entity.properties.get(field) else {
+                        continue;
+                    };
+                    // 非数值取值已由数据类型检查报过（02 §3.3），此处不重复报。
+                    let Some(actual) = value_as_number(value) else {
+                        continue;
+                    };
+                    check_against_bounds(&mut out, &entity.id, field, actual, min, max);
                 }
             }
             ConstraintKind::Enum => {

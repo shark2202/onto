@@ -325,43 +325,24 @@ pub fn check_cycles(graph: &Graph, schema: &Schema) -> Vec<Diagnostic> {
     out
 }
 
-/// 互斥类型（`disjoint` 谓词）：两个类型不得共享实例。
+/// 互斥类型（`disjoint` 谓词）——**v1 不生效，不产出任何诊断**。
 ///
-/// 实例只有单一 `type_name`，所以「共享实例」只可能发生在继承关系上（一个是另一个的
-/// 祖先，或两者相同）。命中即报 `ONTO-CYCLE-001`（02 §5.1 结构类）。
-pub fn check_disjoint(_graph: &Graph, schema: &Schema) -> Vec<Diagnostic> {
-    let mut out = Vec::new();
-
-    for constraint in schema.constraints() {
-        if constraint.kind != ConstraintKind::Disjoint {
-            continue;
-        }
-        let Some(other) = constraint.params.first() else {
-            continue;
-        };
-        let (Some(left), Some(right)) = (
-            schema.resolve_type(&constraint.target),
-            schema.resolve_type(other),
-        ) else {
-            continue; // 目标未声明已由 check_schema 报 ONTO-REF-001
-        };
-        if left.id == right.id
-            || type_matches(schema, &left.id, &right.id)
-            || type_matches(schema, &right.id, &left.id)
-        {
-            out.push(diag(
-                codes::CYCLE_001,
-                &left.id,
-                format!(
-                    "约束 {} 声明 {} 与 {} 互斥，但两者是同一继承链上的类型，实例必然重叠",
-                    constraint.id, left.id, right.id
-                ),
-                format!("去掉 {} 与 {} 的继承关系，或移除互斥约束", left.id, right.id),
-            ));
-        }
-    }
-
-    out
+/// 判据：02 §4.2 把 `disjoint` 列入「v1 不开」，05 Q-18 登记，04 §三 的判据记
+/// 「不出现」而不是「未观测」。保留函数与调用点（下游仍按 §5.2 阶段 4 布线），
+/// 只是恒返回空。两条理由：
+///
+/// 1. 判决权在文档：v1 不开的谓词不得夹带 enforce（半实现的强制比不实现更危险——
+///    用户会以为约束在管，而实际语义、码义、级别都没定）。
+/// 2. 旧版用 `ONTO-CYCLE-001` 报「实例必然重叠」，但那里**没有环路径**；03 §4 对该码的
+///    定义是「声明为无环的关系出现环」，并明确「新增语义使用新码，不复用旧码」。
+///    借用无环码属于码义不符，而 R2 又不许自造码 ⇒ v1 没有能承载该语义的码。
+///
+/// 实测遗留（已上报，待 @lead 裁决，文档是 LOCK 不动）：05 Q-18 说「`extends` 未实现」，
+/// 但 `type B extends A` 在 DSL 里可解析、`TypeDef.parent` 也落地了（`type_chain` 能走），
+/// 故 `constraint c on A { disjoint A B }` 与 `disjoint A A` **能命中**旧检查。
+/// 若要把 `disjoint` 转成 v1 开，需要 03 §4 先给一个语义码并补 AC。
+pub fn check_disjoint(_graph: &Graph, _schema: &Schema) -> Vec<Diagnostic> {
+    Vec::new()
 }
 
 /// 逆关系一致（02 §5.1 结构类，`ONTO-CYCLE-001`）：`inverse` 必须互指。
