@@ -22,7 +22,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::api::{codes, Diagnostic, SourceSpan};
-use crate::graph::{Entity, Graph, RelationInstance};
+use crate::graph::{Assertion, Entity, Graph, RelationInstance};
 
 /// `@status("verified")`：已验证。
 pub const STATUS_VERIFIED: &str = "verified";
@@ -334,8 +334,18 @@ pub fn status_text(entity: &Entity) -> Option<&str> {
 
 /// 缺失证据检查（AC-05）：状态为已验证但没有任何证据引用 ⇒ `ONTO-EVID-001`。
 ///
-/// 聚合报告，不遇错即停（02 §5.2）。每条诊断都带 subject 与 hint；实体有 span 时
-/// 一并带上，让诊断能指回源文件。无法识别的状态取值 ⇒ `ONTO-TYPE-001`（不静默丢弃）。
+/// 两侧主体都查：**实体**（`Entity.status` + `Entity.evidence_refs`）与**断言**
+/// （`Assertion.status` + `Assertion.evidence_refs`）。断言侧是 05 裁决 16 补的最后一环——
+/// 断言在 W2c 之后真的进了 [`Graph::assertions`]，但只遍历 `entity_ids()` 的话，
+/// 「声明了 verified 却没挂证据」这件事在文件路径上永远不红（AC-05 的原始判据形态）。
+///
+/// 聚合报告，不遇错即停（02 §5.2）。每条诊断都带 subject 与 hint；主体有 span 时
+/// 一并带上，让诊断能指回源文件。
+///
+/// 状态取值的合法性只由「谁产生该字段」的那一层负责：实体侧没有降级层校验，
+/// 所以本函数对实体报 `ONTO-TYPE-001`；断言侧 `onto_lang::lower` 在降级时已经对
+/// 未知 `@status(...)` 报过 `ONTO-TYPE-001`（带 `断言名.属性` 定位），此处不再报
+/// 第二条同根因诊断——报告两次只会把信号稀释，不构成「静默丢弃」。
 pub fn check_evidence(graph: &Graph) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
@@ -376,7 +386,35 @@ pub fn check_evidence(graph: &Graph) -> Vec<Diagnostic> {
         }
     }
 
+    // 断言侧。`Graph::assertions` 按 `Assertion::sort_key` 升序（R4：与声明顺序无关）。
+    for assertion in graph.assertions() {
+        if let Some(diagnostic) = missing_evidence_of_assertion(assertion) {
+            diagnostics.push(diagnostic);
+        }
+    }
+
     diagnostics
+}
+
+/// 单条断言的缺失证据判定：状态为 verified 且证据引用为空 ⇒ 一条 `ONTO-EVID-001`。
+///
+/// 其余取值一律不报，也不做猜测：`status == None` 是「未声明状态」（02 §3.1 可选字段），
+/// `supported` / `unverified` 不强制要求证据（[`VerificationStatus::requires_evidence`]）。
+fn missing_evidence_of_assertion(assertion: &Assertion) -> Option<Diagnostic> {
+    let status = VerificationStatus::parse(assertion.status.as_deref()?)?;
+    if !status.requires_evidence() || !assertion.evidence_refs.is_empty() {
+        return None;
+    }
+    let value = serde_json::to_string(&assertion.value).unwrap_or_default();
+    Some(evid_diagnostic(
+        &assertion.subject,
+        assertion.span.clone(),
+        format!(
+            "断言 {} 的谓词 {} 取值为 {value}，状态为 verified 但没有任何证据",
+            assertion.subject, assertion.predicate
+        ),
+        "在该 assert 声明上补 @evidence(E-xxx) 挂上来源与定位，或把状态改为 unverified/supported",
+    ))
 }
 
 /// 带证据库的完整证据检查：缺失证据 + 证据引用无效（03 §4 两个触发条件都覆盖）。
@@ -799,5 +837,132 @@ mod tests {
         assert_eq!(err.code, codes::KEY_001);
         assert_eq!(err.subject.as_deref(), Some("E-001"));
         assert_eq!(chain.len(), 1, "重复入库不覆盖既有证据");
+    }
+
+    // 用例 9（裁决 16 的最后一环）：断言侧——status=verified 且 evidence_refs 空 ⇒ ONTO-EVID-001。
+    //
+    // 这条用例是 AC-05 的原始判据形态：断言真的进了 Graph.assertions，若 check_evidence
+    // 只遍历 entity_ids()，「声明了已验证却没挂证据」就永远不红。
+    #[test]
+    fn evidence_verified_assertion_without_evidence_is_evid_001() {
+        let mut graph = Graph::new(demo_schema());
+        let span = SourceSpan::new("missing-evidence.onto", 19, 1);
+
+        // 红：断言声明 verified，没有任何 @evidence。
+        let mut assertion = Assertion::new("pv:Station/ST-001", "code", serde_json::json!("ST-001"))
+            .with_status(STATUS_VERIFIED)
+            .with_span(span.clone());
+        assertion.evidence_refs = Vec::new();
+        graph.add_assertion(assertion);
+
+        let red = check_evidence(&graph);
+        assert_eq!(red.len(), 1, "{red:?}");
+        let diagnostic = &red[0];
+        assert_eq!(diagnostic.code, codes::EVID_001);
+        assert!(diagnostic.is_error());
+        // subject = 断言主体（Assertion.subject，02 §3.1）；span = 断言行。
+        assert_eq!(diagnostic.subject.as_deref(), Some("pv:Station/ST-001"));
+        assert_eq!(diagnostic.span, Some(span.clone()));
+        assert!(diagnostic.hint.is_some());
+        assert!(diagnostic.message.contains("verified"));
+        assert!(diagnostic.message.contains("code"));
+
+        // 绿：补上证据引用后彻底不报（同一判据的红/绿对照）。
+        let mut ok = Graph::new(demo_schema());
+        ok.add_assertion(
+            Assertion::new("pv:Station/ST-001", "code", serde_json::json!("ST-001"))
+                .with_status(STATUS_VERIFIED)
+                .with_evidence("E1")
+                .with_span(span.clone()),
+        );
+        assert!(check_evidence(&ok).is_empty(), "挂了证据就不该报");
+
+        // 不强制要求证据的取值一个都不许报（不把不报扩大成漏报，也不把该报的报成别的）。
+        for status in [None, Some(STATUS_SUPPORTED), Some(STATUS_UNVERIFIED)] {
+            let mut graph = Graph::new(demo_schema());
+            let mut assertion =
+                Assertion::new("pv:Station/ST-001", "code", serde_json::json!("ST-001"));
+            assertion.status = status.map(str::to_owned);
+            assertion.span = Some(span.clone());
+            graph.add_assertion(assertion);
+            assert!(check_evidence(&graph).is_empty(), "status={status:?} 不该报");
+        }
+    }
+
+    // 用例 10：实体侧与断言侧在同一张图上各自独立报，条数不互相吞；顺序确定。
+    #[test]
+    fn evidence_entity_and_assertion_sides_report_independently() {
+        let mut graph = Graph::new(demo_schema());
+
+        let mut d1 = entity("D1");
+        d1.status = Some(STATUS_VERIFIED.to_owned());
+        d1.span = Some(SourceSpan::new("model.onto", 7, 3));
+        graph.add_entity(d1).unwrap();
+
+        graph.add_assertion(
+            Assertion::new("pv:Station/ST-001", "code", serde_json::json!("ST-001"))
+                .with_status(STATUS_VERIFIED)
+                .with_span(SourceSpan::new("model.onto", 12, 1)),
+        );
+        graph.add_assertion(
+            Assertion::new("pv:Station/ST-002", "code", serde_json::json!("ST-002"))
+                .with_status(STATUS_SUPPORTED)
+                .with_span(SourceSpan::new("model.onto", 13, 1)),
+        );
+
+        let diagnostics = check_evidence(&graph);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        // 实体侧先出（entity_ids 键序在前），断言侧随后（sort_key 升序）。
+        assert_eq!(diagnostics[0].subject.as_deref(), Some("pv:Device/D1"));
+        assert_eq!(diagnostics[1].subject.as_deref(), Some("pv:Station/ST-001"));
+        for diagnostic in &diagnostics {
+            assert_eq!(diagnostic.code, codes::EVID_001);
+            assert!(diagnostic.is_error());
+        }
+    }
+
+    // 用例 11：断言侧也是确定性的——两次运行字节相同、声明顺序不影响结果（R4）。
+    #[test]
+    fn evidence_assertion_side_is_deterministic() {
+        let decls = [
+            ("pv:Station/ST-001", "code", "ST-001", STATUS_VERIFIED),
+            ("pv:Station/ST-002", "name", "鹭岛储能", STATUS_VERIFIED),
+            ("pv:Station/ST-003", "code", "ST-003", STATUS_SUPPORTED),
+        ];
+
+        let build = |order: &[usize]| {
+            let mut graph = Graph::new(demo_schema());
+            for &index in order {
+                let (subject, predicate, value, status) = &decls[index];
+                graph.add_assertion(
+                    Assertion::new(*subject, *predicate, serde_json::json!(value))
+                        .with_status(*status)
+                        .with_span(SourceSpan::new("model.onto", 10 + index as u32, 1)),
+                );
+            }
+            graph
+        };
+
+        let render = |graph: &Graph| {
+            let diagnostics = check_evidence(graph);
+            serde_json::to_string(
+                &diagnostics
+                    .iter()
+                    .map(Diagnostic::to_json)
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap()
+        };
+
+        let forward = build(&[0, 1, 2]);
+        let backward = build(&[2, 1, 0]);
+        let first = render(&forward);
+        assert_eq!(first, render(&forward), "同输入两次运行必须字节相同");
+        assert_eq!(first, render(&backward), "声明顺序不影响结果");
+
+        let diagnostics = check_evidence(&forward);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        assert_eq!(diagnostics[0].subject.as_deref(), Some("pv:Station/ST-001"));
+        assert_eq!(diagnostics[1].subject.as_deref(), Some("pv:Station/ST-002"));
     }
 }
