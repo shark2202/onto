@@ -13,11 +13,12 @@ use onto_core::graph::{Assertion, Entity, Graph, RelationInstance};
 use onto_core::schema::{ConstraintDef, PropertyDef, RelationDef, Schema, TypeDef};
 use onto_core::version::Bitemporal;
 
+use super::rdf;
 use super::{
     context_for, is_reserved_prefix, meta_json, unsupported, Vocabulary, ASSERTIONS_KEY,
     EVIDENCE_KEY, ENTITY_KEY, FROM_KEY, KIND_ENTITY, KIND_KEY, KIND_RELATION, LABEL_KEY, META_KEY,
-    RESERVED_NODE_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY,
-    VALID_FROM_KEY, VALID_TO_KEY,
+    OBJECT_KEY, PREDICATE_KEY, RESERVED_NODE_KEYS, SCHEMA_KEY, SPAN_KEY, STATEMENT_TYPE_KEY,
+    STATUS_KEY, SUBJECT_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
 };
 
 /// 把图写成 JSON-LD 文档。
@@ -52,7 +53,7 @@ pub fn export_jsonld_bytes(g: &Graph) -> Result<Vec<u8>, OntoError> {
         let relation = g
             .relation(id)
             .ok_or_else(|| unsupported(format!("关系 {id} 在图上取不到"), "重试导出；持续失败请报内部缺陷"))?;
-        nodes.push(relation_to_node(relation)?);
+        nodes.push(relation_to_node(relation, &vocabulary)?);
     }
     for node in &nodes {
         check_node_iris(&vocabulary, node)?;
@@ -86,19 +87,37 @@ fn check_node_iris(vocabulary: &Vocabulary, node: &Value) -> Result<(), OntoErro
         .to_owned();
     for (key, value) in object {
         match key.as_str() {
-            "@id" | "@type" => {
+            "@id" => {
                 let text = value.as_str().ok_or_else(|| {
                     unsupported(
                         format!("节点 {subject} 的 {key} 不是字符串"),
-                        "JSON-LD 的 @id / @type 必须是字符串",
+                        "JSON-LD 的 @id 必须是字符串",
                     )
                     .with_subject(subject.clone())
                 })?;
                 vocabulary.expand(text, key, &subject)?;
             }
+            "@type" => {
+                // `@type` 可以是字符串或字符串数组（关系节点是两个类型：
+                // `rdf:Statement` + 关系自己的类）。
+                let items = match value {
+                    Value::Array(items) => items.as_slice(),
+                    other => std::slice::from_ref(other),
+                };
+                for item in items {
+                    let text = item.as_str().ok_or_else(|| {
+                        unsupported(
+                            format!("节点 {subject} 的 @type 里有非字符串项"),
+                            "JSON-LD 的 @type 必须是字符串或字符串数组",
+                        )
+                        .with_subject(subject.clone())
+                    })?;
+                    vocabulary.expand(text, key, &subject)?;
+                }
+            }
             key if key.starts_with('@') => {}
-            FROM_KEY | TO_KEY => {
-                // 关系两端是 IRI 位置（`{"@id": ...}`），本地名同样要展开校验。
+            FROM_KEY | TO_KEY | SUBJECT_KEY | PREDICATE_KEY | OBJECT_KEY => {
+                // 关系端点/关系类型都是 IRI 位置（`{"@id": ...}`），本地名同样要展开校验。
                 let iri = value
                     .get("@id")
                     .and_then(Value::as_str)
@@ -165,13 +184,37 @@ fn entity_to_node(entity: &Entity) -> Result<Value, OntoError> {
     Ok(Value::Object(node))
 }
 
-fn relation_to_node(relation: &RelationInstance) -> Result<Value, OntoError> {
+fn relation_to_node(
+    relation: &RelationInstance,
+    vocabulary: &Vocabulary,
+) -> Result<Value, OntoError> {
     let mut node = Map::new();
-    node.insert("@id".to_owned(), json!(relation.id));
-    node.insert("@type".to_owned(), json!(relation.type_name));
+    // 标准 RDF 具体化：关系的身份是一个 `rdf:Statement` 节点（不是一条命名边），
+    // 它承载被描述的三元组。主语 IRI 是关系标识的百分号编码（与 RDF 投影同源，
+    // 见 [`super::rdf::reification_iri`]）—— 不合成新身份，且双射（导入口能还原 id）。
+    node.insert("@id".to_owned(), json!(rdf::reification_iri(&relation.id)));
+    // 两个类型：具体化声明 + 关系自己的类型。后者让 SHACL 的 `sh:targetClass`
+    // （shacl 模块按关系实例类下形状）不至于是个空靶，且它才是 `type_name` 的
+    // **无损携带者**（`rdf:predicate` 是展开后的 IRI，不可逆）。
+    node.insert(
+        "@type".to_owned(),
+        json!([STATEMENT_TYPE_KEY, relation.type_name]),
+    );
+    // 三个位置写成节点引用（`{"@id": …}`）：JSON-LD expansion 才会产出真 IRI 宾语。
+    // 写成裸字符串会展开成字面量，RDF 图里就没有端点（AC-23 的「边集合一致」会变空）。
+    //
+    // `rdf:predicate` 必须写**绝对 IRI**（不是 `located_at` 这种裸名字）：真 JSON-LD
+    // 处理器对 `@id` 值做的是**文档相对**解析，不走 `@vocab`（实测 rdflib 7.6：
+    // 裸名字会变成 `file:///<文档目录>/located_at`），那样三条 `rdf:predicate` 就与
+    // RDF 投影对不上，AC-23 的「jsonld 覆盖 turtle」必红。
+    node.insert(SUBJECT_KEY.to_owned(), json!({ "@id": relation.from }));
+    node.insert(
+        PREDICATE_KEY.to_owned(),
+        json!({ "@id": vocabulary.expand(&relation.type_name, PREDICATE_KEY, &relation.id)? }),
+    );
+    node.insert(OBJECT_KEY.to_owned(), json!({ "@id": relation.to }));
     node.insert(KIND_KEY.to_owned(), json!(KIND_RELATION));
-    // 端点写成节点引用（`{"@id": ...}`）：JSON-LD expansion 才会产出真正的边。
-    // 写成裸字符串会展开成字面量，RDF 图里就没有边了（AC-23 的「边集合一致」会变空）。
+    // 属性图视图的边谓词（与 rdf:subject/rdf:object 同指一对端点；导入口校验一致）。
     node.insert(FROM_KEY.to_owned(), json!({ "@id": relation.from }));
     node.insert(TO_KEY.to_owned(), json!({ "@id": relation.to }));
 

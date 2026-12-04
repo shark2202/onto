@@ -6,6 +6,13 @@
 //! 所以「语义等价」不是靠人肉比对，而是构造上唯一。投影范围（哪些 JSON 侧结构
 //! 不进 RDF）与全部有损项写在文件头里（[`crate::jsonld::rdf::LOSSES`]）。
 //!
+//! # 关系实例是具体化，不是命名边
+//!
+//! 关系落成 `rdf:Statement` + `rdf:subject` / `rdf:predicate` / `rdf:object`，主语是
+//! 关系标识的百分号编码（[`crate::jsonld::rdf::reification_iri`]，双射）。关系标识
+//! 本身（`pv:located_at@pv:Device/INV-001->pv:Station/ST-001`）含 `@` 与 `>`，
+//! 直接拼成 IRI 会被 rdflib 判为非法（缺陷 #26 / 04 AC-23）。
+//!
 //! # 为什么 IRI 全写 `<...>`
 //!
 //! 不给 `@prefix` 就不引入 `PN_LOCAL` 的转义层（模型里的名字可以带引号、空格、

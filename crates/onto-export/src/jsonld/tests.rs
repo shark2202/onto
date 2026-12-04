@@ -308,7 +308,15 @@ fn expanded_triples(document: &Value, skip: &BTreeSet<String>) -> BTreeSet<(Stri
     let mut out = BTreeSet::new();
     for node in document["@graph"].as_array().expect("@graph") {
         let subject = expand(node["@id"].as_str().expect("@id"));
-        out.insert((subject.clone(), rdf_type.clone(), expand(node["@type"].as_str().expect("@type"))));
+        // `@type` 可以是字符串或字符串数组（关系节点带两个类型：rdf:Statement + 关系类）。
+        let types = match &node["@type"] {
+            Value::Array(items) => items.clone(),
+            other => vec![other.clone()],
+        };
+        for type_name in &types {
+            let name = type_name.as_str().expect("@type 的每一项都是字符串");
+            out.insert((subject.clone(), rdf_type.clone(), expand(name)));
+        }
         for (key, value) in node.as_object().unwrap() {
             if key.starts_with('@') {
                 continue;
@@ -546,4 +554,354 @@ fn context_is_sorted_and_stable() {
         ))
         .unwrap()
     );
+}
+
+// ---------------------------------------------------------------------------
+// 缺陷 #26 / 04 AC-23：关系实例用标准 RDF 具体化（禁止合成 IRI）
+// ---------------------------------------------------------------------------
+
+/// 一条**真实**的关系标识：它由 onto-lang 的 `{relation}@{from}->{to}` 生成，
+/// 里面的 `@` 与 `>` 让它不可能是合法 IRI（`>` 在 `IRIREF` 里根本不能出现）。
+const SYNTHETIC_RELATION_ID: &str = "pv:located_at@pv:Device/INV-001->pv:Station/ST-001";
+
+/// 带这条「非法字符」关系标识的图 —— 缺陷 #26 的最小复现。
+fn graph_with_synthetic_relation_id() -> Graph {
+    let mut graph = Graph::new(demo_schema());
+    let mut device = Entity::with_key("pv", "Device", "INV-001");
+    device.properties.insert("sn".into(), json!("INV-001"));
+    graph.add_entity(device).unwrap();
+    let mut site = Entity::new("ops:Site/S1", "ops:Site");
+    site.key = Some("S1".into());
+    graph.add_entity(site).unwrap();
+    let mut relation = RelationInstance::new(
+        SYNTHETIC_RELATION_ID,
+        "located_at",
+        "pv:Device/INV-001",
+        "ops:Site/S1",
+    );
+    relation.properties.insert("since".into(), json!("2023-06"));
+    relation.evidence_refs = vec!["ev:002".into()];
+    relation.span = Some(onto_core::api::SourceSpan::new("model.onto", 20, 3));
+    graph.add_relation(relation).unwrap();
+    graph
+}
+
+/// IRI 里不允许出现的字符（RFC 3987 / Turtle `IRIREF`）。
+fn iri_is_legal(iri: &str) -> bool {
+    if iri.is_empty() {
+        return false;
+    }
+    // 必须带 scheme（本投影不写相对 IRI）。
+    let has_scheme = iri
+        .split_once(':')
+        .map(|(scheme, rest)| {
+            !scheme.is_empty()
+                && !rest.is_empty()
+                && scheme
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+                && scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+                && super::ABSOLUTE_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str())
+        })
+        .unwrap_or(false);
+    if !has_scheme {
+        return false;
+    }
+    // `->` 这个具体形态是缺陷 #26 的指纹：它不是 IRI 的合法组成部分。
+    if iri.contains("->") {
+        return false;
+    }
+    !iri.chars().any(|c| {
+        matches!(c, '<' | '>' | '"' | '{' | '}' | '|' | '^' | '`' | '\\')
+            || c.is_whitespace()
+            || (c as u32) < 0x20
+    })
+}
+
+/// 判据 1（**能红**）：改回「关系标识直接拼进 IRI」就必红。
+///
+/// 现状断言：三种 RDF 序列化里出现的每一条 IRI 都合法。缺陷 #26 的形态是
+/// `urn:onto:pv:located_at@pv:Device/INV-001->pv:Station/ST-001`，它在这里会被
+/// `iri_is_legal` 拦下（含 `->`、含 `>`），rdflib 那边则是
+/// `does not look like a valid URI`。
+#[test]
+fn relation_iris_are_legal_in_all_three_serializations() {
+    let graph = graph_with_synthetic_relation_id();
+    let triples = super::rdf::project(&graph).expect("投影应当成功");
+
+    let mut iris: BTreeSet<String> = BTreeSet::new();
+    for triple in &triples {
+        iris.insert(triple.subject.clone());
+        iris.insert(triple.predicate.clone());
+        match &triple.object {
+            super::rdf::Term::Iri(iri) => {
+                iris.insert(iri.clone());
+            }
+            super::rdf::Term::Literal { .. } => {}
+        }
+    }
+    assert!(!iris.is_empty(), "空对空不算合法");
+    let illegal: Vec<&String> = iris.iter().filter(|iri| !iri_is_legal(iri)).collect();
+    assert!(
+        illegal.is_empty(),
+        "投影里有 {} 条不合规 IRI（缺陷 #26 复发？）：{illegal:?}\n全部：{iris:#?}",
+        illegal.len()
+    );
+
+    // 三种产物都不得出现那条合成 IRI 的原文（不只是投影层干净）。
+    for (name, bytes) in [
+        ("turtle", crate::turtle::export_turtle_bytes(&graph).unwrap()),
+        ("ntriples", crate::ntriples::export_ntriples_bytes(&graph).unwrap()),
+        ("jsonld", super::export_jsonld_bytes(&graph).unwrap()),
+    ] {
+        let text = String::from_utf8(bytes).unwrap();
+        // `>` 会被转义成 `\u003E`，所以两种写法都查。
+        for needle in [
+            "located_at@pv:Device/INV-001->",
+            "located_at@pv:Device/INV-001-\\u003E",
+        ] {
+            assert!(
+                !text.contains(needle),
+                "{name} 里仍出现合成 IRI 的原文 `{needle}`（缺陷 #26）"
+            );
+        }
+    }
+}
+
+/// 判据 2：关系落成 `rdf:Statement`，三个位置给被描述的三元组。
+#[test]
+fn relation_becomes_rdf_statement_with_three_positions() {
+    let graph = graph_with_synthetic_relation_id();
+    let triples = super::rdf::project(&graph).unwrap();
+    let statement = super::rdf::reification_iri(SYNTHETIC_RELATION_ID);
+
+    let statements: Vec<_> = triples
+        .iter()
+        .filter(|t| {
+            t.predicate == super::rdf::RDF_TYPE
+                && t.object == super::rdf::Term::Iri(super::rdf::RDF_STATEMENT.to_owned())
+        })
+        .collect();
+    assert_eq!(statements.len(), 1, "每条关系恰好一个 rdf:Statement 节点");
+    assert_eq!(statements[0].subject, statement, "具体化主语 = 关系的 IRI（双射编码）");
+
+    let objects_of = |predicate: &str| -> Vec<&super::rdf::Term> {
+        triples
+            .iter()
+            .filter(|t| t.subject == statement && t.predicate == predicate)
+            .map(|t| &t.object)
+            .collect()
+    };
+    assert_eq!(
+        objects_of(super::rdf::RDF_SUBJECT),
+        vec![&super::rdf::Term::Iri("urn:onto:pv:Device/INV-001".to_owned())],
+        "rdf:subject 必须指向源实体"
+    );
+    assert_eq!(
+        objects_of(super::rdf::RDF_PREDICATE),
+        vec![&super::rdf::Term::Iri("urn:onto:pv:located_at".to_owned())],
+        "rdf:predicate 必须指向关系类型（不是 onto:from 那种私有谓词）"
+    );
+    assert_eq!(
+        objects_of(super::rdf::RDF_OBJECT),
+        vec![&super::rdf::Term::Iri("urn:onto:ops:Site/S1".to_owned())],
+        "rdf:object 必须指向目标实体"
+    );
+    // 关系自己的类也落在 rdf:type 上（SHACL targetClass 的靶子）。
+    assert!(
+        objects_of(super::rdf::RDF_TYPE)
+            .contains(&&super::rdf::Term::Iri("urn:onto:pv:located_at".to_owned())),
+        "@type 里必须有关系的类"
+    );
+}
+
+/// 判据 3（**能红**）：丢掉边属性（span / 证据 / 关系属性）就必红。
+///
+/// 「边属性挂在该节点上」是具体化的全部意义：关系实例本身有属性与溯源，
+/// 丢在别处或干脆不写，属性图的信息就静默没了。
+#[test]
+fn relation_edge_attributes_hang_on_the_statement_node() {
+    let graph = graph_with_synthetic_relation_id();
+    let triples = super::rdf::project(&graph).unwrap();
+    let statement = super::rdf::reification_iri(SYNTHETIC_RELATION_ID);
+
+    let values_on_statement: Vec<(String, String)> = triples
+        .iter()
+        .filter(|t| t.subject == statement)
+        .map(|t| {
+            let object = match &t.object {
+                super::rdf::Term::Iri(iri) => format!("<{iri}>"),
+                super::rdf::Term::Literal { lexical, .. } => lexical.clone(),
+            };
+            (t.predicate.clone(), object)
+        })
+        .collect();
+
+    let span_iri = format!("urn:onto:vocab:{}", SPAN_KEY.trim_start_matches("onto:"));
+    for (predicate, expected) in [
+        (span_iri.clone(), "model.onto:20:3".to_owned()),
+        (
+            "urn:onto:vocab:kind".to_owned(),
+            super::KIND_RELATION.to_owned(),
+        ),
+        ("urn:onto:pv:since".to_owned(), "2023-06".to_owned()),
+        (
+            "http://www.w3.org/ns/prov#wasDerivedFrom".to_owned(),
+            "ev:002".to_owned(),
+        ),
+    ] {
+        assert!(
+            values_on_statement
+                .iter()
+                .any(|(p, v)| p == &predicate && v == &expected),
+            "具体化节点 {statement} 上缺少边属性 <{predicate}> = {expected:?}；\
+             丢掉它就是静默有损（现有：{values_on_statement:#?}）"
+        );
+    }
+    // 边属性不许漂到实体节点上。
+    assert!(
+        triples
+            .iter()
+            .filter(|t| t.predicate == span_iri)
+            .all(|t| t.subject == statement),
+        "onto:span 只能挂具体化节点，不许挂到实体上"
+    );
+}
+
+/// 判据 4：具体化 IRI 是关系标识的**双射**编码（编码→解码逐字节还原）。
+#[test]
+fn reification_iri_is_a_bijection_on_the_relation_identity() {
+    for relation_id in [
+        SYNTHETIC_RELATION_ID,
+        "pv:located_at/1",
+        "located_at@grid:Device/INV-001->om:Metric/M-001",
+        "含中文与空格的标识 x",
+    ] {
+        let iri = super::rdf::reification_iri(relation_id);
+        assert!(
+            iri.starts_with(super::rdf::REIFICATION_BASE),
+            "具体化 IRI 必须落在固定基座下：{iri}"
+        );
+        assert!(iri_is_legal(&iri), "具体化 IRI 必须合法：{iri}");
+        assert!(
+            !iri.contains('@') || iri.contains("%40"),
+            "`@` 必须被百分号编码（或不存在）：{iri}"
+        );
+        assert_eq!(
+            super::rdf::relation_id_from_reification(&iri).as_deref(),
+            Some(relation_id),
+            "编码→解码必须逐字节回到原标识"
+        );
+    }
+    // 不是本格式的具体化 IRI ⇒ 不还原（不静默换一个标识）。
+    assert_eq!(
+        super::rdf::relation_id_from_reification("urn:onto:pv:located_at/1"),
+        None
+    );
+    assert_eq!(
+        super::rdf::relation_id_from_reification("urn:onto:reif:pv%ZZ"),
+        None,
+        "坏掉的百分号转义必须报「不认识」，不许猜"
+    );
+}
+
+/// 判据 5：三格式同图 —— 关系的具体化三元组在 JSON-LD expansion 与投影里一致，
+/// 且回读后 `RelationInstance`（含那条 `@`/`->` 的 id）逐字段不变。
+#[test]
+fn relation_reification_survives_jsonld_roundtrip() {
+    let graph = graph_with_synthetic_relation_id();
+    let bytes = super::export_jsonld_bytes(&graph).unwrap();
+    let restored = super::import_jsonld(&bytes).expect("具体化形态必须可回读");
+
+    assert_eq!(restored, graph, "关系实例（id/两端/属性/证据/span）必须一个不丢");
+    let relation = restored.relation(SYNTHETIC_RELATION_ID).expect("id 必须逐字节还原");
+    assert_eq!(relation.type_name, "located_at");
+    assert_eq!(relation.from, "pv:Device/INV-001");
+    assert_eq!(relation.to, "ops:Site/S1");
+    assert_eq!(relation.properties.get("since"), Some(&json!("2023-06")));
+
+    // 同图判据（本条与 three_rdf_serializations_share_one_graph 互补：
+    // 后者用独立 expansion 判**全部**三元组，这里专判 `@`/`->` 这一路）。
+    let document = export_document(&graph);
+    let statement = super::rdf::reification_iri(SYNTHETIC_RELATION_ID);
+    let node = document["@graph"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["@id"] == json!(statement))
+        .expect("关系必须作为具体化节点出现在 @graph 里");
+    assert_eq!(
+        node["@type"],
+        json!([super::STATEMENT_TYPE_KEY, "located_at"]),
+        "两个类型：具体化声明 + 关系的类"
+    );
+    assert_eq!(node["onto:kind"], json!(super::KIND_RELATION));
+}
+
+/// 判据 6（**能红**）：抹掉具体化的一个位置就必红（缺 `rdf:subject` ⇒ 报错，不静默）。
+#[test]
+fn missing_reification_position_is_reported_not_dropped() {
+    let graph = graph_with_synthetic_relation_id();
+    let document = export_document(&graph);
+    let statement = super::rdf::reification_iri(SYNTHETIC_RELATION_ID);
+
+    for key in [
+        super::SUBJECT_KEY,
+        super::PREDICATE_KEY,
+        super::OBJECT_KEY,
+    ] {
+        let mut broken = document.clone();
+        for node in broken["@graph"].as_array_mut().unwrap() {
+            if node["@id"] == json!(statement) {
+                node.as_object_mut().unwrap().remove(key);
+            }
+        }
+        let error = super::import_jsonld(&serde_json::to_vec(&broken).unwrap())
+            .expect_err("缺具体化位置必须报错");
+        assert_eq!(error.code, codes::EXPORT_001, "{error:?}");
+        assert!(error.message.contains(key), "要点名缺的是哪个位置：{error:?}");
+    }
+}
+
+/// 判据 7：镜像位置不一致（`onto:from` 与 `rdf:subject` 各说一套）⇒ 报错。
+#[test]
+fn inconsistent_edge_predicate_and_position_is_reported() {
+    let graph = graph_with_synthetic_relation_id();
+    let document = export_document(&graph);
+    let statement = super::rdf::reification_iri(SYNTHETIC_RELATION_ID);
+
+    for (key, wrong) in [
+        (super::FROM_KEY, json!({"@id": "pv:Device/OTHER"})),
+        (super::TO_KEY, json!({"@id": "ops:Site/OTHER"})),
+    ] {
+        let mut broken = document.clone();
+        for node in broken["@graph"].as_array_mut().unwrap() {
+            if node["@id"] == json!(statement) {
+                node.as_object_mut().unwrap().insert(key.to_owned(), wrong.clone());
+            }
+        }
+        let error = super::import_jsonld(&serde_json::to_vec(&broken).unwrap())
+            .expect_err("镜像位置不一致必须报错");
+        assert_eq!(error.code, codes::EXPORT_001, "{error:?}");
+        assert!(
+            error.message.contains("不一致"),
+            "报错要说清是「不一致」而不是别的：{error:?}"
+        );
+    }
+}
+
+/// 判据 8：具体化是有损面之外的新映射，必须在文件头写清（AC-23 的「有损清单」）。
+#[test]
+fn rdf_header_declares_relation_as_statement() {
+    let graph = graph_with_synthetic_relation_id();
+    for (name, bytes) in [
+        ("turtle", crate::turtle::export_turtle_bytes(&graph).unwrap()),
+        ("ntriples", crate::ntriples::export_ntriples_bytes(&graph).unwrap()),
+    ] {
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(
+            text.contains("relation-as-statement"),
+            "{name} 的文件头必须声明关系落成具体化"
+        );
+    }
 }

@@ -12,7 +12,7 @@
 //! |---|---|
 //! | 命名空间前缀 | [`context_for`]：每个模型 `namespace` 前缀 → 它自己的 `iri_base`，`@vocab` = 默认命名空间的 `iri_base`，含 `"@version": 1.1`（02 §10.1 规则 1–2） |
 //! | 实体 | `@graph` 里的节点：`@id` = 实体标识，`@type` = 类型名 |
-//! | 关系实例 | `@graph` 里的节点：`@id` = 关系标识，`@type` = 关系类型名，两端用 `onto:from` / `onto:to` |
+//! | 关系实例 | `@graph` 里的**标准 RDF 具体化**节点：`@id` = 关系的具体化 IRI（[`rdf::reification_iri`]，关系标识的百分号编码——**不合成新身份**）、`@type` = `rdf:Statement`，`rdf:subject` / `rdf:predicate` / `rdf:object` 指两端与关系类型；`onto:from` / `onto:to` 作为属性图视图的边谓词一并保留 |
 //! | 属性 | 节点上的谓词（键名原样保留，不做 IRI 改写，故可无损回读） |
 //! | 证据 | `prov:wasDerivedFrom`（02 §10.1 给出的两个选项之一，这里固定用它） |
 //! | 业务时间 | OWL-Time 的 `time:hasBeginning` / `time:hasEnd`（02 §10.1） |
@@ -79,6 +79,28 @@
 //! - `ONTO-KEY-001`：导入时同一标识重复（来自 [`Graph::add_entity`] /
 //!   [`Graph::add_relation`]，不静默合并）。
 
+//! # 关系实例：标准 RDF 具体化（缺陷 #26）
+//!
+//! 关系在模型里是**节点**（带属性、证据、双时态、源位置），但它的标识
+//! `pv:located_at@pv:Device/INV-001->pv:Station/ST-001`（onto-lang 的
+//! `{relation}@{from}->{to}`）**不是合法 IRI**：`>` 在 `IRIREF` 里根本不能出现。
+//! 所以关系落成 RDF 1.1 标准具体化：
+//!
+//! ```text
+//! <urn:onto:reif:pv%3Alocated_at%40…> a rdf:Statement ;
+//!     rdf:subject   <urn:onto:pv:Device/INV-001> ;
+//!     rdf:predicate <urn:onto:pv:located_at> ;
+//!     rdf:object    <urn:onto:pv:Station/ST-001> .
+//! ```
+//!
+//! 具体化主语的 IRI 是关系标识的**百分号编码**（[`rdf::reification_iri`]，双射可还原），
+//! 而不是空白节点：02 §19.3.1 第 6 条禁止空白节点承载关系实例，且 rdflib 解析
+//! Turtle / N-Triples 时会重新编号空白节点 —— 那样「jsonld 覆盖 turtle 全部三元组」
+//! （04 AC-23 第 2 句）永远不成立。
+//!
+//! 边属性（`onto:kind` / `onto:span` / 关系自己的属性 / 证据 / 双时态）全部挂在
+//! 这个具体化节点上；`onto:from` / `onto:to` 作为属性图视图的边谓词一并保留。
+
 pub mod export;
 pub mod import;
 pub mod rdf;
@@ -104,6 +126,10 @@ use onto_core::schema::Schema;
 pub const RESERVED_PREFIXES: &[(&str, &str)] = &[
     ("onto", "urn:onto:vocab:"),
     ("prov", "http://www.w3.org/ns/prov#"),
+    // 关系实例用 RDF 1.1 标准具体化（`rdf:Statement` + `rdf:subject/predicate/object`，
+    // 02 §19.3.1 第 6 条只允许空白节点承载匿名类表达式，所以具体化主语用**命名节点**；
+    // 见 [`rdf::reification_iri`]）。`rdf` 因此必须声明（规则 5）。
+    ("rdf", "http://www.w3.org/1999/02/22-rdf-syntax-ns#"),
     ("sh", "http://www.w3.org/ns/shacl#"),
     ("time", "http://www.w3.org/2006/time#"),
     ("xsd", "http://www.w3.org/2001/XMLSchema#"),
@@ -335,10 +361,18 @@ pub const META_KEY: &str = "onto:meta";
 pub const ASSERTIONS_KEY: &str = "onto:assertions";
 /// 节点的对象种类（`entity` / `relation`）。
 pub const KIND_KEY: &str = "onto:kind";
-/// 关系的源端。
+/// 关系的源端（属性图视图的边谓词；概念上与 [`SUBJECT_KEY`] 同一件事）。
 pub const FROM_KEY: &str = "onto:from";
-/// 关系的目标端。
+/// 关系的目标端（概念上与 [`OBJECT_KEY`] 同一件事）。
 pub const TO_KEY: &str = "onto:to";
+/// 具体化声明的类型名（`rdf:Statement`）。
+pub const STATEMENT_TYPE_KEY: &str = "rdf:Statement";
+/// 具体化的三元组位置（RDF 1.1 标准谓词）。
+pub const SUBJECT_KEY: &str = "rdf:subject";
+/// 具体化的谓词位置（= 关系类型）。
+pub const PREDICATE_KEY: &str = "rdf:predicate";
+/// 具体化的宾语位置。
+pub const OBJECT_KEY: &str = "rdf:object";
 /// 实体（或关系）的用户键。
 pub const ENTITY_KEY: &str = "onto:key";
 /// 标签。
@@ -370,6 +404,9 @@ pub const RESERVED_NODE_KEYS: &[&str] = &[
     KIND_KEY,
     FROM_KEY,
     TO_KEY,
+    SUBJECT_KEY,
+    PREDICATE_KEY,
+    OBJECT_KEY,
     ENTITY_KEY,
     LABEL_KEY,
     STATUS_KEY,

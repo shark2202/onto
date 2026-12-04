@@ -104,6 +104,7 @@ pub const PREFIXES: &str = "\
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
 @prefix onto: <https://onto.example/onto#> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
+@prefix time: <http://www.w3.org/2006/time#> .
 @prefix vocab: <https://onto.example/vocab#> .
 ";
 

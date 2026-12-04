@@ -14,8 +14,8 @@ use onto_core::schema::{
 };
 use onto_core::version::Bitemporal;
 use onto_export::jsonld::{
-    context_for, export_jsonld, export_jsonld_bytes, import_jsonld, Vocabulary, ASSERTIONS_KEY,
-    META_KEY, SCHEMA_KEY,
+    context_for, export_jsonld, export_jsonld_bytes, import_jsonld, rdf::reification_iri, Vocabulary,
+    ASSERTIONS_KEY, META_KEY, SCHEMA_KEY,
 };
 
 fn demo_schema() -> Schema {
@@ -211,14 +211,29 @@ fn export_covers_schema_and_instances() {
     let nodes = document["@graph"].as_array().unwrap();
     assert_eq!(nodes.len(), 5, "3 个实体 + 2 条关系实例");
 
-    // 关系实例作为带 @id / @type 的节点，两端用 onto:from / onto:to。
+    // 关系实例落成**标准 RDF 具体化**（缺陷 #26）：@id = 具体化 IRI（关系标识的双射
+    // 百分号编码，不是带 `@`/`->` 的合成 IRI），@type = rdf:Statement，被描述的三元组
+    // 由 rdf:subject / rdf:predicate / rdf:object 三个位置给出。
+    let statement = reification_iri("pv:located_at/1");
     let edge = nodes
         .iter()
-        .find(|node| node["@id"] == json!("pv:located_at/1"))
-        .expect("关系实例必须出现在 @graph 里");
-    assert_eq!(edge["@type"], json!("located_at"));
+        .find(|node| node["@id"] == json!(statement))
+        .expect("关系实例必须作为 rdf:Statement 节点出现在 @graph 里");
+    assert_eq!(
+        edge["@type"],
+        json!(["rdf:Statement", "located_at"]),
+        "关系节点两个类型：具体化声明 + 关系类（后者承载 type_name）"
+    );
     assert_eq!(edge["onto:kind"], json!("relation"));
-    // W11：端点写成节点引用（`{"@id": …}`），JSON-LD expansion 才产得出真正的边。
+    // 位置写成节点引用（`{"@id": …}`），JSON-LD expansion 才产得出 IRI 宾语。
+    assert_eq!(edge["rdf:subject"], json!({"@id": "pv:Device/D1"}));
+    assert_eq!(
+        edge["rdf:predicate"],
+        json!({"@id": "urn:onto:pv:located_at"}),
+        "谓词位置写展开后的绝对 IRI：真 JSON-LD 处理器对 @id 值不走 @vocab"
+    );
+    assert_eq!(edge["rdf:object"], json!({"@id": "pv:Station/ST1"}));
+    // 属性图视图的边谓词保留（与 rdf:subject/rdf:object 同指一处）。
     assert_eq!(edge["onto:from"], json!({"@id": "pv:Device/D1"}));
     assert_eq!(edge["onto:to"], json!({"@id": "pv:Station/ST1"}));
     assert_eq!(edge["since"], json!("2023-06"), "关系属性映射为谓词");
