@@ -124,4 +124,11 @@
             </rdfs:Datatype>
         </owl:equivalentClass>
     </rdfs:Datatype>
+    <!-- DisjointDataProperties：owl:AllDisjointProperties + owl:members（OWL 2 RDF 映射） -->
+    <owl:AllDisjointProperties>
+        <owl:members rdf:parseType="Collection">
+            <rdf:Description rdf:about="#serialNumber"/>
+            <rdf:Description rdf:about="#firmware"/>
+        </owl:members>
+    </owl:AllDisjointProperties>
 </rdf:RDF>
