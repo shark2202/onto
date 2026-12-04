@@ -14,6 +14,7 @@ use onto_core::api::{Diagnostic, Envelope, Severity};
 use crate::args::Args;
 
 /// 输出通道。
+#[derive(Clone, Debug)]
 pub struct Out {
     json: bool,
     quiet: bool,
@@ -30,12 +31,45 @@ impl Out {
         }
     }
 
+    /// 同一通道，但强制 JSON 信封。`query --format json` 与 `--json` 必须等价，
+    /// 否则同一份数据会有两种 stdout 形态（03 §3.1 只定义了单对象信封）。
+    pub fn as_json(&self) -> Self {
+        Self {
+            json: true,
+            ..self.clone()
+        }
+    }
+
     /// 只保留不低于 `level` 的诊断（保住原有顺序）。
     fn visible<'a>(&self, diagnostics: &'a [Diagnostic]) -> Vec<&'a Diagnostic> {
         diagnostics
             .iter()
             .filter(|d| rank(d.severity) >= rank(self.level))
             .collect()
+    }
+
+    /// 行式输出（`--format table|jsonl`）：诊断走 **stderr**，stdout 只留数据行，
+    /// 这样下游可以只管道解析 stdout（03 §1.2「诊断不写进 stdout 的自由文本」）。
+    /// 退出码仍按 03 §2.3 由**未过滤**的诊断决定，与显示级别无关。
+    pub fn diagnostics_to_stderr(&self, diagnostics: &[Diagnostic]) {
+        for diagnostic in self.visible(diagnostics) {
+            let mut line = format!(
+                "{} {}: {}",
+                diagnostic.severity.as_str(),
+                diagnostic.code,
+                diagnostic.message
+            );
+            if let Some(span) = &diagnostic.span {
+                line.push_str(&format!(" ({span})"));
+            }
+            if let Some(subject) = &diagnostic.subject {
+                line.push_str(&format!(" [{subject}]"));
+            }
+            eprintln!("{line}");
+            if let Some(hint) = &diagnostic.hint {
+                eprintln!("  hint: {hint}");
+            }
+        }
     }
 
     /// 输出一个信封；`--json` 时**只**输出一个 JSON 对象（单行 + 换行）。

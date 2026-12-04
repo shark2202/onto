@@ -1,25 +1,38 @@
-//! 极简参数解析（P0 只覆盖 brief #50 / 03-接口与命令.md §2 的命令面）。
+//! 极简参数解析（03-接口与命令.md §2 的命令面）。
 //!
 //! 只做**语法**：把 `onto <command> <positional..> --flag --opt value` 拆成三堆。
 //! 语义（哪些参数属于哪个命令）在各命令自己那边判，避免这里长成一个框架。
 //!
-//! 未实现的参数不静默接受：`--log` / `--trace` / `--shapes` 等 P0 之外的开关一律
-//! 报用法错误（退出码 2），提示里写明"P0 未实现"，不给"看起来生效了"的错觉（R3）。
+//! 未实现的参数不静默接受：`--gbnf` / `--trace` / `--shapes` / `--as-of-*` 等
+//! 未实现的开关一律报用法错误（退出码 2），提示里写明"未实现"，不给"看起来生效了"
+//! 的错觉（R3）。
+//!
+//! 可重复选项（`--where` 过滤器）保留**全部**出现，见 [`Args::opt_all`]：
+//! 只留最后一个等于静默丢掉前面几条过滤器。
 
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 不需要值的开关。
-pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help"];
+pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help", "summary"];
 
 /// 需要值的选项。
 pub const OPTIONS: &[&str] = &[
-    "root", "out", "format", "id", "file", "level",
+    "root", "out", "format", "id", "file", "level", "where", "limit", "view", "log",
 ];
 
 /// 文档列出但本波**未实现**的参数：显式拒绝，不静默忽略（R3）。
 ///
 /// 不给它们开值/开关位——只要开了任何一位，就会在别的命令里被“当成生效了”。
-pub const UNIMPLEMENTED_OPTIONS: &[&str] = &["gbnf", "trace", "log", "shapes", "unit"];
+/// `--as-of-valid` / `--as-of-tx`（03 §2.2 的时间回溯）同理：v1 没有可见集口径，
+/// 显式拒绝好过静默返回“当前视图”（那会把未实现伪装成结论）。
+pub const UNIMPLEMENTED_OPTIONS: &[&str] = &[
+    "gbnf",
+    "trace",
+    "shapes",
+    "unit",
+    "as-of-valid",
+    "as-of-tx",
+];
 
 /// 解析结果。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -32,6 +45,8 @@ pub struct Args {
     pub flags: BTreeSet<String>,
     /// 有值选项（同名后者覆盖前者）。
     pub options: BTreeMap<String, String>,
+    /// 有值选项的**全部**出现，按命令行顺序（可重复选项用）。
+    pub pairs: Vec<(String, String)>,
 }
 
 impl Args {
@@ -41,6 +56,15 @@ impl Args {
 
     pub fn opt(&self, name: &str) -> Option<&str> {
         self.options.get(name).map(String::as_str)
+    }
+
+    /// 某个选项的全部取值，按出现顺序（`--where` 这类可重复选项用）。
+    pub fn opt_all(&self, name: &str) -> Vec<&str> {
+        self.pairs
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
     }
 }
 
@@ -71,14 +95,15 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
                         .next()
                         .ok_or_else(|| format!("`--{name}` 缺少值"))?,
                 };
-                args.options.insert(name.to_string(), value);
+                args.options.insert(name.to_string(), value.clone());
+                args.pairs.push((name.to_string(), value));
             } else if UNIMPLEMENTED_OPTIONS.contains(&name) {
                 return Err(format!(
-                    "未知参数 `--{name}`：03 §1.1/§2.2 列出但本波未实现（P0 之外），用已实现的能力或等后续波次"
+                    "未知参数 `--{name}`：03 §1.1/§2.2 列出但本波未实现，用已实现的能力或等后续波次"
                 ));
             } else {
                 return Err(format!(
-                    "未知参数 `--{name}`：P0 命令面只实现了 {}",
+                    "未知参数 `--{name}`：已实现的命令面只有 {}",
                     implemented_summary()
                 ));
             }
@@ -91,8 +116,10 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
     Ok(args)
 }
 
-/// P0 已实现的能力小结，用于用法错误提示（不假装更多）。
+/// 已实现的能力小结，用于用法错误提示（不假装更多）。
 pub fn implemented_summary() -> &'static str {
-    "eval / validate / lint / spec / tx begin|write|commit|rollback / export --format jsonld \
-     （--json --root --strict --quiet --out --id --file --level）"
+    "eval / validate / lint / query / diff / merge / mcp / spec / \
+     tx begin|write|commit|rollback / \
+     export --format jsonld|shacl|sql|mermaid|svg / render --view ... \
+     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary）"
 }
