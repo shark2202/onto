@@ -2544,6 +2544,61 @@ def chk_l0_readable(ctx, step, rec, structures_csv, allow_refusal="0"):
                    % (codes, structures, _short([d.get("message") for d in ds], 240)))
 
 
+def chk_named_structures_cover(ctx, step, rec, structures_csv, baseline_csv):
+    """02 §19.3.0 L0「message 必须**写明缺哪一种结构**」的**棘轮**（brief #401）。
+
+    与 `l0_readable` 的分工：那条判「点了名 ⇒ 记 NOT-RUN（而不是 FAIL）」，只要求**任意一种**
+    结构被点名；本条判「点名覆盖**不许回退**」—— 样本在 `named_baseline` 里登记的每一种结构名，
+    **本次** error 报文的并集里都必须仍在。
+
+    为什么必须单独一条：只判「报了码」等于允许「不支持」四个字；只判「任意一种被点名」等于允许
+    点名覆盖从 4 种退到 1 种仍然是绿的 —— 那不是判据，是签名。棘轮把「今天已经做到的那部分」
+    钉成下界，回归即红。
+
+    三态（与 l0_readable 的边界分开，不互相掩盖）：
+      · 样本已可读（exit=0）                     ⇒ ok（闸门**未触发**，不是 PASS 也不是 FAIL）
+      · 崩溃 / 超时 / 非信封 / 码不在 03 §4 表内   ⇒ False（那本来就让 l0_readable 判 FAIL）
+      · baseline 里某个结构名不再出现              ⇒ False（R3：不许静默丢）
+      · baseline 全部仍被点名                      ⇒ True
+
+    **自陈边界**：它判**下界**，不判**全量**。点名不全的已知成因是 **D-4**（`dedup_diags` 按
+    `(code, subject)` 去重而 `fail()` 不设 subject，`crates/onto-owl/src/{rdfxml,turtle}.rs`，
+    不在本 OWN）—— 实测 `advanced.owl` 的 `hasSelf` / `datatypeDefinition` / `equivalentProperty`
+    在任何 error 报文里一次都不出现。本断言**不**声称「样本用到的每一种结构都被点名」。
+    另：`baseline ⊆ structures` 是自检（闸门与被测对象必须同一张清单），不一致直接红，
+    防止下界里混进一个永远匹配不上的名字、把闸门变成永红或永绿。
+    """
+    allowed = [x.strip() for x in str(structures_csv or "").split(",") if x.strip()]
+    baseline = [x.strip() for x in str(baseline_csv or "").split(",") if x.strip()]
+    if not baseline:
+        return False, "判据没登记任何必点名结构（空对空不算闸门）"
+    stray = [b for b in baseline if b not in allowed]
+    if stray:
+        return False, ("named_baseline 里的 %s 不在本样本的 structures 清单里（%s）—— "
+                       "闸门与被测对象不是同一张清单" % (stray, allowed))
+    if rec.timed_out:
+        return False, "超时 %ds 无结论 —— 挂死不等于「点名覆盖未回退」" % CMD_TIMEOUT
+    if rec.exit == 0:
+        return True, ("样本已可读（exit=0），点名闸门未触发；下界 %s 保留待用" % baseline)
+    blob = ((rec.stdout or "") + "\n" + (rec.stderr or "")).strip()
+    if rec.exit == 3 or "panicked" in blob.lower() or "stack backtrace" in blob.lower():
+        return False, "崩溃（exit=%s）—— 崩溃不是「报码并点名」：%s" % (rec.exit, _short(blob, 200))
+    if rec.envelope is None:
+        return False, "exit=%s 且 stdout 不是信封（%s）—— 报文去哪儿了都不可判" % (
+            rec.exit, rec.parse_note)
+    ds = [d for d in (rec.envelope.get("diagnostics") or []) if isinstance(d, dict)]
+    msgs = [str(d.get("message") or "") for d in ds
+            if d.get("severity") == "error" and d.get("code") in ctx.spec_codes]
+    named = [s for s in allowed if any(s.lower() in m.lower() for m in msgs)]
+    missing = [b for b in baseline if b not in named]
+    if missing:
+        return False, ("点名覆盖回退：%s 以前在 error 报文里被点名，现在不出现了（R3：不许静默丢）—— "
+                       "本次点名 %s / 声明 %s" % (missing, named or "[]", allowed))
+    return True, ("点名棘轮：下界 %d 种全部仍被点名（%s）；本样本声明 %d 种，未点名的 %s 属 D-4 已知缺口"
+                  % (len(baseline), baseline, len(allowed),
+                     [x for x in allowed if x not in named] or "无"))
+
+
 def _unshare_bnodes(g):
     """把被**多处引用**的空白节点克隆成多份（每个入边一份）。
 
@@ -2714,8 +2769,14 @@ def chk_not_promised(ctx, step, rec, required_csv="L3 语义（推理）|L4 GUI"
     missing = [w for w in want if w not in declared]
     if missing:
         return False, "NOT_PROMISED 缺 %s（实际声明 %s）—— 边界没写全" % (missing, declared)
-    return True, ("L3/L4 已显式不承诺：%s —— 按 02 §19.3.0 **不在承诺范围**"
-                  "（本 AC 不判推理、不判 GUI）" % "、".join(declared))
+    # 光说「不判」不算说清楚：**为什么不判**必须落成字段（brief #401：「在 detail 写明理由」）。
+    # 散文里的理由会失传，字段不会 —— 与 NOT_PROMISED 同一个理由。
+    reason = getattr(mod, "NOT_PROMISED_REASON", None)
+    if not isinstance(reason, str) or not reason.strip():
+        return False, ("边界声明缺理由（NOT_PROMISED_REASON 为空）—— 「不判 L3/L4」必须写明"
+                       "为什么不判，否则下一个人会把它读成「还没做」而不是「承诺外」")
+    return True, ("L3/L4 已显式不承诺：%s —— 按 02 §19.3.0 **不在承诺范围**；"
+                  "理由：%s" % ("、".join(declared), reason.strip()))
 
 
 def chk_owl_restrictions(ctx, step, rec, path_tpl, fmt, orig_tpl, orig_fmt, min_count="0"):
@@ -2826,6 +2887,7 @@ CHECKS = {
     "owl_counts_equal": chk_owl_counts_equal,
     # ── AC-29b Protégé 基准（L0 可读 / L1 往返保真 / L2 结构等价；L3/L4 不承诺）──
     "l0_readable": chk_l0_readable,
+    "named_structures_cover": chk_named_structures_cover,
     "rdf_preserves": chk_rdf_preserves,
     "owl_structure_complete": chk_owl_structure,
     "owl_restrictions_match": chk_owl_restrictions,
