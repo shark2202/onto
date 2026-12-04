@@ -10,7 +10,7 @@
   "steps": [
     {
       "label": "AC-03/S1",
-      "wall_ms": 2.8,
+      "wall_ms": 2.7,
       "exit": 1,
       "cmd": "onto --root target/acceptance/ac-03 validate --json work/cardinality.onto"
     }

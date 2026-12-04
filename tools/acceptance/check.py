@@ -1705,7 +1705,11 @@ def print_report(ctx, results, counts, mutation_note):
     elif counts[NOTRUN]:
         print("结论: 无 FAIL，但 %d 条未观测到（未触发 ≠ 通过）。" % counts[NOTRUN])
     else:
-        print("结论: 八条 P0 AC 全部 PASS（仍需 04 §十一 独立验收流程复跑）。")
+        p0_set = {"AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-07", "AC-11", "AC-15"}
+        acs = sorted(set(r["ac"] for r in results))
+        n_p0 = sum(1 for a in acs if a in p0_set)
+        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条），仍需 04 §十一 独立验收流程复跑。"
+              % (len(acs), n_p0, len(acs) - n_p0))
 
 
 def write_bench(results, ctx):

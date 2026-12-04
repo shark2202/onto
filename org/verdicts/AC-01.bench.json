@@ -10,7 +10,7 @@
   "steps": [
     {
       "label": "AC-01/S1",
-      "wall_ms": 4.0,
+      "wall_ms": 3.9,
       "exit": 1,
       "cmd": "onto --root target/acceptance/ac-01 eval --json work/parse-error.onto"
     }

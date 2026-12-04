@@ -10,7 +10,7 @@
   "steps": [
     {
       "label": "AC-02/S1",
-      "wall_ms": 3.7,
+      "wall_ms": 3.5,
       "exit": 1,
       "cmd": "onto --root target/acceptance/ac-02 validate --json work/dangling-ref.onto"
     }

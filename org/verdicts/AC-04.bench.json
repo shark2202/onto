@@ -10,7 +10,7 @@
   "steps": [
     {
       "label": "AC-04/S1",
-      "wall_ms": 3.2,
+      "wall_ms": 2.5,
       "exit": 1,
       "cmd": "onto --root target/acceptance/ac-04 validate --json work/cycle.onto"
     }
