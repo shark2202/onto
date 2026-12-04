@@ -52,7 +52,8 @@ P1_SET = {"AC-06", "AC-08", "AC-09", "AC-10", "AC-12", "AC-13", "AC-14", "AC-16"
 NEW_SET = {"AC-19", "AC-20", "AC-21"}
 # P2 = 标准互操作与 OWL 2（04 §三 AC-22..AC-30）。本波只有 AC-30 有验收用例（#319）；
 # AC-25..29 的用例归后续 @acceptance，未写之前它们不会出现在结果里，也不折算 PASS。
-P2_SET = {"AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29", "AC-30"}
+P2_SET = {"AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29",
+          "AC-30", "AC-31", "AC-32"}
 GROUP_ORDER = ["P0", "P1", "新增", "P2", "未分组"]
 
 
@@ -2353,6 +2354,9 @@ def main(argv):
 
     # 旧产物不得出三态结论（见 binary_staleness）：把结果降为 NOT-RUN，原判保留在 verdict 里。
     results = apply_stale_gate(results, stale is True, stale_detail)
+    # 覆盖率：规格里定义但没用例的 AC 必须现身（否则"删用例→报告更好看"）
+    documented, ran_acs, missing_acs = inject_coverage_gap(results, frozenset(only))
+    ctx.coverage = (documented, missing_acs)
 
     counts = {PASS: 0, FAIL: 0, NOTRUN: 0}
     for r in results:
@@ -2389,6 +2393,68 @@ def main(argv):
     if counts[NOTRUN]:
         return 4 if selftest else 3
     return 4 if selftest else 0
+
+
+def documented_acs():
+    """从 `04-验收与测试.md` §三 解析定义的全部 AC 编号。
+
+    04 §一 第 6 条的衍生原则：**规格里列了的东西要解析，不要抄写**。
+    抄写的后果就是"04 定义 32 条、报告只跑 21 条、剩下的连未观测都没有"。
+    """
+    path = os.path.join(REPO, "04-验收与测试.md")
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return []
+    acs, in_section = [], False
+    for line in text.splitlines():
+        if line.startswith("## 三、验收用例"):
+            in_section = True
+            continue
+        if in_section and line.startswith("## "):
+            break
+        if not in_section:
+            continue
+        m = re.match(r"^\|\s*(AC-\d+)\s*\|", line)
+        if m:
+            acs.append(m.group(1))
+    return sorted(set(acs))
+
+
+def inject_coverage_gap(results, only=frozenset()):
+    """把「04 定义了但没有用例」的 AC 以 NOT-RUN 注入结果。
+
+    没有这一步，报告会写 `PASS=21 FAIL=0 NOT-RUN=0` 而规格有 32 条——
+    **删掉一个用例文件，报告会变得更好看**。这是最危险的一类假绿。
+    """
+    documented = documented_acs()
+    ran = {r["ac"] for r in results}
+    if only:
+        # 单条模式（--case）只跑被测项：把全局缺口也列出来会污染"该条的三态"。
+        # 覆盖率是全局属性，只在全量跑时判定。
+        return documented, ran, []
+    missing = [ac for ac in documented if ac not in ran]
+    for ac in missing:
+        results.append({
+            "ac": ac,
+            "title": "（无用例）",
+            "verdict": NOTRUN,
+            "spec": "04 §三 定义了该 AC，但 tools/acceptance/cases/ 里没有对应用例",
+            "steps": [{
+                "id": ac + "/—",
+                "cmd": None,
+                "exit": None,
+                "status": NOTRUN,
+                "items": [{
+                    "what": "case_exists()",
+                    "ok": False,
+                    "detail": "缺用例文件——**无用例 ≠ 通过**；补齐 cases/ 前该 AC 永远不算过",
+                }],
+            }],
+            "warnings": [],
+        })
+    return documented, ran, missing
 
 
 def print_report(ctx, results, counts, mutation_note):
@@ -2451,6 +2517,10 @@ def print_report(ctx, results, counts, mutation_note):
     print("分组三态（PASS/FAIL/NOT-RUN）: " + "  |  ".join(
         "%s %d/%d/%d" % (g, groups[g][0], groups[g][1], groups[g][2])
         for g in GROUP_ORDER if g in groups))
+    documented, missing_acs = getattr(ctx, "coverage", ([], []))
+    print("覆盖率: 规格 AC %d 条 / 有用例 %d 条 / 缺用例 %d 条%s" % (
+        len(documented), len(documented) - len(missing_acs), len(missing_acs),
+        ("  →  " + ", ".join(missing_acs)) if missing_acs else "（无缺口）"))
     print("NOT-RUN 不计入 PASS。存在 NOT-RUN 时检查器以退出码 3 结束，不当通过。")
     if counts[FAIL]:
         print("结论: 存在 FAIL —— 不得通过。")

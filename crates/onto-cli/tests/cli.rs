@@ -1153,6 +1153,48 @@ fn run_mcp(root: &Path, stdin: &str) -> (i32, String) {
     )
 }
 
+/// 从 `03-接口与命令.md` §五 解析 MCP 工具集合。
+///
+/// 04 §一 第 6 条的衍生原则：**规格里列了的东西要解析，不要抄写**——抄写必过期。
+/// 本测试曾两次硬编码工具数量（五个→十个），每次都要人改；改成解析后，
+/// 文档加工具，测试自动跟上。
+fn documented_mcp_tools() -> Vec<String> {
+    let doc = fs::read_to_string(repo_root().join("03-接口与命令.md"))
+        .expect("读不到 03-接口与命令.md");
+    let mut out: Vec<String> = Vec::new();
+    let mut in_section = false;
+    for line in doc.lines() {
+        if line.starts_with("## 五、MCP 工具") {
+            in_section = true;
+            continue;
+        }
+        if in_section && line.starts_with("## ") {
+            break;
+        }
+        if !in_section {
+            continue;
+        }
+        // 表格首列：| `owl_check` | ...
+        if let Some(rest) = line.strip_prefix("| `") {
+            if let Some(end) = rest.find('`') {
+                out.push(rest[..end].to_string());
+            }
+        }
+        // 原有五工具行：**原有五工具**：`eval`、`inspect`...
+        if line.contains("原有五工具") {
+            for tok in line.split('`').skip(1).step_by(2) {
+                let t = tok.trim();
+                if !t.is_empty() && t.chars().all(|c| c.is_ascii_lowercase() || c == '_') {
+                    out.push(t.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
 #[test]
 fn p1_mcp_proxy_exposes_all_tools_within_schema_budget() {
     let root = p1_root("p1-mcp");
@@ -1172,17 +1214,22 @@ fn p1_mcp_proxy_exposes_all_tools_within_schema_budget() {
     assert_eq!(responses.len(), 2, "{stdout}");
 
     let tools = responses[1]["result"]["tools"].as_array().expect("tools 必须是数组");
-    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    // 03 §5：原有五工具 + OWL 七工具 = 12。当前实现 10 个 —— owl_edit / owl_diff
-    // （R-18 编辑面）尚未接线，缺口以断言形式留在代码里，不靠注释口头交代。
-    assert_eq!(
-        names,
-        vec![
-            "eval", "inspect", "tx", "query", "export",
-            "owl_import", "owl_export", "owl_check", "owl_profile", "owl_render",
-        ],
-        "MCP 工具面（03 §5）：当前 10 个，缺 owl_edit / owl_diff"
+    let mut names: Vec<String> = tools
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    names.sort();
+
+    let expected = documented_mcp_tools();
+    assert!(
+        !expected.is_empty(),
+        "03 §5 解析出空工具集合——文档格式变了？解析器要跟着改"
     );
+    assert_eq!(
+        names, expected,
+        "MCP 工具集合必须与 03 §5 的定义一致（多一个少一个都算不一致）"
+    );
+
     let tokens = responses[0]["result"]["_meta"]["schema_tokens"].as_u64().unwrap();
     assert!(tokens <= 1500, "schema 预算 ≤1500 tokens（03 §5.6），实际 {tokens}");
     let _ = fs::remove_dir_all(&root);

@@ -452,9 +452,21 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ㊲ 缺用例的 AC 必须现身（删一个 case 文件 ⇒ 覆盖率报缺口 + NOT-RUN，不折算 PASS）"
+mv "${acc}/cases/ac01.py" "${acc}/cases/.ac01.py.hidden"
+outp="$(ONTO_BIN="${stub}" python3 "${acc}/check.py" 2>&1)"; rc=$?  # 全量跑：覆盖率只在全量模式判定
+mv "${acc}/cases/.ac01.py.hidden" "${acc}/cases/ac01.py"
+if grep -q "覆盖率:" <<<"${outp}" && grep -q "AC-01" <<<"${outp}" && grep -q "NOT-RUN=[1-9]" <<<"${outp}"; then
+  echo "  ok   缺用例 ⇒ 覆盖率列出 AC-01 且 NOT-RUN>0（exit=${rc}；删用例不会让报告更好看）"
+else
+  echo "  RED  缺用例未被发现（exit=${rc}）—— 删掉用例文件报告会变绿，这是最危险的假绿"
+  sed -n '1,80p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK（39 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK（40 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"
