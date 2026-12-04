@@ -666,10 +666,14 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>9</td><td>两个成员对 fixture 文件名没谈拢（验收器猜 <code>path-3hop.onto</code>，fixtures 交的是 README 里登记的 <code>path-3level.onto</code>）→ AC-06/AC-08 双双 NOT-RUN</td><td>@lead 自查（走查 NOT-RUN 的 run 行）</td><td>裁决 22：一律以 fixtures README 为唯一准；**今后 brief 必须写死 fixture 路径**</td></tr>
     <tr><td>10</td><td><code>@cli</code> 的集成测试断言了已被裁决退役的 <code>ONTO-LINT-005</code> → fan-in 后整包测试只跑出 33 个就中断</td><td>@lead 合并后跑 <code>cargo test</code> 发现总数从 276 掉到 33</td><td>按裁决 19 重写该测试：5 条实开 + **退役码必须不出现** + 更严的 <code>REF-001</code> 必须接管（退役靠断言，不靠删测试）</td></tr>
     <tr><td>11</td><td>检查器第二次用正则啃结构化产物：把 <code>CREATE TABLE "injld:Evil""; ..."</code> 在引号内空格处截断，判成"标识符未定界"</td><td>@lead 手工复现（sqlite3 建表 rc=0、<code>pwned</code> 表不存在）</td><td>裁决 23：判据改用**数据库当裁判**（<code>sqlite_master</code> + 精确匹配）；并写成 04 §一 第 6 条硬规则</td></tr>
-    <tr><td>12</td><td><code>04 §十二</code>（AC 全过才算可用）与 <code>04 §9.2</code>（超限不自动失败但必须说明）**互相矛盾**：检查器把 query ≤500ms 写成硬判据，于是 release 口径永远红，而规格说这可以接受</td><td>@packaging 的 release 实测（p50 697ms，1.39×）把这个矛盾逼出来了；@lead 裁决</td><td>唯一自洽解：**超限必须被「声明」才算过**——机检 <code>BENCH.md</code> 是否写明超限+归因，声明了判 PASS 但输出必须打印醒目 WARN（带实测/目标/倍数），未声明必须 FAIL。既不放水，也不许静默绿</td></tr></tbody>
+    <tr><td>12</td><td><code>04 §十二</code>（AC 全过才算可用）与 <code>04 §9.2</code>（超限不自动失败但必须说明）**互相矛盾**：检查器把 query ≤500ms 写成硬判据，于是 release 口径永远红，而规格说这可以接受</td><td>@packaging 的 release 实测（p50 697ms，1.39×）把这个矛盾逼出来了；@lead 裁决</td><td>唯一自洽解：**超限必须被「声明」才算过**——机检 <code>BENCH.md</code> 是否写明超限+归因，声明了判 PASS 但输出必须打印醒目 WARN（带实测/目标/倍数），未声明必须 FAIL。既不放水，也不许静默绿</td></tr>
+    <tr><td>13</td><td><strong>JSON-LD 出口不是真合规</strong>：<code>@context</code> 只有 4 条固定前缀，模型里的 <code>pv:</code> 没声明（<code>@id: "pv:Alarm/AL-001"</code> 是未声明前缀），<code>@vocab</code> 还是 <code>onto.example</code> 占位域名 → 自洽但不互操作</td><td>@lead 查实际产物 + 对照 <code>02 §10.1</code> 的承诺</td><td>契约写进 <code>02 §10.1</code>（@context 由 namespaces 生成、禁占位域名、@version 1.1）+ AC-22，判据改用**真正的 JSON-LD 处理器**做 expansion</td></tr>
+    <tr><td>14</td><td><code>01 R-07</code> 承诺 JSON Schema 导出，<code>--format jsonschema</code> 报"尚未实现"；而 R-07 的验收只写 AC-07/AC-08，**没有一条 AC 覆盖它** → 缺口对门禁不可见</td><td>@lead 走查格式矩阵</td><td>补实现 + AC-23（八种格式全跑通 + 三种 RDF 序列化语义等价）</td></tr>
+    <tr><td>15</td><td>证据与双时态用自造 <code>onto:*</code> 谓词，而 PROV-O 与 OWL-Time 是 W3C 现成标准（<code>prov</code> 前缀甚至已放进 @context 却没用）</td><td>@lead 对照规范清单</td><td>AC-24：证据→<code>prov:wasDerivedFrom</code>、业务时间→<code>time:hasBeginning</code>/<code>hasEnd</code>、事务时间保留 <code>onto:txFrom/txTo</code> 并在文件头声明</td></tr>
+    <tr><td>16</td><td><strong>AC-18 静默消失</strong>：<code>04 §三</code> 定义了适配器契约 AC-18，<code>cases/</code> 却没有 <code>ac18.py</code> → 报告只有干净的「17/17 全绿」，连"未观测"都没有</td><td>@lead 比对 <code>04 §三</code> 与 <code>cases/</code> 目录</td><td>裁决 24：验收器从 <code>04 §三</code> 反解全部 AC 编号与 cases/ 比对，缺用例的必须 NOT-RUN 出现，并打印「规格 AC 数 / 有用例数 / 缺用例清单」；selftest 加"删一个 case ⇒ 必须 NOT-RUN 且 rc=3"</td></tr></tbody>
 </table>
 
-<p class="dim">规律：<strong>12 条里有 7 条是成员或门禁抓到的，5 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期、#9 brief 漏写 fixture 路径、#11 检查器正则误判）。
+<p class="dim">规律：<strong>16 条里有 7 条是成员或门禁抓到的，9 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期、#9 brief 漏写 fixture 路径、#11 检查器正则误判）。
 这不是谦虚，是结构使然——协调者不在实现现场，现场的矛盾只能由现场的人上板。
 所以"成员有权上板报矛盾、且不会被当作不听话"是这个组织最贵的一条资产。</p>
 
