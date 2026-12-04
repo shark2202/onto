@@ -1,0 +1,89 @@
+{
+  "@context": {
+    "@version": 1.1,
+    "@vocab": "urn:onto:ac24:",
+    "onto": "urn:onto:vocab:",
+    "prov": "http://www.w3.org/ns/prov#",
+    "pv": "urn:onto:ac24:",
+    "time": "http://www.w3.org/2006/time#",
+    "xsd": "http://www.w3.org/2001/XMLSchema#"
+  },
+  "@graph": [
+    {
+      "@id": "pv:Device/D1",
+      "@type": "pv:Device",
+      "onto:key": "D1",
+      "onto:kind": "entity",
+      "onto:txFrom": "2024-01-02T03:04:05Z",
+      "onto:txTo": "2025-01-02T03:04:05Z",
+      "prov:wasDerivedFrom": ["pv:Evidence/E1"],
+      "sn": "INV-001",
+      "time:hasBeginning": "2024-01-01T00:00:00Z",
+      "time:hasEnd": "2024-12-31T23:59:59Z"
+    },
+    {
+      "@id": "pv:Evidence/E1",
+      "@type": "pv:Evidence",
+      "onto:key": "E1",
+      "onto:kind": "entity",
+      "uri": "urn:onto:ac24:log/1"
+    }
+  ],
+  "onto:assertions": [],
+  "onto:schema": {
+    "constraints": [],
+    "defaultNamespace": "pv",
+    "namespaces": [
+      {
+        "id": "pv",
+        "iriBase": "urn:onto:ac24:",
+        "prefix": "pv"
+      }
+    ],
+    "properties": [
+      {
+        "datatype": "string",
+        "enum_values": [],
+        "id": "pv:Device.sn",
+        "name": "sn",
+        "owner_type": "pv:Device",
+        "range": null,
+        "required": true,
+        "unique": true,
+        "unit": null
+      },
+      {
+        "datatype": "string",
+        "enum_values": [],
+        "id": "pv:Evidence.uri",
+        "name": "uri",
+        "owner_type": "pv:Evidence",
+        "range": null,
+        "required": true,
+        "unique": true,
+        "unit": null
+      }
+    ],
+    "relations": [],
+    "types": [
+      {
+        "abstract": false,
+        "description": null,
+        "id": "pv:Device",
+        "kind": "entity",
+        "label": null,
+        "name": "Device",
+        "parent": null
+      },
+      {
+        "abstract": false,
+        "description": null,
+        "id": "pv:Evidence",
+        "kind": "entity",
+        "label": null,
+        "name": "Evidence",
+        "parent": null
+      }
+    ]
+  }
+}

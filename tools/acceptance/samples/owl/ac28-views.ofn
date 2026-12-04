@@ -1,0 +1,21 @@
+# AC-28 样本（04 §三 AC-28「类层次与属性矩阵」）：
+# 类层次 = 4 个类 + 3 条 SubClassOf（A⊑B、B⊑C、D⊑C，传递闭包下最多 4 条）
+# 属性矩阵 = 2 条都有 domain+range 的对象属性（p: A→B、q: C→D）+ 1 条只有 domain 的数据属性（不计边）
+Prefix(:=<urn:onto:ac28#>)
+Ontology(<urn:onto:ac28/ontology>
+  Declaration(Class(:A))
+  Declaration(Class(:B))
+  Declaration(Class(:C))
+  Declaration(Class(:D))
+  Declaration(ObjectProperty(:p))
+  Declaration(ObjectProperty(:q))
+  Declaration(DataProperty(:d))
+  SubClassOf(:A :B)
+  SubClassOf(:B :C)
+  SubClassOf(:D :C)
+  ObjectPropertyDomain(:p :A)
+  ObjectPropertyRange(:p :B)
+  ObjectPropertyDomain(:q :C)
+  ObjectPropertyRange(:q :D)
+  DataPropertyDomain(:d :A)
+)

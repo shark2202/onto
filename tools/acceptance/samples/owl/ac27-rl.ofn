@@ -1,0 +1,9 @@
+# AC-27 样本：只带 ObjectMaxCardinality(1)
+# ⇒ 期望 profile=RL（02 §19.5：RL 只禁 minCardinality > 0；EL/QL 禁一切基数）。
+Prefix(:=<urn:onto:ac27r#>)
+Ontology(<urn:onto:ac27r/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:uplink))
+  SubClassOf(:Device ObjectMaxCardinality(1 :uplink :Gateway))
+)

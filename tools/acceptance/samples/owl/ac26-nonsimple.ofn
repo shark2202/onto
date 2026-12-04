@@ -1,0 +1,9 @@
+# AC-26 第 1 类：non-simple property（传递属性出现在基数限制里）⇒ ONTO-TYPE-001（02 §19.4 第 1 行）。
+Prefix(:=<urn:onto:ac26a#>)
+Ontology(<urn:onto:ac26a/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:upstream))
+  TransitiveObjectProperty(:upstream)
+  SubClassOf(:Device ObjectMinCardinality(1 :upstream :Gateway))
+)

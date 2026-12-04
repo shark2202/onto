@@ -1,0 +1,11 @@
+# AC-27 样本：只含 EL 允许的构造（SubClassOf / ObjectSomeValuesFrom / ObjectIntersectionOf）
+# ⇒ 期望 profile=EL（02 §19.5：EL「无并、无 AllValuesFrom、无基数」）。
+Prefix(:=<urn:onto:ac27e#>)
+Ontology(<urn:onto:ac27e/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Powered))
+  Declaration(Class(:Sensor))
+  Declaration(ObjectProperty(:poweredBy))
+  SubClassOf(:Device ObjectSomeValuesFrom(:poweredBy :Powered))
+  SubClassOf(:Sensor ObjectIntersectionOf(:Device :Powered))
+)

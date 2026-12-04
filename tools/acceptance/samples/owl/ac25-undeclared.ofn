@@ -1,0 +1,6 @@
+# AC-25 第二条判据：引用未声明 IRI ⇒ ONTO-REF-001（02 §19.3 闭世界）。
+Prefix(:=<urn:onto:ac25u#>)
+Ontology(<urn:onto:ac25u/ontology>
+  Declaration(Class(:Device))
+  SubClassOf(:Device :NeverDeclared)
+)

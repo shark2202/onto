@@ -1,0 +1,20 @@
+# AC-25 样本（04 §三 AC-25）：P0 OWL 2 本体，四类公理各在场。
+# 命名空间用 urn:（绝对 IRI、非占位域名：AC-29 第 2 条禁止 example.com/example.org/onto.example）。
+Prefix(:=<urn:onto:ac25#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<urn:onto:ac25/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Sensor))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:attachedTo))
+  Declaration(DataProperty(:serial))
+  Declaration(NamedIndividual(:d1))
+  Declaration(NamedIndividual(:g1))
+  SubClassOf(:Sensor :Device)
+  DisjointClasses(:Device :Gateway)
+  ObjectPropertyDomain(:attachedTo :Device)
+  ObjectPropertyRange(:attachedTo :Gateway)
+  ClassAssertion(:Device :d1)
+  ObjectPropertyAssertion(:attachedTo :d1 :g1)
+  DataPropertyAssertion(:serial :d1 "SN-0001")
+)

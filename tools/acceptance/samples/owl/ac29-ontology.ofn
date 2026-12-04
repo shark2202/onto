@@ -1,0 +1,18 @@
+# AC-29 样本（04 §三 AC-29）：判据由第三方 RDF 处理器 rdflib 当裁判。
+# 命名空间用 urn:onto:ac29# —— AC-29 第 2 条禁止 example.com/example.org/onto.example 占位域名，
+# 所以本样本刻意不用占位域名（与 ac30-*.ofn 不同，那两条的判据面不含域名）。
+Prefix(:=<urn:onto:ac29#>)
+Ontology(<urn:onto:ac29/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:attachedTo))
+  Declaration(DataProperty(:serial))
+  Declaration(NamedIndividual(:d1))
+  Declaration(NamedIndividual(:g1))
+  SubClassOf(:Device ObjectSomeValuesFrom(:attachedTo :Gateway))
+  ObjectPropertyDomain(:attachedTo :Device)
+  ObjectPropertyRange(:attachedTo :Gateway)
+  ClassAssertion(:Device :d1)
+  ObjectPropertyAssertion(:attachedTo :d1 :g1)
+  DataPropertyAssertion(:serial :d1 "SN-0001")
+)

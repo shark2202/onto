@@ -1,0 +1,8 @@
+# AC-26 第 2 类：punning（同一 IRI 既作类又作个体）⇒ ONTO-TYPE-001（02 §19.4 第 2 行）。
+Prefix(:=<urn:onto:ac26b#>)
+Ontology(<urn:onto:ac26b/ontology>
+  Declaration(Class(:Node))
+  Declaration(NamedIndividual(:Node))
+  Declaration(Class(:Thing))
+  SubClassOf(:Node :Thing)
+)

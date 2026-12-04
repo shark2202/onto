@@ -1,0 +1,10 @@
+# AC-32 样本 A（04 §三 AC-32）：语义基准。注解文本与公理顺序是本文件的「表示」而不是「语义」。
+Prefix(:=<urn:onto:ac32#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<urn:onto:ac32/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Sensor))
+  Declaration(ObjectProperty(:uplink))
+  SubClassOf(:Device ObjectSomeValuesFrom(:uplink :Sensor))
+  AnnotationAssertion(rdfs:label :Device "设备")
+)

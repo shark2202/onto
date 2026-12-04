@@ -1,0 +1,13 @@
+# AC-31 样本（04 §三 AC-31 编辑原语幂等 + 事务回滚）：一份 P0 本体。
+# 类表达式内部带 :Device 的引用（rename 必须改到表达式内部与注解主体）。
+Prefix(:=<urn:onto:ac31#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<urn:onto:ac31/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:uplink))
+  Declaration(NamedIndividual(:d1))
+  SubClassOf(:Device ObjectSomeValuesFrom(:uplink :Gateway))
+  ClassAssertion(:Device :d1)
+  AnnotationAssertion(rdfs:label :Device "设备")
+)

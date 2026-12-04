@@ -1,0 +1,10 @@
+# AC-26 第 4 类：基数非法（同一处 min > max）⇒ ONTO-CARD-001（02 §19.4 第 4 行）。
+Prefix(:=<urn:onto:ac26d#>)
+Ontology(<urn:onto:ac26d/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:uplink))
+  SubClassOf(:Device ObjectIntersectionOf(
+    ObjectMinCardinality(5 :uplink :Gateway)
+    ObjectMaxCardinality(2 :uplink :Gateway)))
+)
