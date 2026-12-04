@@ -2367,7 +2367,7 @@ def chk_rdf_roundtrip(ctx, step, rec, path_tpl, fmt):
         return False, "图是空的（空对空不算往返保真）"
     from rdflib import Graph, URIRef
     from rdflib.compare import isomorphic
-    buf = io.StringIO()
+    buf = io.BytesIO()  # rdflib 的 turtle 序列化返回 bytes，StringIO 会 TypeError
     with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
         g.serialize(destination=buf, format="turtle")
     g2 = Graph()
@@ -2594,6 +2594,14 @@ def execute_step(ctx, step, rerun=False):
             ctx.records.append(rec)
             ctx.emitted_codes.extend(diag_codes(rec.envelope or {}))
         return rec
+    # 纯判定步（无 argv / 无 mcp / 无 generate）：只跑 checks，**不起进程**。
+    # 否则 `onto --root <root>` 这种没有子命令的调用返回 exit=2，会被误判成
+    # "输出与规格不符"——AC-29/S3-S4 就是这么假红的（判据本身没问题）。
+    if not step.get("argv"):
+        rec = Rec([], REPO, None, "", "")
+        if not rerun:
+            ctx.records.append(rec)
+        return rec
     # 裁决 14：--root 显式传入（03 §1.1 全局参数），绝不让"cwd 默认值"参与判定。
     # 用相对 REPO 的形式传，verdict 里就不会出现本机绝对路径（R4 跨机器可比）。
     argv = ["--root", ctx.root_rel] + resolve_argv(ctx, step)
@@ -2673,6 +2681,8 @@ def _run_generate(ctx, step):
 
 
 def check_exit(step, rec):
+    if not step.get("argv") and not step.get("mcp") and not step.get("generate"):
+        return True, "本步是纯判定（不跑命令），退出码不适用"
     rule = step.get("exit", "eq:1")
     if rec.timed_out:
         return False, "超时 %ds 无结论（既不是『通过』，也不是『没跑』）" % CMD_TIMEOUT
