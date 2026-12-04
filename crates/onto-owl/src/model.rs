@@ -20,10 +20,10 @@
 //! |---|---|---|
 //! | [`Iri`] | 别名 `String` | 绝对 IRI；本模型不做前缀展开（展开在 [`crate::syntax`] 读入时完成） |
 //! | [`Literal`] | `lexical` + 可选 `datatype` / `language` | 二者**互斥**（同时给出是写出失败，见 [`crate::syntax`]） |
-//! | [`ClassExpression`] | **16 个变体** | §19.2 的 12 条"概念"展开后的全部语法形态 |
+//! | [`ClassExpression`] | **18 个变体** | §19.2 的 12 条"概念"展开后的全部语法形态（含枚举类 `ObjectOneOf` 与自反限制 `ObjectHasSelf`） |
 //! | [`PropertyExpression`] | 2 个变体（`ObjectProperty` / `ObjectInverseOf`） | 数据属性无逆，见 [`DataPropertyExpression`] 别名 |
 //! | [`DataRange`] | 6 个变体 | 数据范围（含 facet 限制） |
-//! | [`AxiomKind`] | **28 个变体** | §19.2 的 27 条 + `Declaration`（声明公理，19.4 的"未声明 IRI"需要它） |
+//! | [`AxiomKind`] | **34 个变体** | §19.2 的 27 条 + `Declaration`（声明公理，19.4 的"未声明 IRI"需要它）+ 6 条（`EquivalentDataProperties` / `DisjointDataProperties` / `DatatypeDefinition` / `HasKey` / 两条否定断言） |
 //! | [`Axiom`] | `kind` + `annotations` | 外壳：OWL 2 允许公理级 `Annotation(...)`，不建模就是静默丢 |
 //! | [`Ontology`] | `iri` / `version_iri` / `imports` / `annotations` / `axioms` | 顶层文档 |
 //! | [`Annotation`] / [`AnnotationValue`] / [`AnnotationSubject`] | — | 注解（含嵌套注解，OWL 2 允许） |
@@ -422,6 +422,16 @@ pub enum ClassExpression {
         filler: Option<Box<ClassExpression>>,
     },
     ObjectHasValue(PropertyExpression, Iri),
+    /// 枚举类（类位置的 `owl:oneOf`）：`ObjectOneOf( <i1> … <in> )`，如 `{ <#A> <#B> }`。
+    ///
+    /// Protégé 的"枚举类"写法。至少 1 个个体（空枚举没有 OWL 2 语义，写侧报
+    /// `ONTO-EXPORT-001`）；成员是**命名个体**，匿名个体按 R3 报 `ONTO-REF-001`。
+    ObjectOneOf(Vec<Iri>),
+    /// 自反限制（`owl:hasSelf`）：`ObjectHasSelf( <p> )` = "每个实例都通过 p 指向自己"。
+    ///
+    /// 非简单属性（传递属性、属性链、它们的超/逆属性）不得用于此（§19.4 第 1 行），
+    /// 由 [`crate::check`] 判 `ONTO-TYPE-001`。
+    ObjectHasSelf(PropertyExpression),
     DataSomeValuesFrom(DataPropertyExpression, DataRange),
     DataAllValuesFrom(DataPropertyExpression, DataRange),
     DataMinCardinality {
@@ -446,7 +456,10 @@ pub enum ClassExpression {
 }
 
 /// 类表达式变体数（`04 AC-25` 的签名盘点用；改模型必须同时改这里）。
-pub const CLASS_EXPRESSION_VARIANT_COUNT: usize = 16;
+///
+/// **18 = OWL 2 结构规范 §8 的全部类表达式形态**（含 `ObjectOneOf` 与 `ObjectHasSelf`）。
+/// 数口径是**枚举变体**，不是关键字出现次数（缺陷 #29：grep 会命中注释）。
+pub const CLASS_EXPRESSION_VARIANT_COUNT: usize = 18;
 
 impl ClassExpression {
     /// 命名类构造简写。
@@ -492,6 +505,10 @@ impl ClassExpression {
                 format!("ObjectExactCardinality({n} {}{})", property.key(), filler_key(filler.as_deref().map(|c| c.key())))
             }
             Self::ObjectHasValue(p, i) => format!("ObjectHasValue({} {i})", p.key()),
+            Self::ObjectOneOf(individuals) => {
+                format!("ObjectOneOf({})", individuals.join(" "))
+            }
+            Self::ObjectHasSelf(p) => format!("ObjectHasSelf({})", p.key()),
             Self::DataSomeValuesFrom(p, r) => format!("DataSomeValuesFrom({p} {})", r.key()),
             Self::DataAllValuesFrom(p, r) => format!("DataAllValuesFrom({p} {})", r.key()),
             Self::DataMinCardinality { n, property, filler } => {
@@ -532,7 +549,7 @@ pub fn class_expression_key(expr: &ClassExpression) -> String {
 // 公理
 // ---------------------------------------------------------------------------
 
-/// 公理类型（`Axiom` 的 28 种结构，§19.2 的 27 条 + `Declaration`）。
+/// 公理类型（`Axiom` 的 34 种结构，§19.2 的 27 条 + `Declaration` + 6 条数据属性/键/否定断言）。
 ///
 /// 变体名与 Functional Syntax 关键字**逐字一致**（[`AxiomKind::tag`]），
 /// 这样 `syntax` 的读写两侧都能按关键字直查，不需要额外的映射表。
@@ -561,13 +578,31 @@ pub enum AxiomKind {
     TransitiveObjectProperty(PropertyExpression),
     // —— 数据属性公理 ——
     SubDataPropertyOf(DataPropertyExpression, DataPropertyExpression),
+    /// 等价数据属性：`EquivalentDataProperties( <dp1> … <dpn> )`（n ≥ 2）。
+    EquivalentDataProperties(Vec<DataPropertyExpression>),
+    /// 互斥数据属性：`DisjointDataProperties( <dp1> … <dpn> )`（n ≥ 2）。
+    DisjointDataProperties(Vec<DataPropertyExpression>),
     DataPropertyDomain(DataPropertyExpression, ClassExpression),
     DataPropertyRange(DataPropertyExpression, DataRange),
     FunctionalDataProperty(DataPropertyExpression),
+    /// 数据类型定义：`DatatypeDefinition( <dt> DataRange )`。
+    ///
+    /// **不是**"数据类型 IRI + 字符串"：第二个操作数是完整的 [`DataRange`]（可以是
+    /// `DataOneOf` / `DatatypeRestriction` / 交并补），压扁成字符串会把嵌套结构丢掉。
+    DatatypeDefinition(Iri, DataRange),
+    /// 键公理：`HasKey( ClassExpression ( <ope>* ) ( <dpe>* ) )`。
+    ///
+    /// 三个操作数**分三份**存：类表达式、对象属性列表、数据属性列表。压扁成字符串
+    /// 会把"哪一端是对象属性"丢掉（OWL 2 的两个列表是不同的语法位置）。
+    HasKey(ClassExpression, Vec<PropertyExpression>, Vec<DataPropertyExpression>),
     // —— 断言（个体公理）——
     ClassAssertion(ClassExpression, Iri),
     ObjectPropertyAssertion(PropertyExpression, Iri, Iri),
+    /// 否定对象属性断言：`NegativeObjectPropertyAssertion( <ope> <a> <b> )`。
+    NegativeObjectPropertyAssertion(PropertyExpression, Iri, Iri),
     DataPropertyAssertion(DataPropertyExpression, Iri, Literal),
+    /// 否定数据属性断言：`NegativeDataPropertyAssertion( <dpe> <a> <literal> )`。
+    NegativeDataPropertyAssertion(DataPropertyExpression, Iri, Literal),
     SameIndividual(Vec<Iri>),
     DifferentIndividuals(Vec<Iri>),
     // —— 注解与声明 ——
@@ -576,7 +611,11 @@ pub enum AxiomKind {
 }
 
 /// 公理类型数（`04 AC-25` 的签名盘点用；改模型必须同时改这里）。
-pub const AXIOM_KIND_COUNT: usize = 28;
+///
+/// **34** 个变体 = OWL 2 结构规范的 **34 种公理类型**（含 `Declaration` 与
+/// `AnnotationAssertion`）。非注解公理 **33 种全覆盖**（34 − `AnnotationAssertion`）。
+/// 数口径是**枚举变体**，不是关键字出现次数（缺陷 #29）。
+pub const AXIOM_KIND_COUNT: usize = 34;
 
 impl AxiomKind {
     /// 固定关键字 tag（= Functional Syntax 关键字 = 排序键第一列）。
@@ -600,12 +639,18 @@ impl AxiomKind {
             Self::AsymmetricObjectProperty(..) => "AsymmetricObjectProperty",
             Self::TransitiveObjectProperty(..) => "TransitiveObjectProperty",
             Self::SubDataPropertyOf(..) => "SubDataPropertyOf",
+            Self::EquivalentDataProperties(..) => "EquivalentDataProperties",
+            Self::DisjointDataProperties(..) => "DisjointDataProperties",
             Self::DataPropertyDomain(..) => "DataPropertyDomain",
             Self::DataPropertyRange(..) => "DataPropertyRange",
             Self::FunctionalDataProperty(..) => "FunctionalDataProperty",
+            Self::DatatypeDefinition(..) => "DatatypeDefinition",
+            Self::HasKey(..) => "HasKey",
             Self::ClassAssertion(..) => "ClassAssertion",
             Self::ObjectPropertyAssertion(..) => "ObjectPropertyAssertion",
+            Self::NegativeObjectPropertyAssertion(..) => "NegativeObjectPropertyAssertion",
             Self::DataPropertyAssertion(..) => "DataPropertyAssertion",
+            Self::NegativeDataPropertyAssertion(..) => "NegativeDataPropertyAssertion",
             Self::SameIndividual(..) => "SameIndividual",
             Self::DifferentIndividuals(..) => "DifferentIndividuals",
             Self::AnnotationAssertion(..) => "AnnotationAssertion",
@@ -712,12 +757,43 @@ impl AxiomKind {
             | Self::AsymmetricObjectProperty(p)
             | Self::TransitiveObjectProperty(p) => (tag, p.key(), String::new(), String::new()),
             Self::SubDataPropertyOf(sub, sup) => (tag, sub.clone(), sup.clone(), String::new()),
+            Self::EquivalentDataProperties(items) => (
+                tag,
+                first_dpe(items),
+                String::new(),
+                rest_dpe(items),
+            ),
+            Self::DisjointDataProperties(items) => (
+                tag,
+                first_dpe(items),
+                String::new(),
+                rest_dpe(items),
+            ),
             Self::DataPropertyDomain(p, c) => (tag, p.clone(), String::new(), c.key()),
             Self::DataPropertyRange(p, r) => (tag, p.clone(), String::new(), r.key()),
             Self::FunctionalDataProperty(p) => (tag, p.clone(), String::new(), String::new()),
+            Self::DatatypeDefinition(datatype, range) => {
+                (tag, datatype.clone(), String::new(), range.key())
+            }
+            // 三份操作数各占一列：类表达式 → 主语，对象属性列表 → 谓词，数据属性列表 → 对象。
+            // 两列都参与比较，所以 `HasKey(:C (<p>) ())` 与 `HasKey(:C () (<p>))` 不同键。
+            Self::HasKey(class, object_properties, data_properties) => (
+                tag,
+                class.key(),
+                object_properties
+                    .iter()
+                    .map(PropertyExpression::key)
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                data_properties.join(" "),
+            ),
             Self::ClassAssertion(c, i) => (tag, i.clone(), String::new(), c.key()),
             Self::ObjectPropertyAssertion(p, s, o) => (tag, s.clone(), p.key(), o.clone()),
+            Self::NegativeObjectPropertyAssertion(p, s, o) => (tag, s.clone(), p.key(), o.clone()),
             Self::DataPropertyAssertion(p, s, lit) => (tag, s.clone(), p.clone(), lit.key()),
+            Self::NegativeDataPropertyAssertion(p, s, lit) => {
+                (tag, s.clone(), p.clone(), lit.key())
+            }
             Self::SameIndividual(items) => (tag, first_iri(items), String::new(), rest_iri(items)),
             Self::DifferentIndividuals(items) => (tag, first_iri(items), String::new(), rest_iri(items)),
             Self::AnnotationAssertion(p, s, v) => (tag, s.key(), p.clone(), v.key()),
@@ -741,6 +817,14 @@ fn rest_ce(items: &[ClassExpression]) -> String {
 
 fn first_pe(items: &[PropertyExpression]) -> String {
     items.first().map(PropertyExpression::key).unwrap_or_default()
+}
+
+fn first_dpe(items: &[DataPropertyExpression]) -> String {
+    items.first().cloned().unwrap_or_default()
+}
+
+fn rest_dpe(items: &[DataPropertyExpression]) -> String {
+    items.iter().skip(1).cloned().collect::<Vec<_>>().join(" ")
 }
 
 fn first_iri(items: &[Iri]) -> String {
@@ -886,7 +970,7 @@ mod tests {
         PropertyExpression::ObjectProperty(iri(s))
     }
 
-    /// 16 个类表达式变体各一份（构造顺序 = 变体顺序，改模型时漏一个就编译不过）。
+    /// 18 个类表达式变体各一份（构造顺序 = 变体顺序，改模型时漏一个就编译不过）。
     fn all_class_expressions() -> Vec<ClassExpression> {
         vec![
             ClassExpression::Atomic(iri("http://e/C")),
@@ -923,6 +1007,8 @@ mod tests {
                 filler: Some(Box::new(ClassExpression::Atomic(iri("http://e/A")))),
             },
             ClassExpression::ObjectHasValue(pe("http://e/p"), iri("http://e/i")),
+            ClassExpression::ObjectOneOf(vec![iri("http://e/i"), iri("http://e/j")]),
+            ClassExpression::ObjectHasSelf(pe("http://e/p")),
             ClassExpression::DataSomeValuesFrom(iri("http://e/dp"), DataRange::Datatype(iri("http://e/D"))),
             ClassExpression::DataAllValuesFrom(
                 iri("http://e/dp"),
@@ -950,7 +1036,7 @@ mod tests {
         ]
     }
 
-    /// 28 个公理变体各一份。
+    /// 34 个公理变体各一份。
     fn all_axiom_kinds() -> Vec<AxiomKind> {
         let a = ClassExpression::Atomic(iri("http://e/A"));
         let b = ClassExpression::Atomic(iri("http://e/B"));
@@ -968,6 +1054,17 @@ mod tests {
             AxiomKind::ObjectPropertyDomain(p.clone(), a.clone()),
             AxiomKind::ObjectPropertyRange(p.clone(), b.clone()),
             AxiomKind::FunctionalObjectProperty(p.clone()),
+            AxiomKind::EquivalentDataProperties(vec![iri("http://e/dp1"), iri("http://e/dp2")]),
+            AxiomKind::DisjointDataProperties(vec![iri("http://e/dp1"), iri("http://e/dp2")]),
+            AxiomKind::DatatypeDefinition(
+                iri("http://e/D"),
+                DataRange::DataOneOf(vec![Literal::typed("1", "http://www.w3.org/2001/XMLSchema#integer")]),
+            ),
+            AxiomKind::HasKey(
+                a.clone(),
+                vec![p.clone(), q.clone()],
+                vec![iri("http://e/dp")],
+            ),
             AxiomKind::InverseFunctionalObjectProperty(p.clone()),
             AxiomKind::ReflexiveObjectProperty(p.clone()),
             AxiomKind::IrreflexiveObjectProperty(p.clone()),
@@ -980,6 +1077,16 @@ mod tests {
             AxiomKind::FunctionalDataProperty(iri("http://e/dp")),
             AxiomKind::ClassAssertion(a.clone(), iri("http://e/i")),
             AxiomKind::ObjectPropertyAssertion(p.clone(), iri("http://e/i"), iri("http://e/j")),
+            AxiomKind::NegativeObjectPropertyAssertion(
+                p.clone(),
+                iri("http://e/i"),
+                iri("http://e/j"),
+            ),
+            AxiomKind::NegativeDataPropertyAssertion(
+                iri("http://e/dp"),
+                iri("http://e/i"),
+                Literal::plain("40"),
+            ),
             AxiomKind::DataPropertyAssertion(iri("http://e/dp"), iri("http://e/i"), Literal::plain("40")),
             AxiomKind::SameIndividual(vec![iri("http://e/i"), iri("http://e/j")]),
             AxiomKind::DifferentIndividuals(vec![iri("http://e/i"), iri("http://e/j")]),

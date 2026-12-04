@@ -464,6 +464,12 @@ fn sorted_pe_keys(items: &[PropertyExpression]) -> Vec<String> {
     keys
 }
 
+fn sorted_iri_keys(items: &[Iri]) -> String {
+    let mut keys: Vec<String> = items.to_vec();
+    keys.sort();
+    keys.join(" ")
+}
+
 fn render_kind_key(kind: &AxiomKind) -> String {
     let tag = kind.tag();
     let body = match kind {
@@ -499,6 +505,22 @@ fn render_kind_key(kind: &AxiomKind) -> String {
         | AxiomKind::AsymmetricObjectProperty(p)
         | AxiomKind::TransitiveObjectProperty(p) => format!("({})", p.key()),
         AxiomKind::SubDataPropertyOf(a, b) => format!("({a} {b})"),
+        AxiomKind::EquivalentDataProperties(items) => format!("({})", sorted_iri_keys(items)),
+        AxiomKind::DisjointDataProperties(items) => format!("({})", sorted_iri_keys(items)),
+        AxiomKind::DatatypeDefinition(dt, r) => format!("({dt} {})", r.key()),
+        AxiomKind::HasKey(c, ope, dpe) => format!(
+            "({} ({}) ({}))",
+            c.key(),
+            ope.iter()
+                .map(PropertyExpression::key)
+                .collect::<Vec<_>>()
+                .join(" "),
+            sorted_iri_keys(dpe)
+        ),
+        AxiomKind::NegativeObjectPropertyAssertion(p, s, o) => format!("({} {s} {o})", p.key()),
+        AxiomKind::NegativeDataPropertyAssertion(p, s, lit) => {
+            format!("({p} {s} {})", lit.key())
+        }
         AxiomKind::DataPropertyDomain(p, c) => format!("({p} {})", c.key()),
         AxiomKind::DataPropertyRange(p, r) => format!("({p} {})", r.key()),
         AxiomKind::FunctionalDataProperty(p) => format!("({p})"),
@@ -539,6 +561,36 @@ pub fn to_graph(onto: &Ontology) -> Result<Graph, Vec<Diagnostic>> {
     emit.ontology(onto);
     emit.graph.normalize();
     Ok(emit.graph)
+}
+
+/// 本轮 model 新增、但 OWL 2 **RDF 映射尚未实现**的公理结构。
+///
+/// 返回结构名（写进 `ONTO-EXPORT-001` 的 subject 与 message），`None` 表示可映射。
+/// 存在的意义是把"模型已支持 / RDF 还没支持"这条边界做成**显式诊断**（R3：不静默丢），
+/// 而不是让写出器静默少写一条公理。
+fn rdf_unmapped_axiom(kind: &AxiomKind) -> Option<&'static str> {
+    match kind {
+        AxiomKind::EquivalentDataProperties(_) => Some("EquivalentDataProperties"),
+        AxiomKind::DisjointDataProperties(_) => Some("DisjointDataProperties"),
+        AxiomKind::DatatypeDefinition(_, _) => Some("DatatypeDefinition"),
+        AxiomKind::HasKey(_, _, _) => Some("HasKey"),
+        AxiomKind::NegativeObjectPropertyAssertion(_, _, _) => {
+            Some("NegativeObjectPropertyAssertion")
+        }
+        AxiomKind::NegativeDataPropertyAssertion(_, _, _) => {
+            Some("NegativeDataPropertyAssertion")
+        }
+        _ => None,
+    }
+}
+
+/// 同上，类表达式侧（`ObjectOneOf` = 类位置的 `owl:oneOf`，`ObjectHasSelf` = `owl:hasSelf`）。
+fn rdf_unmapped_class_expression(ce: &ClassExpression) -> Option<&'static str> {
+    match ce {
+        ClassExpression::ObjectOneOf(_) => Some("ObjectOneOf"),
+        ClassExpression::ObjectHasSelf(_) => Some("ObjectHasSelf"),
+        _ => None,
+    }
 }
 
 fn validate_ontology(onto: &Ontology, diags: &mut Vec<Diagnostic>) {
@@ -587,8 +639,26 @@ fn validate_ontology(onto: &Ontology, diags: &mut Vec<Diagnostic>) {
             }
             _ => {}
         }
+        if let Some(structure) = rdf_unmapped_axiom(&axiom.kind) {
+            diags.push(export_error(
+                structure,
+                format!(
+                    "{structure} 的 OWL 2 RDF 映射尚未实现（结构模型与 Functional Syntax 已支持）：不许静默少写这条公理"
+                ),
+                "用 `--format functional` 写出；RDF 映射由 @owl-rdf 的 OWN 补齐（R3：丢弃必报诊断）",
+            ));
+        }
         let mut literals: Vec<Literal> = Vec::new();
         walk_kind_ce(&axiom.kind, &mut |ce| {
+            if let Some(structure) = rdf_unmapped_class_expression(ce) {
+                diags.push(export_error(
+                    structure,
+                    format!(
+                        "{structure} 的 OWL 2 RDF 映射尚未实现（结构模型与 Functional Syntax 已支持）：不许静默少写这个类表达式"
+                    ),
+                    "用 `--format functional` 写出；RDF 映射由 @owl-rdf 的 OWN 补齐（R3：丢弃必报诊断）",
+                ));
+            }
             walk_ce_literals(ce, &mut |literal| literals.push(literal.clone()));
         });
         match &axiom.kind {
@@ -792,6 +862,12 @@ fn walk_ce_iris(ce: &ClassExpression, f: &mut impl FnMut(&str, &str)) {
             walk_pe_iris(p, f);
             f(individual, "个体");
         }
+        ClassExpression::ObjectOneOf(individuals) => {
+            for individual in individuals {
+                f(individual, "个体");
+            }
+        }
+        ClassExpression::ObjectHasSelf(p) => walk_pe_iris(p, f),
         ClassExpression::DataSomeValuesFrom(p, range)
         | ClassExpression::DataAllValuesFrom(p, range) => {
             f(p, "数据属性");
@@ -941,6 +1017,7 @@ fn walk_kind_ce(kind: &AxiomKind, f: &mut impl FnMut(&ClassExpression)) {
         }
         AxiomKind::ObjectPropertyDomain(_, c) | AxiomKind::ObjectPropertyRange(_, c) => f(c),
         AxiomKind::DataPropertyDomain(_, c) => f(c),
+        AxiomKind::HasKey(c, _, _) => f(c),
         AxiomKind::ClassAssertion(c, _) => f(c),
         _ => {}
     }
@@ -993,6 +1070,24 @@ pub(crate) fn walk_kind_iris(kind: &AxiomKind, f: &mut impl FnMut(&str, &str)) {
             f(a, "数据属性");
             f(b, "数据属性");
         }
+        AxiomKind::EquivalentDataProperties(items) | AxiomKind::DisjointDataProperties(items) => {
+            for item in items {
+                f(item, "数据属性");
+            }
+        }
+        AxiomKind::DatatypeDefinition(datatype, range) => {
+            f(datatype, "数据类型");
+            walk_dr_iris(range, f);
+        }
+        AxiomKind::HasKey(class, object_properties, data_properties) => {
+            walk_ce_iris(class, f);
+            for item in object_properties {
+                walk_pe_iris(item, f);
+            }
+            for item in data_properties {
+                f(item, "数据属性");
+            }
+        }
         AxiomKind::DataPropertyDomain(p, c) => {
             f(p, "数据属性");
             walk_ce_iris(c, f);
@@ -1010,6 +1105,18 @@ pub(crate) fn walk_kind_iris(kind: &AxiomKind, f: &mut impl FnMut(&str, &str)) {
             walk_pe_iris(p, f);
             f(s, "个体");
             f(o, "个体");
+        }
+        AxiomKind::NegativeObjectPropertyAssertion(p, s, o) => {
+            walk_pe_iris(p, f);
+            f(s, "个体");
+            f(o, "个体");
+        }
+        AxiomKind::NegativeDataPropertyAssertion(p, s, literal) => {
+            f(p, "数据属性");
+            f(s, "个体");
+            if let Some(dt) = &literal.datatype {
+                f(dt, "数据类型");
+            }
         }
         AxiomKind::DataPropertyAssertion(p, s, literal) => {
             f(p, "数据属性");
@@ -1257,6 +1364,11 @@ impl Emit {
                 Term::Literal(literal.clone()),
                 None,
             ),
+            // 这两个变体的 OWL 2 RDF 映射本轮**没有**实现（@owl-model 只做模型与
+            // Functional Syntax）。`validate_ontology` 会先在写 RDF 之前报
+            // `ONTO-EXPORT-001` 并点名结构，所以走不到这里；保留显式分支而不加 `_`，
+            // 是为了让"以后新增类表达式变体"必编译不过并强制表态（R3：不静默丢）。
+            ClassExpression::ObjectOneOf(_) | ClassExpression::ObjectHasSelf(_) => self.fresh(),
         }
     }
 
@@ -1665,6 +1777,14 @@ impl Emit {
                     Term::Iri(type_iri.to_string()),
                 );
             }
+            // 同上：RDF 映射本轮未实现，`validate_ontology` 已先报 `ONTO-EXPORT-001`
+            // 并点名结构（R3：不静默丢公理；显式分支而不是 `_` 防止将来漏掉）。
+            AxiomKind::EquivalentDataProperties(_)
+            | AxiomKind::DisjointDataProperties(_)
+            | AxiomKind::DatatypeDefinition(_, _)
+            | AxiomKind::HasKey(_, _, _)
+            | AxiomKind::NegativeObjectPropertyAssertion(_, _, _)
+            | AxiomKind::NegativeDataPropertyAssertion(_, _, _) => {}
         }
     }
 
@@ -1960,7 +2080,8 @@ impl<'a> Reader<'a> {
         }
         if self.has(term, OWL_ONE_OF) {
             self.fail(
-                "空白节点带 owl:oneOf 出现在类位置（ObjectOneOf 不在 02 §19.2 的 16 个类表达式变体内）",
+                "空白节点带 owl:oneOf 出现在类位置：ObjectOneOf 已在结构模型与 Functional Syntax 中支持\
+                 （18 个类表达式变体之一），但 OWL 2 RDF 映射尚未实现（@owl-rdf 的 OWN）",
             );
             return None;
         }
@@ -3372,6 +3493,12 @@ fn collect_ce_usage(expression: &ClassExpression, usages: &mut BTreeMap<String, 
             collect_pe_usage(property, usages);
             note_usage(usages, EntityKind::NamedIndividual, individual);
         }
+        ClassExpression::ObjectOneOf(individuals) => {
+            for individual in individuals {
+                note_usage(usages, EntityKind::NamedIndividual, individual);
+            }
+        }
+        ClassExpression::ObjectHasSelf(property) => collect_pe_usage(property, usages),
         ClassExpression::DataSomeValuesFrom(property, range)
         | ClassExpression::DataAllValuesFrom(property, range) => {
             note_usage(usages, EntityKind::DataProperty, property);
@@ -3501,6 +3628,24 @@ fn collect_implicit_usage(
             note_usage(usages, EntityKind::DataProperty, sub);
             note_usage(usages, EntityKind::DataProperty, sup);
         }
+        AxiomKind::EquivalentDataProperties(items) | AxiomKind::DisjointDataProperties(items) => {
+            for item in items {
+                note_usage(usages, EntityKind::DataProperty, item);
+            }
+        }
+        AxiomKind::DatatypeDefinition(datatype, range) => {
+            note_usage(usages, EntityKind::Datatype, datatype);
+            collect_dr_usage(range, usages);
+        }
+        AxiomKind::HasKey(class, object_properties, data_properties) => {
+            collect_ce_usage(class, usages);
+            for item in object_properties {
+                collect_pe_usage(item, usages);
+            }
+            for item in data_properties {
+                note_usage(usages, EntityKind::DataProperty, item);
+            }
+        }
         AxiomKind::DataPropertyDomain(property, class) => {
             note_usage(usages, EntityKind::DataProperty, property);
             collect_ce_usage(class, usages);
@@ -3522,6 +3667,16 @@ fn collect_implicit_usage(
             note_usage(usages, EntityKind::NamedIndividual, object);
         }
         AxiomKind::DataPropertyAssertion(property, subject, literal) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            note_usage(usages, EntityKind::NamedIndividual, subject);
+            collect_literal_usage(literal, usages);
+        }
+        AxiomKind::NegativeObjectPropertyAssertion(property, subject, object) => {
+            collect_pe_usage(property, usages);
+            note_usage(usages, EntityKind::NamedIndividual, subject);
+            note_usage(usages, EntityKind::NamedIndividual, object);
+        }
+        AxiomKind::NegativeDataPropertyAssertion(property, subject, literal) => {
             note_usage(usages, EntityKind::DataProperty, property);
             note_usage(usages, EntityKind::NamedIndividual, subject);
             collect_literal_usage(literal, usages);
@@ -4476,7 +4631,11 @@ Ontology(<urn:onto:ac25/ontology>
         syntax::read_functional(ofn, "ac25-roundtrip.ofn").expect("AC-25 样本必须可读")
     }
 
-    /// 覆盖 28 种公理 + 16 种类表达式 + 6 种数据范围 + 公理级注解的模型。
+    /// 覆盖 28 种**可映射到 RDF** 的公理 + 6 种数据范围 + 公理级注解的模型。
+    ///
+    /// 模型现在有 34 种公理（本轮 @owl-model 补了 6 种），其余 6 种的 OWL 2 RDF 映射
+    /// 尚未实现，由 `unmapped_axiom_variants_are_reported_not_dropped` 按"显式报码并点名"
+    /// 覆盖——不是漏掉。
     fn rich_model() -> Ontology {
         let mut onto = Ontology::new(iri("ontology"));
         onto.version_iri = Some(iri("ontology/1.0"));
@@ -4815,7 +4974,8 @@ Ontology(<urn:onto:ac25/ontology>
         assert_eq!(
             comptime_axiom_count(),
             onto.axioms.len(),
-            "富模型必须覆盖 28 种公理里的全部 28 条以上（改测试时要同步）"
+            "富模型必须覆盖 28 种**可映射**公理里的全部 28 条以上（改测试时要同步；\
+             另 6 种不可映射的由拒绝用例覆盖）"
         );
     }
 
@@ -4827,6 +4987,10 @@ Ontology(<urn:onto:ac25/ontology>
     #[test]
     fn all_class_expression_variants_roundtrip() {
         let thing = ce("Thing");
+        // 本轮 @owl-model 把类表达式补到 18 个变体（+`ObjectOneOf` / `ObjectHasSelf`），
+        // 但这两个的 **OWL 2 RDF 映射** 还没实现（见 `rdf_unmapped_class_expression`）。
+        // 所以本用例按"全覆盖 = 可映射的逐个往返 + 不可映射的逐个报码"来判，
+        // 而不是把 18 悄悄缩成 16（那会把门禁改松，缺陷 #29 的同一类错误）。
         let mut variants: Vec<ClassExpression> = vec![
             ce("Atomic"),
             ClassExpression::ObjectIntersectionOf(vec![ce("A"), ce("B")]),
@@ -4875,7 +5039,15 @@ Ontology(<urn:onto:ac25/ontology>
             },
             ClassExpression::DataHasValue(iri("dp"), Literal::plain("40")),
         ];
-        assert_eq!(variants.len(), crate::model::CLASS_EXPRESSION_VARIANT_COUNT);
+        let unmapped: Vec<ClassExpression> = vec![
+            ClassExpression::ObjectOneOf(vec![iri("d1"), iri("d2")]),
+            ClassExpression::ObjectHasSelf(pe("p")),
+        ];
+        // 计数纪律：18 = 可往返 16 + 明确拒绝 2，一个都不能少（数枚举变体，不数关键字）。
+        assert_eq!(
+            variants.len() + unmapped.len(),
+            crate::model::CLASS_EXPRESSION_VARIANT_COUNT
+        );
         variants.sort_by_key(ClassExpression::key);
 
         let mut onto = Ontology::new(iri("ontology"));
@@ -4904,8 +5076,69 @@ Ontology(<urn:onto:ac25/ontology>
         let onto = canonical(&onto);
         let text = write_turtle_string(&onto).expect("可写出");
         let back = read_turtle(&text, "ce.ttl").expect("可读回");
-        assert_same_ontology(&onto, &back, "16 个类表达式变体往返");
+        assert_same_ontology(&onto, &back, "16 个可映射的类表达式变体往返");
         assert_eq!(back, onto);
+
+        // 另外 2 个变体必须**显式报码并点名**，不许静默少写（R3）。
+        for variant in &unmapped {
+            let mut single = Ontology::new(iri("ontology"));
+            single.axioms.push(Axiom::new(AxiomKind::SubClassOf(
+                variant.clone(),
+                thing.clone(),
+            )));
+            let err = write_turtle_string(&single)
+                .expect_err("RDF 映射未实现的类表达式必须报码，不许静默丢");
+            let named = variant.key();
+            assert!(
+                err.iter().any(|d| d.code == codes::EXPORT_001
+                    && d.message.contains(variant_tag(&named))),
+                "必须点名缺哪种结构（{named}）：{err:?}"
+            );
+        }
+    }
+
+    /// 从 `ClassExpression::key()` 里取结构名（`ObjectOneOf(<a> <b>)` → `ObjectOneOf`）。
+    fn variant_tag(key: &str) -> &str {
+        key.split('(').next().unwrap_or(key)
+    }
+
+    #[test]
+    fn unmapped_axiom_variants_are_reported_not_dropped() {
+        // 计数纪律（缺陷 #29）：34 种公理 = 28 种可映射（`rich_model` 逐种覆盖）
+        // + 6 种 RDF 映射尚未实现（本用例逐个验证"报码并点名"）。一个都不能少。
+        let mut tags: Vec<&str> = rich_model().axioms.iter().map(Axiom::tag).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        assert_eq!(tags.len(), 28, "富模型必须逐种覆盖 28 种可映射公理：{tags:?}");
+
+        let unmapped: Vec<AxiomKind> = vec![
+            AxiomKind::EquivalentDataProperties(vec![iri("dp1"), iri("dp2")]),
+            AxiomKind::DisjointDataProperties(vec![iri("dp1"), iri("dp2")]),
+            AxiomKind::DatatypeDefinition(
+                iri("Code"),
+                DataRange::Datatype(format!("{NS_XSD}string")),
+            ),
+            AxiomKind::HasKey(ce("Atomic"), Vec::new(), Vec::new()),
+            AxiomKind::NegativeObjectPropertyAssertion(pe("p"), iri("d1"), iri("d2")),
+            AxiomKind::NegativeDataPropertyAssertion(iri("dp"), iri("d1"), Literal::plain("1")),
+        ];
+        assert_eq!(
+            tags.len() + unmapped.len(),
+            crate::model::AXIOM_KIND_COUNT,
+            "可映射 + 不可映射必须等于公理变体总数"
+        );
+        for kind in unmapped {
+            let tag = kind.tag();
+            let mut onto = Ontology::new(iri("ontology"));
+            onto.axioms.push(Axiom::new(kind));
+            let err = write_turtle_string(&onto)
+                .expect_err("RDF 映射未实现的公理必须报码，不许静默丢");
+            assert!(
+                err.iter()
+                    .any(|d| d.code == codes::EXPORT_001 && d.subject.as_deref() == Some(tag)),
+                "必须点名 {tag}：{err:?}"
+            );
+        }
     }
 
     #[test]

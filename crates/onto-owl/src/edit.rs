@@ -138,6 +138,20 @@ fn normalize_kind(kind: &AxiomKind) -> AxiomKind {
         AsymmetricObjectProperty(p) => AsymmetricObjectProperty(normalize_pe(p)),
         TransitiveObjectProperty(p) => TransitiveObjectProperty(normalize_pe(p)),
         SubDataPropertyOf(a, b) => SubDataPropertyOf(a.clone(), b.clone()),
+        EquivalentDataProperties(items) => EquivalentDataProperties(normalize_iri_set(items)),
+        DisjointDataProperties(items) => DisjointDataProperties(normalize_iri_set(items)),
+        DatatypeDefinition(dt, r) => DatatypeDefinition(dt.clone(), normalize_dr(r)),
+        HasKey(c, ope, dpe) => HasKey(
+            normalize_ce(c),
+            ope.iter().map(normalize_pe).collect(),
+            dpe.clone(),
+        ),
+        NegativeObjectPropertyAssertion(p, s, o) => {
+            NegativeObjectPropertyAssertion(normalize_pe(p), s.clone(), o.clone())
+        }
+        NegativeDataPropertyAssertion(p, s, lit) => {
+            NegativeDataPropertyAssertion(p.clone(), s.clone(), lit.clone())
+        }
         DataPropertyDomain(p, c) => DataPropertyDomain(p.clone(), normalize_ce(c)),
         DataPropertyRange(p, r) => DataPropertyRange(p.clone(), normalize_dr(r)),
         FunctionalDataProperty(p) => FunctionalDataProperty(p.clone()),
@@ -190,6 +204,8 @@ fn normalize_ce(ce: &ClassExpression) -> ClassExpression {
             ))))),
         },
         ObjectHasValue(p, i) => ObjectHasValue(normalize_pe(p), i.clone()),
+        ObjectOneOf(individuals) => ObjectOneOf(normalize_iri_set(individuals)),
+        ObjectHasSelf(p) => ObjectHasSelf(normalize_pe(p)),
         DataSomeValuesFrom(p, r) => DataSomeValuesFrom(p.clone(), normalize_dr(r)),
         DataAllValuesFrom(p, r) => DataAllValuesFrom(p.clone(), normalize_dr(r)),
         DataMinCardinality { n, property, filler } => DataMinCardinality {
@@ -764,6 +780,12 @@ fn rw_ce(ce: &mut ClassExpression, old: &str, new: &str, count: &mut usize) {
             rw_pe(p, old, new, count);
             rw(iri, old, new, count);
         }
+        ObjectOneOf(individuals) => {
+            for individual in individuals {
+                rw(individual, old, new, count);
+            }
+        }
+        ObjectHasSelf(p) => rw_pe(p, old, new, count),
         DataSomeValuesFrom(p, r) | DataAllValuesFrom(p, r) => {
             rw(p, old, new, count);
             rw_dr(r, old, new, count);
@@ -904,6 +926,24 @@ fn rename_kind(kind: &mut AxiomKind, old: &str, new: &str) -> usize {
             rw(a, old, new, &mut count);
             rw(b, old, new, &mut count);
         }
+        EquivalentDataProperties(items) | DisjointDataProperties(items) => {
+            for item in items {
+                rw(item, old, new, &mut count);
+            }
+        }
+        DatatypeDefinition(datatype, range) => {
+            rw(datatype, old, new, &mut count);
+            rw_dr(range, old, new, &mut count);
+        }
+        HasKey(class, object_properties, data_properties) => {
+            rw_ce(class, old, new, &mut count);
+            for item in object_properties {
+                rw_pe(item, old, new, &mut count);
+            }
+            for item in data_properties {
+                rw(item, old, new, &mut count);
+            }
+        }
         DataPropertyDomain(p, c) => {
             rw(p, old, new, &mut count);
             rw_ce(c, old, new, &mut count);
@@ -923,6 +963,16 @@ fn rename_kind(kind: &mut AxiomKind, old: &str, new: &str) -> usize {
             rw(o, old, new, &mut count);
         }
         DataPropertyAssertion(p, s, literal) => {
+            rw(p, old, new, &mut count);
+            rw(s, old, new, &mut count);
+            rw_lit(literal, old, new, &mut count);
+        }
+        NegativeObjectPropertyAssertion(p, s, o) => {
+            rw_pe(p, old, new, &mut count);
+            rw(s, old, new, &mut count);
+            rw(o, old, new, &mut count);
+        }
+        NegativeDataPropertyAssertion(p, s, literal) => {
             rw(p, old, new, &mut count);
             rw(s, old, new, &mut count);
             rw_lit(literal, old, new, &mut count);
@@ -997,6 +1047,11 @@ fn count_ce(ce: &ClassExpression, target: &str) -> usize {
                     .unwrap_or(0)
         }
         ObjectHasValue(p, iri) => count_pe(p, target) + usize::from(iri.as_str() == target),
+        ObjectOneOf(individuals) => individuals
+            .iter()
+            .map(|i| usize::from(i.as_str() == target))
+            .sum(),
+        ObjectHasSelf(p) => count_pe(p, target),
         DataSomeValuesFrom(p, r) | DataAllValuesFrom(p, r) => {
             usize::from(p.as_str() == target) + count_dr(r, target)
         }
@@ -1102,6 +1157,23 @@ fn count_kind(kind: &AxiomKind, target: &str) -> usize {
         SubDataPropertyOf(a, b) => {
             usize::from(a.as_str() == target) + usize::from(b.as_str() == target)
         }
+        EquivalentDataProperties(items) | DisjointDataProperties(items) => {
+            items.iter().filter(|i| i.as_str() == target).count()
+        }
+        DatatypeDefinition(datatype, range) => {
+            usize::from(datatype.as_str() == target) + count_dr(range, target)
+        }
+        HasKey(class, object_properties, data_properties) => {
+            count_ce(class, target)
+                + object_properties
+                    .iter()
+                    .map(|i| count_pe(i, target))
+                    .sum::<usize>()
+                + data_properties
+                    .iter()
+                    .filter(|i| i.as_str() == target)
+                    .count()
+        }
         DataPropertyDomain(p, c) => usize::from(p.as_str() == target) + count_ce(c, target),
         DataPropertyRange(p, r) => usize::from(p.as_str() == target) + count_dr(r, target),
         FunctionalDataProperty(p) => usize::from(p.as_str() == target),
@@ -1112,6 +1184,16 @@ fn count_kind(kind: &AxiomKind, target: &str) -> usize {
                 + usize::from(o.as_str() == target)
         }
         DataPropertyAssertion(p, s, literal) => {
+            usize::from(p.as_str() == target)
+                + usize::from(s.as_str() == target)
+                + count_lit(literal, target)
+        }
+        NegativeObjectPropertyAssertion(p, s, o) => {
+            count_pe(p, target)
+                + usize::from(s.as_str() == target)
+                + usize::from(o.as_str() == target)
+        }
+        NegativeDataPropertyAssertion(p, s, literal) => {
             usize::from(p.as_str() == target)
                 + usize::from(s.as_str() == target)
                 + count_lit(literal, target)

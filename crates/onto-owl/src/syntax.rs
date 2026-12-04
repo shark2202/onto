@@ -772,6 +772,21 @@ impl Interp<'_> {
         Ok(operands)
     }
 
+    /// 括号列表操作数（`HasKey` 的两个属性列表）：`( <a> <b> )` 与 `()` 都合法。
+    ///
+    /// **不跳过首元素**（与 [`Self::expect_operands`] 不同）：裸括号列表没有关键字头，
+    /// 所以 `(<p> <q>)` 的两个元素都是操作数。
+    fn bare_list<'n>(
+        &self,
+        node: &'n Node,
+        keyword: &str,
+        what: &str,
+    ) -> Result<&'n [Node], Diagnostic> {
+        node.list().ok_or_else(|| {
+            self.parse_error(node, format!("{keyword} 的{what}必须是 ( … ) 括号列表"))
+        })
+    }
+
     fn reject_embedded_annotation(&self, node: &Node, what: &str) -> Result<(), Diagnostic> {
         if node.head() == Some("Annotation") {
             return Err(self.ref_error(
@@ -868,6 +883,21 @@ impl Interp<'_> {
                             self.individual(&ops[1])?,
                         ))
                     }
+                    "ObjectOneOf" => {
+                        // 类位置的 `owl:oneOf`：枚举类的成员是**命名个体**。
+                        let ops = self.expect_min_operands(node, "ObjectOneOf", 1)?;
+                        Ok(ClassExpression::ObjectOneOf(
+                            ops.iter()
+                                .map(|n| self.individual(n))
+                                .collect::<Result<Vec<_>, _>>()?,
+                        ))
+                    }
+                    "ObjectHasSelf" => {
+                        let ops = self.expect_operands(node, "ObjectHasSelf", 1)?;
+                        Ok(ClassExpression::ObjectHasSelf(
+                            self.property_expression(&ops[0])?,
+                        ))
+                    }
                     "DataSomeValuesFrom" | "DataAllValuesFrom" => {
                         let items = node.list().unwrap_or(&[]);
                         let ops = &items[1..];
@@ -928,7 +958,7 @@ impl Interp<'_> {
                     other => Err(self.ref_error(
                         node,
                         other,
-                        format!("'{other}' 不是 02 §19.2 的 16 个类表达式变体之一"),
+                        format!("'{other}' 不是 02 §19.2 的 18 个类表达式变体之一"),
                     )),
                 }
             }
@@ -1270,6 +1300,22 @@ impl Interp<'_> {
                     self.resolve(&ops[1])?,
                 ))
             }
+            "EquivalentDataProperties" => {
+                at_least(2)?;
+                Ok(AxiomKind::EquivalentDataProperties(
+                    ops.iter()
+                        .map(|n| self.resolve(n))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ))
+            }
+            "DisjointDataProperties" => {
+                at_least(2)?;
+                Ok(AxiomKind::DisjointDataProperties(
+                    ops.iter()
+                        .map(|n| self.resolve(n))
+                        .collect::<Result<Vec<_>, _>>()?,
+                ))
+            }
             "DataPropertyDomain" => {
                 want(2)?;
                 Ok(AxiomKind::DataPropertyDomain(
@@ -1288,6 +1334,34 @@ impl Interp<'_> {
                 want(1)?;
                 Ok(AxiomKind::FunctionalDataProperty(self.resolve(&ops[0])?))
             }
+            "DatatypeDefinition" => {
+                want(2)?;
+                Ok(AxiomKind::DatatypeDefinition(
+                    self.resolve(&ops[0])?,
+                    self.data_range(&ops[1])?,
+                ))
+            }
+            // `HasKey( CE ( OPE* ) ( DPE* ) )`：两个括号列表是**不同的语法位置**，
+            // 分别按对象属性 / 数据属性解释（压扁成一条字符串会把两端弄混）。
+            "HasKey" => {
+                want(3)?;
+                let class = self.class_expression(&ops[0])?;
+                let object_properties = self
+                    .bare_list(&ops[1], "HasKey", "对象属性列表")?
+                    .iter()
+                    .map(|n| self.property_expression(n))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let data_properties = self
+                    .bare_list(&ops[2], "HasKey", "数据属性列表")?
+                    .iter()
+                    .map(|n| self.resolve(n))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(AxiomKind::HasKey(
+                    class,
+                    object_properties,
+                    data_properties,
+                ))
+            }
             "ClassAssertion" => {
                 want(2)?;
                 Ok(AxiomKind::ClassAssertion(
@@ -1301,6 +1375,22 @@ impl Interp<'_> {
                     self.property_expression(&ops[0])?,
                     self.individual(&ops[1])?,
                     self.individual(&ops[2])?,
+                ))
+            }
+            "NegativeObjectPropertyAssertion" => {
+                want(3)?;
+                Ok(AxiomKind::NegativeObjectPropertyAssertion(
+                    self.property_expression(&ops[0])?,
+                    self.individual(&ops[1])?,
+                    self.individual(&ops[2])?,
+                ))
+            }
+            "NegativeDataPropertyAssertion" => {
+                want(3)?;
+                Ok(AxiomKind::NegativeDataPropertyAssertion(
+                    self.resolve(&ops[0])?,
+                    self.individual(&ops[1])?,
+                    self.literal(&ops[2])?,
                 ))
             }
             "DataPropertyAssertion" => {
@@ -1344,12 +1434,12 @@ impl Interp<'_> {
                     node,
                     other,
                     format!(
-                        "'{other}' 不在 02 §19.2 的 28 种公理结构内：本产品只做结构读写，\
+                        "'{other}' 不在 02 §19.2 的 34 种公理结构内：本产品只做结构读写，\
                          不做推理；需要该公理形态请扩充模型，不要静默丢弃"
                     ),
                 )
                 .with_hint(
-                    "改用已建模的 28 种公理；或先扩充 model::AxiomKind 再导出给 ELK/HermiT（NG-01：本产品不做推理）",
+                    "改用已建模的 34 种公理；或先扩充 model::AxiomKind 再导出给 ELK/HermiT（NG-01：本产品不做推理）",
                 )),
         }
     }
@@ -1657,6 +1747,12 @@ fn walk_class_expression_iris(expr: &ClassExpression, f: &mut dyn FnMut(&str)) {
             f(p.iri());
             f(individual);
         }
+        ClassExpression::ObjectOneOf(individuals) => {
+            for individual in individuals {
+                f(individual);
+            }
+        }
+        ClassExpression::ObjectHasSelf(p) => f(p.iri()),
         ClassExpression::DataSomeValuesFrom(p, range)
         | ClassExpression::DataAllValuesFrom(p, range) => {
             f(p);
@@ -1781,6 +1877,24 @@ fn walk_axiom_kind_iris(kind: &AxiomKind, f: &mut dyn FnMut(&str, bool)) {
             used(sub);
             used(sup);
         }
+        AxiomKind::EquivalentDataProperties(items) | AxiomKind::DisjointDataProperties(items) => {
+            for item in items {
+                used(item);
+            }
+        }
+        AxiomKind::DatatypeDefinition(datatype, range) => {
+            used(datatype);
+            walk_data_range_iris(range, &mut used);
+        }
+        AxiomKind::HasKey(class, object_properties, data_properties) => {
+            walk_class_expression_iris(class, &mut used);
+            for property in object_properties {
+                used(property.iri());
+            }
+            for property in data_properties {
+                used(property);
+            }
+        }
         AxiomKind::DataPropertyDomain(p, c) => {
             used(p);
             walk_class_expression_iris(c, &mut used);
@@ -1799,7 +1913,17 @@ fn walk_axiom_kind_iris(kind: &AxiomKind, f: &mut dyn FnMut(&str, bool)) {
             used(s);
             used(o);
         }
+        AxiomKind::NegativeObjectPropertyAssertion(p, s, o) => {
+            used(p.iri());
+            used(s);
+            used(o);
+        }
         AxiomKind::DataPropertyAssertion(p, s, literal) => {
+            used(p);
+            used(s);
+            walk_literal_iris(literal, &mut used);
+        }
+        AxiomKind::NegativeDataPropertyAssertion(p, s, literal) => {
             used(p);
             used(s);
             walk_literal_iris(literal, &mut used);
@@ -1914,6 +2038,12 @@ fn validate_axiom(axiom: &Axiom, diags: &mut Vec<Diagnostic>) {
         AxiomKind::DisjointObjectProperties(items) => {
             at_least(items.len(), 2, "DisjointObjectProperties", diags)
         }
+        AxiomKind::EquivalentDataProperties(items) => {
+            at_least(items.len(), 2, "EquivalentDataProperties", diags)
+        }
+        AxiomKind::DisjointDataProperties(items) => {
+            at_least(items.len(), 2, "DisjointDataProperties", diags)
+        }
         AxiomKind::SameIndividual(items) => at_least(items.len(), 2, "SameIndividual", diags),
         AxiomKind::DifferentIndividuals(items) => {
             at_least(items.len(), 2, "DifferentIndividuals", diags)
@@ -1945,6 +2075,9 @@ fn validate_axiom(axiom: &Axiom, diags: &mut Vec<Diagnostic>) {
         }
         AxiomKind::DataPropertyDomain(_, c) => validate_class_expression(c, diags),
         AxiomKind::DataPropertyRange(_, range) => validate_data_range(range, diags),
+        AxiomKind::DatatypeDefinition(_, range) => validate_data_range(range, diags),
+        AxiomKind::HasKey(class, _, _) => validate_class_expression(class, diags),
+        AxiomKind::NegativeDataPropertyAssertion(_, _, literal) => validate_literal(literal, diags),
         AxiomKind::ClassAssertion(c, _) => validate_class_expression(c, diags),
         _ => {}
     }
@@ -1984,7 +2117,17 @@ fn validate_class_expression(expr: &ClassExpression, diags: &mut Vec<Diagnostic>
             }
         }
         ClassExpression::DataHasValue(_, literal) => validate_literal(literal, diags),
+        ClassExpression::ObjectOneOf(individuals) => {
+            if individuals.is_empty() {
+                diags.push(export_error(
+                    "ObjectOneOf",
+                    "ObjectOneOf 至少需要 1 个个体",
+                    "空枚举类没有 OWL 2 语义（要表达空类请用 owl:Nothing）",
+                ));
+            }
+        }
         ClassExpression::Atomic(_) | ClassExpression::ObjectHasValue(..) => {}
+        ClassExpression::ObjectHasSelf(_) => {}
     }
 }
 
@@ -2162,6 +2305,13 @@ fn render_class_expression(expr: &ClassExpression) -> String {
             render_property_expression(p),
             render_iri(individual)
         ),
+        ClassExpression::ObjectOneOf(individuals) => format!(
+            "ObjectOneOf({})",
+            individuals.iter().map(|i| render_iri(i)).collect::<Vec<_>>().join(" ")
+        ),
+        ClassExpression::ObjectHasSelf(p) => {
+            format!("ObjectHasSelf({})", render_property_expression(p))
+        }
         ClassExpression::DataSomeValuesFrom(p, range) => format!(
             "DataSomeValuesFrom({} {})",
             render_iri(p),
@@ -2307,6 +2457,26 @@ fn render_axiom_kind(kind: &AxiomKind) -> String {
         AxiomKind::SubDataPropertyOf(sub, sup) => {
             format!("SubDataPropertyOf({} {})", iri(sub), iri(sup))
         }
+        AxiomKind::EquivalentDataProperties(items) => format!(
+            "EquivalentDataProperties({})",
+            items.iter().map(|i| iri(i)).collect::<Vec<_>>().join(" ")
+        ),
+        AxiomKind::DisjointDataProperties(items) => format!(
+            "DisjointDataProperties({})",
+            items.iter().map(|i| iri(i)).collect::<Vec<_>>().join(" ")
+        ),
+        AxiomKind::DatatypeDefinition(datatype, range) => format!(
+            "DatatypeDefinition({} {})",
+            iri(datatype),
+            render_data_range(range)
+        ),
+        AxiomKind::HasKey(class, object_properties, data_properties) => {
+            let ope = object_properties.iter().map(pe).collect::<Vec<_>>().join(" ");
+            let dpe = data_properties.iter().map(|i| iri(i)).collect::<Vec<_>>().join(" ");
+            // `HasKey( CE ( OPE* ) ( DPE* ) )`：两个列表各写一对括号（空列表写 `()`），
+            // 否则读侧面分不出哪端是对象属性。
+            format!("HasKey({} ({ope}) ({dpe}))", ce(class))
+        }
         AxiomKind::DataPropertyDomain(p, c) => {
             format!("DataPropertyDomain({} {})", iri(p), ce(c))
         }
@@ -2320,6 +2490,20 @@ fn render_axiom_kind(kind: &AxiomKind) -> String {
         AxiomKind::ObjectPropertyAssertion(p, s, o) => {
             format!("ObjectPropertyAssertion({} {} {})", pe(p), iri(s), iri(o))
         }
+        AxiomKind::NegativeObjectPropertyAssertion(p, s, o) => {
+            format!(
+                "NegativeObjectPropertyAssertion({} {} {})",
+                pe(p),
+                iri(s),
+                iri(o)
+            )
+        }
+        AxiomKind::NegativeDataPropertyAssertion(p, s, literal) => format!(
+            "NegativeDataPropertyAssertion({} {} {})",
+            iri(p),
+            iri(s),
+            render_literal(literal)
+        ),
         AxiomKind::DataPropertyAssertion(p, s, literal) => format!(
             "DataPropertyAssertion({} {} {})",
             iri(p),
@@ -2602,12 +2786,15 @@ mod tests {
 
     #[test]
     fn read_unknown_axiom_kind_reports_ref_001() {
+        // 本轮补上 `HasKey` / `NegativeObjectPropertyAssertion` 之后，仍未建模的是
+        // OWL 2 的**注解属性公理**三兄弟；判据不变（未建模 ⇒ REF_001 + 点名 + 提示 + span），
+        // 只把样本换成当前真正未建模的结构（缺陷 #29 的反向：不许用已支持的结构假装能红）。
         let src = "Ontology(<http://e/A>\n  Declaration(Class(<http://e/A>))\n  \
-                   HasKey(<http://e/A> () (<http://e/p>))\n)\n";
+                   SubAnnotationPropertyOf(<http://e/p> <http://e/q>)\n)\n";
         let err = read_functional(src, "unknown.ofn").expect_err("未建模的公理类型必须报错");
         assert_eq!(err.len(), 1, "不许静默丢：一条公理一条诊断");
         assert_eq!(err[0].code, codes::REF_001);
-        assert_eq!(err[0].subject.as_deref(), Some("HasKey"));
+        assert_eq!(err[0].subject.as_deref(), Some("SubAnnotationPropertyOf"));
         assert!(err[0].hint.is_some(), "R2：给修复提示");
         assert!(err[0].span.is_some(), "给源位置");
     }
@@ -2949,8 +3136,8 @@ mod tests {
     #[test]
     fn diagnostics_are_deterministic_and_deduplicated() {
         let src = "Ontology(<http://e/A>\n  Declaration(Class(<http://e/A>))\n  \
-                   HasKey(<http://e/A> () (<http://e/p>))\n  \
-                   NegativeObjectPropertyAssertion(<http://e/p> <http://e/i> <http://e/j>)\n)\n";
+                   SubAnnotationPropertyOf(<http://e/p> <http://e/q>)\n  \
+                   AnnotationPropertyDomain(<http://e/p> <http://e/A>)\n)\n";
         let first = read_functional(src, "ofn").expect_err("两条未建模公理");
         let second = read_functional(src, "ofn").expect_err("两条未建模公理");
         assert_eq!(first, second, "同一输入两次读出的诊断必须相同");
@@ -2958,7 +3145,10 @@ mod tests {
             .iter()
             .filter_map(|d| d.subject.as_deref())
             .collect();
-        assert_eq!(subjects, vec!["HasKey", "NegativeObjectPropertyAssertion"]);
+        assert_eq!(
+            subjects,
+            vec!["SubAnnotationPropertyOf", "AnnotationPropertyDomain"]
+        );
     }
 
     #[test]
@@ -2969,5 +3159,333 @@ mod tests {
         assert_eq!(err.code, codes::PARSE_001);
         assert_eq!(err.subject.as_deref(), Some("x"));
         assert_eq!(err.hint.as_deref(), Some("修一下"));
+    }
+
+    // -----------------------------------------------------------------------
+    // 本轮新增的 8 个变体：Functional Syntax 双向 + 结构不被压扁
+    // -----------------------------------------------------------------------
+
+    fn decl_dp(iri: &str) -> Axiom {
+        decl(Entity::DataProperty(iri.to_string()))
+    }
+
+    fn decl_individual(iri: &str) -> Axiom {
+        decl(Entity::NamedIndividual(iri.to_string()))
+    }
+
+    #[test]
+    fn object_one_of_roundtrips_and_keeps_member_order_insensitive_set() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Class(iri("http://e/C"))));
+        onto.axioms.push(decl_individual("http://e/a"));
+        onto.axioms.push(decl_individual("http://e/b"));
+        onto.axioms.push(Axiom::new(AxiomKind::EquivalentClasses(vec![
+            ce("http://e/C"),
+            ClassExpression::ObjectOneOf(vec![iri("http://e/a"), iri("http://e/b")]),
+        ])));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains("ObjectOneOf(<http://e/a> <http://e/b>)"),
+            "枚举类必须写成 ObjectOneOf(<i1> <i2>)：\n{text}"
+        );
+        assert_eq!(read_functional(&text, "oneof.ofn").expect("读回"), onto);
+    }
+
+    #[test]
+    fn object_has_self_roundtrips_including_inverse_property() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Class(iri("http://e/C"))));
+        onto.axioms.push(decl(Entity::ObjectProperty(iri("http://e/p"))));
+        onto.axioms.push(Axiom::new(AxiomKind::SubClassOf(
+            ce("http://e/C"),
+            ClassExpression::ObjectHasSelf(PropertyExpression::ObjectInverseOf(iri("http://e/p"))),
+        )));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains("ObjectHasSelf(ObjectInverseOf(<http://e/p>))"),
+            "自反限制必须写全属性表达式：\n{text}"
+        );
+        assert_eq!(read_functional(&text, "self.ofn").expect("读回"), onto);
+    }
+
+    #[test]
+    fn equivalent_data_properties_roundtrip() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl_dp("http://e/dp1"));
+        onto.axioms.push(decl_dp("http://e/dp2"));
+        onto.axioms.push(Axiom::new(AxiomKind::EquivalentDataProperties(vec![
+            iri("http://e/dp1"),
+            iri("http://e/dp2"),
+        ])));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains("EquivalentDataProperties(<http://e/dp1> <http://e/dp2>)"),
+            "{text}"
+        );
+        assert_eq!(read_functional(&text, "edp.ofn").expect("读回"), onto);
+    }
+
+    #[test]
+    fn disjoint_data_properties_roundtrip() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl_dp("http://e/dp1"));
+        onto.axioms.push(decl_dp("http://e/dp2"));
+        onto.axioms.push(Axiom::new(AxiomKind::DisjointDataProperties(vec![
+            iri("http://e/dp1"),
+            iri("http://e/dp2"),
+        ])));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains("DisjointDataProperties(<http://e/dp1> <http://e/dp2>)"),
+            "{text}"
+        );
+        assert_eq!(read_functional(&text, "ddp.ofn").expect("读回"), onto);
+    }
+
+    #[test]
+    fn datatype_definition_keeps_the_nested_data_range() {
+        let xsd = "http://www.w3.org/2001/XMLSchema#";
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Datatype(iri("http://e/Code"))));
+        onto.axioms.push(Axiom::new(AxiomKind::DatatypeDefinition(
+            iri("http://e/Code"),
+            DataRange::DatatypeRestriction {
+                datatype: iri(&format!("{xsd}string")),
+                restrictions: vec![FacetRestriction {
+                    facet: iri(&format!("{xsd}length")),
+                    value: Literal::typed("4", format!("{xsd}integer")),
+                }],
+            },
+        )));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains("DatatypeDefinition(<http://e/Code> DatatypeRestriction("),
+            "第二个操作数必须是完整 DataRange，不是字符串：\n{text}"
+        );
+        let back = read_functional(&text, "dtd.ofn").expect("读回");
+        assert_eq!(back, onto);
+        // 结构断言：不允许被压扁成 `Datatype(iri)` 之类的字符串形态。
+        // （按 tag 找而不是按下标：`canonicalize` 后公理顺序是排序键的字典序。）
+        let datatype_definition = back
+            .axioms
+            .iter()
+            .find(|a| a.tag() == "DatatypeDefinition")
+            .expect("DatatypeDefinition 被丢了");
+        match &datatype_definition.kind {
+            AxiomKind::DatatypeDefinition(datatype, DataRange::DatatypeRestriction { .. }) => {
+                assert_eq!(datatype, "http://e/Code")
+            }
+            other => panic!("DatatypeDefinition 的 data range 被压扁了：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn has_key_keeps_class_expression_and_both_property_lists_apart() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Class(iri("http://e/C"))));
+        onto.axioms.push(decl(Entity::Class(iri("http://e/D"))));
+        onto.axioms.push(decl(Entity::ObjectProperty(iri("http://e/p"))));
+        onto.axioms.push(decl_dp("http://e/dp"));
+        onto.axioms.push(Axiom::new(AxiomKind::HasKey(
+            ClassExpression::ObjectIntersectionOf(vec![ce("http://e/C"), ce("http://e/D")]),
+            vec![
+                pe("http://e/p"),
+                PropertyExpression::ObjectInverseOf(iri("http://e/p")),
+            ],
+            vec![iri("http://e/dp")],
+        )));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains(
+                "HasKey(ObjectIntersectionOf(<http://e/C> <http://e/D>) \
+                 (<http://e/p> ObjectInverseOf(<http://e/p>)) (<http://e/dp>))"
+            ),
+            "HasKey 必须是「类表达式 + 对象属性列表 + 数据属性列表」三段：\n{text}"
+        );
+        let back = read_functional(&text, "haskey.ofn").expect("读回");
+        assert_eq!(back, onto);
+        let has_key = back
+            .axioms
+            .iter()
+            .find(|a| a.tag() == "HasKey")
+            .expect("HasKey 被丢了");
+        match &has_key.kind {
+            AxiomKind::HasKey(
+                ClassExpression::ObjectIntersectionOf(_),
+                object_properties,
+                data_properties,
+            ) => {
+                assert_eq!(object_properties.len(), 2, "对象属性列表不能与数据属性混在一起");
+                assert_eq!(data_properties, &vec![iri("http://e/dp")]);
+            }
+            other => panic!("HasKey 被压扁了：{other:?}"),
+        }
+    }
+
+    #[test]
+    fn has_key_with_empty_lists_roundtrips_as_two_empty_lists() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Class(iri("http://e/C"))));
+        onto.axioms.push(Axiom::new(AxiomKind::HasKey(
+            ce("http://e/C"),
+            Vec::new(),
+            Vec::new(),
+        )));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(text.contains("HasKey(<http://e/C> () ())"), "{text}");
+        assert_eq!(read_functional(&text, "haskey-empty.ofn").expect("读回"), onto);
+    }
+
+    #[test]
+    fn negative_object_property_assertion_roundtrip() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::ObjectProperty(iri("http://e/p"))));
+        onto.axioms.push(decl_individual("http://e/a"));
+        onto.axioms.push(decl_individual("http://e/b"));
+        onto.axioms.push(Axiom::new(AxiomKind::NegativeObjectPropertyAssertion(
+            PropertyExpression::ObjectInverseOf(iri("http://e/p")),
+            iri("http://e/a"),
+            iri("http://e/b"),
+        )));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains(
+                "NegativeObjectPropertyAssertion(ObjectInverseOf(<http://e/p>) \
+                 <http://e/a> <http://e/b>)"
+            ),
+            "{text}"
+        );
+        assert_eq!(read_functional(&text, "nopa.ofn").expect("读回"), onto);
+    }
+
+    #[test]
+    fn negative_data_property_assertion_roundtrip() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl_dp("http://e/dp"));
+        onto.axioms.push(decl_individual("http://e/a"));
+        onto.axioms.push(Axiom::new(AxiomKind::NegativeDataPropertyAssertion(
+            iri("http://e/dp"),
+            iri("http://e/a"),
+            Literal::typed("40", "http://www.w3.org/2001/XMLSchema#integer"),
+        )));
+        let onto = canon(onto);
+        let text = write_functional_string(&onto).expect("写出");
+        assert!(
+            text.contains(
+                "NegativeDataPropertyAssertion(<http://e/dp> <http://e/a> \
+                 \"40\"^^<http://www.w3.org/2001/XMLSchema#integer>)"
+            ),
+            "{text}"
+        );
+        assert_eq!(read_functional(&text, "ndpa.ofn").expect("读回"), onto);
+    }
+
+    // —— 能红的用例（判据不许只绿不红） ——
+
+    #[test]
+    fn has_key_rejects_the_flattened_form() {
+        // 把「类表达式 + 属性列表」压成三个扁平操作数（或漏掉一个括号列表）必须红：
+        // 否则「哪一端是对象属性」就静默丢了。
+        let src = "Ontology(<http://e/A>\n  Declaration(Class(<http://e/C>))\n  \
+                   Declaration(ObjectProperty(<http://e/p>))\n  \
+                   Declaration(DataProperty(<http://e/dp>))\n  \
+                   HasKey(<http://e/C> <http://e/p> <http://e/dp>)\n)\n";
+        let err = read_functional(src, "haskey-bad.ofn").expect_err("括号列表不能省");
+        assert_eq!(err[0].code, codes::PARSE_001);
+        assert!(
+            err[0].message.contains("括号列表"),
+            "必须说明缺的是括号列表：{}",
+            err[0].message
+        );
+    }
+
+    #[test]
+    fn object_one_of_rejects_anonymous_individuals() {
+        let src = "Ontology(<http://e/A>\n  Declaration(Class(<http://e/C>))\n  \
+                   EquivalentClasses(<http://e/C> ObjectOneOf(_:b0))\n)\n";
+        let err = read_functional(src, "oneof-anon.ofn").expect_err("匿名个体必须报码");
+        assert_eq!(err[0].code, codes::REF_001);
+        assert_eq!(err[0].subject.as_deref(), Some("_:b0"));
+    }
+
+    #[test]
+    fn empty_object_one_of_is_not_writable() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Class(iri("http://e/C"))));
+        onto.axioms.push(Axiom::new(AxiomKind::EquivalentClasses(vec![
+            ce("http://e/C"),
+            ClassExpression::ObjectOneOf(Vec::new()),
+        ])));
+        let err = write_functional_string(&onto).expect_err("空枚举类写不出来");
+        assert_eq!(err[0].code, codes::EXPORT_001);
+        assert!(err[0].message.contains("ObjectOneOf"), "{}", err[0].message);
+    }
+
+    #[test]
+    fn single_member_equivalent_data_properties_is_not_writable() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl_dp("http://e/dp1"));
+        onto.axioms
+            .push(Axiom::new(AxiomKind::EquivalentDataProperties(vec![iri(
+                "http://e/dp1",
+            )])));
+        let err = write_functional_string(&onto).expect_err("只有一个成员的等价公理没有语义");
+        assert_eq!(err[0].code, codes::EXPORT_001);
+    }
+
+    #[test]
+    fn new_variants_write_is_byte_identical() {
+        let mut onto = Ontology::new("http://e/A");
+        onto.axioms.push(decl(Entity::Class(iri("http://e/C"))));
+        onto.axioms.push(decl_dp("http://e/dp"));
+        onto.axioms.push(Axiom::new(AxiomKind::HasKey(
+            ce("http://e/C"),
+            Vec::new(),
+            vec![iri("http://e/dp")],
+        )));
+        onto.axioms.push(Axiom::new(AxiomKind::DatatypeDefinition(
+            iri("http://e/D"),
+            DataRange::DataOneOf(vec![Literal::plain("a")]),
+        )));
+        let first = write_functional_string(&onto).expect("第一次写出");
+        let second = write_functional_string(&onto).expect("第二次写出");
+        assert_eq!(first, second, "R4：同一模型两次写出必须逐字节相同");
+    }
+
+    #[test]
+    fn rdf_mapping_gap_reports_export_001_naming_the_structure() {
+        // 边界（R3）：模型与 Functional Syntax 已支持这 8 个变体，但 **OWL 2 RDF 映射**
+        // （Turtle / RDF/XML）还没实现（@owl-rdf 的 OWN）。写 RDF 时必须**报码并点名**，
+        // 不许静默少写一条公理——这条用例是那个守卫的看门人。
+        for kind in [
+            AxiomKind::HasKey(ce("http://e/C"), Vec::new(), Vec::new()),
+            AxiomKind::EquivalentDataProperties(vec![iri("http://e/dp1"), iri("http://e/dp2")]),
+            AxiomKind::NegativeDataPropertyAssertion(
+                iri("http://e/dp"),
+                iri("http://e/i"),
+                Literal::plain("40"),
+            ),
+        ] {
+            let tag = kind.tag();
+            let mut onto = Ontology::new("http://e/A");
+            onto.axioms.push(Axiom::new(kind));
+            let err = crate::turtle::write_turtle_string(&onto)
+                .expect_err("RDF 映射未实现时必须报码，不许静默丢");
+            assert!(
+                err.iter()
+                    .any(|d| d.code == codes::EXPORT_001 && d.subject.as_deref() == Some(tag)),
+                "必须点名 {tag}：{err:?}"
+            );
+            // 同一个模型用 Functional Syntax 写得出（能力边界说清楚，不是"不支持"）
+            assert!(write_functional_string(&onto).is_ok());
+        }
     }
 }
