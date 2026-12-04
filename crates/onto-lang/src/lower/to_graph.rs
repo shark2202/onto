@@ -14,6 +14,10 @@
 //! 3. **值转换有损必报**（`Q-12(h)`）：`decimal` 保留原始文本存成 JSON 字符串（serde_json
 //!    的数字是 i64/f64，会破坏 02 §3.3 的十进制定点约定）；`int` 超出 i64 也退回字符串。
 //!
+//! 断言（W2d，裁决 5 推翻 Q-13）：`Ast.assertions` **不再丢弃**，逐条降级成
+//! [`onto_core::graph::Assertion`] 进 `Graph.assertions`——否则「声明了要验证但缺证据」
+//! 在文件路径上根本不可观测，AC-05 永远只能停在 crate 级。断言主体按「类型 + 属性值」
+//! 唯一解析到实体稳定标识；解析不出唯一主体时**报诊断而不猜**（R3）。
 //! 确定性（R4）：只遍历 AST 的 `Vec`（声明顺序）与 `BTreeMap`；不写时间戳、不写绝对
 //! 路径、不生成随机 ID。同输入两次降级，实体顺序、属性 map、关系 id 完全相同。
 
@@ -22,11 +26,12 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value as JsonValue};
 
 use onto_core::api::{codes, Diagnostic, SourceSpan};
-use onto_core::graph::{stable_id, Entity, Graph, RelationInstance};
+use onto_core::evidence::VerificationStatus;
+use onto_core::graph::{stable_id, Assertion, Entity, Graph, RelationInstance};
 use onto_core::schema::Schema;
 
-use crate::parser::{Annotation, Ast, EntityDecl, TypeExpr, Value};
-use crate::resolver::Symbols;
+use crate::parser::{Annotation, AssertDecl, Ast, EntityDecl, TypeExpr, Value};
+use crate::resolver::{Resolution, Symbols};
 
 use super::to_schema::report_unmapped_annotations;
 use super::{
@@ -66,23 +71,6 @@ pub fn to_graph(ast: &Ast, symbols: &Symbols, schema: &Schema) -> (Graph, Vec<Di
             }
         }
         identity.push(Identity { type_id, key, id });
-    }
-
-    // 断言不落 Graph（Q-12(c)，v1 无 Assertion 类型，见 Q-13）：整体丢弃，逐条报。
-    for assertion in &ast.assertions {
-        diagnostics.push(loss(
-            Loss::Assertions,
-            Some(assertion.span.clone()),
-            Some(assertion.name.clone()),
-            format!(
-                "断言 `{}: {}.{} = {}` 不落 Graph：v1 没有 Assertion 类型（05 Q-13），\
-                 连同它的 @evidence / @status 注解一起丢弃；断言目前只有 lint 与证据链能看到",
-                assertion.name,
-                assertion.type_name,
-                assertion.property,
-                value_text(&assertion.value)
-            ),
-        ));
     }
 
     // 第二遍：造实体（属性值需要第一遍的 name → id 映射）。
@@ -229,7 +217,167 @@ pub fn to_graph(ast: &Ast, symbols: &Symbols, schema: &Schema) -> (Graph, Vec<Di
         }
     }
 
+    // 第四遍：断言落图（裁决 5 推翻 Q-13）。不落图的话 AC-05「已验证但缺证据」
+    // 在文件路径上不可观测——但断言自己也不能被静默丢弃（R3），主体定位不到就报诊断。
+    for decl in &ast.assertions {
+        lower_assertion(
+            decl,
+            &default_ns,
+            schema,
+            symbols,
+            &identity,
+            &name_to_id,
+            &mut graph,
+            &mut diagnostics,
+        );
+    }
+
     (graph, diagnostics)
+}
+
+/// 一条断言降级成 [`Assertion`] 并进图（W2d，裁决 5）。
+///
+/// 主体定位规则（确定性，无猜测）：
+/// 1. 断言声明的是「类型.属性」，候选主体 = 该类型在本文件里的全部实体。
+/// 2. 恰好 1 个候选 ⇒ 就是它。
+/// 3. 多于 1 个 ⇒ 用断言的属性值做二次筛选（同一属性上取值相等的实体）。
+/// 4. 筛出 0 个或多于 1 个 ⇒ **不猜**，报 `ONTO-REF-001`（R2：未解析的引用只有这个码）
+///    且这条断言不落图——丢弃必报诊断。
+fn lower_assertion(
+    decl: &AssertDecl,
+    default_ns: &str,
+    schema: &Schema,
+    symbols: &Symbols,
+    identity: &[Identity],
+    name_to_id: &BTreeMap<String, String>,
+    graph: &mut Graph,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    let anchor = format!("{}.{}", decl.name, decl.property);
+    // 断言值真的会存进 Assertion.value，所以值转换的有损（Q-12(h)）在这里报一次就够，
+    // 二次筛选复用同一个 JSON 值，不重复报。
+    let value = json_value(&decl.value, name_to_id, &decl.span, &anchor, diagnostics);
+
+    let type_id = type_id_of(schema, default_ns, &decl.type_name);
+    let candidates: Vec<String> = identity
+        .iter()
+        .filter(|id| id.type_id == type_id)
+        .map(|id| id.id.clone())
+        .collect();
+
+    let subject = match candidates.len() {
+        0 => {
+            // 类型本身未声明/前缀未解析时 resolver 已经在同一行报过 ONTO-REF-001，
+            // 这里不级联（报告同一根因两次只会把信号稀释）。
+            let already_reported = matches!(
+                symbols.lookup(&decl.type_name),
+                Resolution::Unknown | Resolution::UnknownPrefix(_)
+            );
+            if !already_reported {
+                diagnostics.push(
+                    Diagnostic::error(
+                        codes::REF_001,
+                        format!(
+                            "断言 `{}` 的主体类型 `{type_id}` 在本文件里没有任何实体实例，\
+                             主体无法确定，断言不落图",
+                            decl.name
+                        ),
+                    )
+                    .with_subject(anchor.clone())
+                    .with_span(decl.span.clone())
+                    .with_hint(
+                        "断言的主体靠「类型 + 属性值」定位到实体；要么补上该类型的实体实例，\
+                         要么把断言写成已存在实体的属性（03 §6.4）",
+                    ),
+                );
+            }
+            return;
+        }
+        1 => candidates[0].clone(),
+        _ => {
+            let matched: Vec<&String> = candidates
+                .iter()
+                .filter(|id| {
+                    graph
+                        .entity(id.as_str())
+                        .and_then(|entity| entity.properties.get(&decl.property))
+                        == Some(&value)
+                })
+                .collect();
+            if matched.len() != 1 {
+                let listing: Vec<&str> = candidates.iter().map(String::as_str).collect();
+                diagnostics.push(
+                    Diagnostic::error(
+                        codes::REF_001,
+                        format!(
+                            "断言 `{}` 的主体不唯一：类型 `{type_id}` 有 {} 个实例（{}），\
+                             按属性 `{}` 的值也无法筛出唯一一个（筛出 {} 个），断言不落图",
+                            decl.name,
+                            candidates.len(),
+                            listing.join("、"),
+                            decl.property,
+                            matched.len()
+                        ),
+                    )
+                    .with_subject(anchor.clone())
+                    .with_span(decl.span.clone())
+                    .with_hint(
+                        "把断言目标写成属性值唯一的实体（例如用类型上的 @key 字段值），\
+                         或拆成多条断言——歧义时不猜（Q-12 口径）",
+                    ),
+                );
+                return;
+            }
+            matched[0].clone()
+        }
+    };
+
+    let mut assertion = Assertion::new(subject.clone(), decl.property.clone(), value);
+    if let Some(status) = annotation_string(&decl.annotations, "status") {
+        // 未知验证状态不静默当 unverified（R2：复用 ONTO-TYPE-001）。
+        // 实体侧的同一校验在 onto_core::evidence::check_evidence 里（不在这里重复报）。
+        if VerificationStatus::parse(&status).is_none() {
+            diagnostics.push(
+                Diagnostic::error(
+                    codes::TYPE_001,
+                    format!(
+                        "断言 `{}` 的验证状态 {status:?} 不是枚举取值 unverified/supported/verified",
+                        decl.name
+                    ),
+                )
+                .with_subject(anchor.clone())
+                .with_span(decl.span.clone())
+                .with_hint(
+                    "把 @status(...) 改成 unverified、supported 或 verified 之一\
+                     （裁决 6(1)：不新增码，用 ONTO-TYPE-001）",
+                ),
+            );
+        }
+        assertion.status = Some(status);
+    }
+    assertion.evidence_refs = annotation_strings(&decl.annotations, "evidence");
+    assertion.span = Some(decl.span.clone());
+
+    let before = graph.assertion_count();
+    graph.add_assertion(assertion);
+    if graph.assertion_count() == before {
+        // Graph 对 sort_key 相同的断言只保留先插的那条；这是「合并」，不静默（R3）。
+        diagnostics.push(
+            Diagnostic::error(
+                codes::KEY_001,
+                format!(
+                    "断言 `{}` 与已存在的断言完全相同（主体 {subject}、谓词 `{}`、同值、同状态），\
+                     被折叠成一条",
+                    decl.name, decl.property
+                ),
+            )
+            .with_subject(anchor.clone())
+            .with_span(decl.span.clone())
+            .with_hint("删掉重复的 assert，或让其中一条的谓词/值不同"),
+        );
+    }
+
+    report_unmapped_annotations(&decl.annotations, "断言声明", &subject, diagnostics);
 }
 
 /// 一个实体的三种标识信息（第一遍的产物）。

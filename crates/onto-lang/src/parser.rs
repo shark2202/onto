@@ -377,6 +377,37 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// 期待闭合 `}`；失败时把诊断指回**开括号**所在的行列（看板 #65(5)）。
+    ///
+    /// 为什么不用普通的 [`Parser::expect`]：文件尾缺 `}` 时 `expect` 的 span 落在
+    /// EOF（最后一行之后），而真正可修的位置是开括号——从那里往下的结构都没闭合。
+    /// 消息里同时给出「开括号在哪」与「解析停在哪」，两处信息都不丢。
+    fn expect_close(&mut self, open: &Token, what: &str) -> bool {
+        if self.at("}") {
+            self.bump();
+            return true;
+        }
+        let stop = self.span();
+        let found = self.peek().describe();
+        let (open_line, open_col) = (open.span.line, open.span.col);
+        self.diagnostics.push(
+            Diagnostic::error(
+                codes::PARSE_001,
+                format!(
+                    "{what}的 `{{` 没有闭合（开括号在 {open_line}:{open_col}），\
+                     解析在 {}:{} 处遇到 {found} 而结束",
+                    stop.line, stop.col
+                ),
+            )
+            .with_span(open.span.clone())
+            .with_hint(format!(
+                "在 {what}末尾补上 `}}` 闭合；诊断位置指回开括号行 {open_line}（#65(5)：\
+                 落在文件尾不利于定位）"
+            )),
+        );
+        false
+    }
+
     /// 期待一个标识符（关键字不可作名字）。
     fn ident(&mut self, ctx: &str) -> Option<(String, SourceSpan)> {
         match self.peek().clone() {
@@ -575,7 +606,7 @@ impl<'a> Parser<'a> {
     fn enum_decl(&mut self) -> Option<EnumDecl> {
         let span = self.bump().span;
         let (name, _) = self.ident("enum 名称")?;
-        self.expect("{", "枚举体写在 `{ ... }` 中")?;
+        let body_open = self.expect("{", "枚举体写在 `{ ... }` 中")?;
         let mut members = Vec::new();
         while !self.at("}") && !self.at("<文件结束>") {
             let (m, _) = self.ident("枚举成员")?;
@@ -584,7 +615,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.expect("}", "枚举体需要 `}` 闭合")?;
+        self.expect_close(&body_open, "枚举体");
         let annotations = self.annotations();
         Some(EnumDecl { name, members, span, annotations })
     }
@@ -597,7 +628,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        self.expect("{", "类型体写在 `{ ... }` 中")?;
+        let body_open = self.expect("{", "类型体写在 `{ ... }` 中")?;
         let mut members = Vec::new();
         while !self.at("}") && !self.at("<文件结束>") {
             match self.member() {
@@ -607,7 +638,7 @@ impl<'a> Parser<'a> {
                 }
             }
         }
-        self.expect("}", "类型体需要 `}` 闭合")?;
+        self.expect_close(&body_open, "类型体");
         let annotations = self.annotations();
         Some(TypeDecl { name, parent, members, span, annotations })
     }
@@ -710,7 +741,7 @@ impl<'a> Parser<'a> {
         let from = self.path("关系起点类型")?;
         self.expect("->", "关系两端用 `->` 连接")?;
         let to = self.path("关系终点类型")?;
-        self.expect("{", "关系体写在 `{ src: ..., dst: ... }` 中")?;
+        let body_open = self.expect("{", "关系体写在 `{ src: ..., dst: ... }` 中")?;
         let mut src = None;
         let mut dst = None;
         while !self.at("}") && !self.at("<文件结束>") {
@@ -740,7 +771,7 @@ impl<'a> Parser<'a> {
                 break;
             }
         }
-        self.expect("}", "关系体需要 `}` 闭合")?;
+        self.expect_close(&body_open, "关系体");
         let missing = |this: &mut Self, what: &str| {
             let sp = this.span();
             this.error(
@@ -772,9 +803,9 @@ impl<'a> Parser<'a> {
         let (name, _) = self.ident("constraint 名称")?;
         self.expect("on", "约束写作 `constraint name on Type { predicate }`")?;
         let target = self.path("约束目标类型")?;
-        self.expect("{", "约束体用 `{ ... }` 包住一个谓词")?;
+        let body_open = self.expect("{", "约束体用 `{ ... }` 包住一个谓词")?;
         let predicate = self.predicate()?;
-        self.expect("}", "约束体需要 `}` 闭合")?;
+        self.expect_close(&body_open, "约束体");
         let annotations = self.annotations();
         Some(ConstraintDecl { name, target, predicate, span, annotations })
     }
@@ -793,7 +824,7 @@ impl<'a> Parser<'a> {
             }
             "enum" => {
                 let field = self.path("enum 的字段名")?;
-                self.expect("{", "写作 `enum kind { A, B }`")?;
+                let set_open = self.expect("{", "写作 `enum kind { A, B }`")?;
                 let mut values = Vec::new();
                 while !self.at("}") && !self.at("<文件结束>") {
                     values.push(self.ident("枚举值")?.0);
@@ -801,7 +832,7 @@ impl<'a> Parser<'a> {
                         break;
                     }
                 }
-                self.expect("}", "枚举值集合需要 `}` 闭合")?;
+                self.expect_close(&set_open, "枚举值集合");
                 Predicate::Enum { field, values }
             }
             "regex" => {
@@ -852,7 +883,7 @@ impl<'a> Parser<'a> {
         let (name, _) = self.ident("entity 名称")?;
         self.expect(":", "实体写作 `entity ID: Type { key = value }`")?;
         let type_name = self.path("实体类型名")?;
-        self.expect("{", "实体体用 `{ ... }` 包住属性赋值")?;
+        let body_open = self.expect("{", "实体体用 `{ ... }` 包住属性赋值")?;
         let mut assignments = Vec::new();
         while !self.at("}") && !self.at("<文件结束>") {
             let (field, fspan) = match self.ident("属性名") {
@@ -872,7 +903,7 @@ impl<'a> Parser<'a> {
             };
             assignments.push(Assignment { name: field, value, span: fspan });
         }
-        self.expect("}", "实体体需要 `}` 闭合")?;
+        self.expect_close(&body_open, "实体体");
         let annotations = self.annotations();
         Some(EntityDecl { name, type_name, assignments, span, annotations })
     }

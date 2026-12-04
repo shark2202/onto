@@ -14,8 +14,22 @@
 //! [`loss_tag`] 抽取。
 //!
 //! 粒度：结构性损失（对全部声明成立）每次调用报**一条**，并在 message 里带上受影响
-//! 的条数——聚合不等于压缩，计数让丢失量可见；数据级损失（某个 enum / 断言 / 注解 /
+//! 的条数——聚合不等于压缩，计数让丢失量可见；数据级损失（某个 enum / 注解 /
 //! import / decimal 值 / 实体标识 / 关系推断）**逐条**报，一条不吞。
+//!
+//! # W2d：三处接缝缺口已落地，损失项随之收窄
+//!
+//! W2c 之后 `onto_core` 有了 `Schema.properties`（裁决 4）、`Graph.assertions`
+//! （裁决 5）与 `TypeDef`/`PropertyDef` 的 `span: Option<SourceSpan>`，因此：
+//!
+//! - 原 (c) `Assertions`（断言不落 Graph）**不再是损失**：`to_graph` 逐条降级成
+//!   [`onto_core::graph::Assertion`]，`Graph::assertions()` 里真能查到。
+//! - 原 (l) `PropertyIndex`（属性定义无处安放）**不再是损失**：`to_schema` 用
+//!   `Schema::add_property` 全量注册，`Schema::property(s)` 里真能查到。
+//! - (a) `DeclSpan` 收窄：类型与属性的声明位置现在随 `Schema` 传递，只有
+//!   `RelationDef`/`ConstraintDef` 仍没有 `span` 字段。
+//!
+//! 这三处若哪天又退回去，[`loss_tag`] 的测试会立刻红（不许静默退回有损）。
 //!
 //! # 诊断码（R2：不许自造码）
 //!
@@ -66,12 +80,10 @@ pub const LOSS_SEVERITY: Severity = Severity::Info;
 /// 标记字母与 05 §四 Q-12 的行文对应；(k) 为本波新增（见看板 W2-lang note）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Loss {
-    /// (a) 声明级 span：`TypeDef`/`PropertyDef`/`RelationDef`/`ConstraintDef` 无 span 字段。
+    /// (a) 声明级 span：`RelationDef`/`ConstraintDef` 没有 `span` 字段（类型/属性已有）。
     DeclSpan,
     /// (b) enum 无独立类型身份，成员表压扁进 `PropertyDef.enum_values`。
     EnumIdentity,
-    /// (c) `Ast.assertions` 整体不落 Graph（Q-13）。
-    Assertions,
     /// (d) 注解只做白名单映射，其余丢弃。
     Annotations,
     /// (e) `import` 折叠成 `Namespace`，iri_base 只能合成。
@@ -88,17 +100,18 @@ pub enum Loss {
     EntityId,
     /// (k) 关系实例只能从引用型属性推断（0 匹配 / 歧义都不落图）。
     RelationInference,
-    /// (l) `Schema` 没有属性索引，`PropertyDef` 无处安放（接缝缺口，已上板）。
-    PropertyIndex,
 }
 
 impl Loss {
-    /// Q-12 的项标记（`"a"`…`"k"`）。
+    /// Q-12 的项标记。
+    ///
+    /// W2d 起 (c) 与 (l) 已被真实字段消化（`Graph.assertions`、`Schema.properties`），
+    /// 故标记集合是 `a b d e f g h i j k` —— 字母不重编，留出 (c)/(l) 的考古位置，
+    /// 免得历史看板与文档里的 `Q-12(c)` 指到别的项上。
     pub fn tag(self) -> &'static str {
         match self {
             Loss::DeclSpan => "a",
             Loss::EnumIdentity => "b",
-            Loss::Assertions => "c",
             Loss::Annotations => "d",
             Loss::Imports => "e",
             Loss::PredicateParams => "f",
@@ -107,16 +120,14 @@ impl Loss {
             Loss::DefaultNamespace => "i",
             Loss::EntityId => "j",
             Loss::RelationInference => "k",
-            Loss::PropertyIndex => "l",
         }
     }
 
     /// 一句话说明丢了什么。
     pub fn title(self) -> &'static str {
         match self {
-            Loss::DeclSpan => "声明位置无法随 Schema 传递",
+            Loss::DeclSpan => "关系/约束的声明位置无法随 Schema 传递",
             Loss::EnumIdentity => "enum 没有独立类型身份",
-            Loss::Assertions => "断言不落 Graph",
             Loss::Annotations => "注解只做白名单映射",
             Loss::Imports => "import 折叠成命名空间",
             Loss::PredicateParams => "约束谓词压扁成扁平字符串参数",
@@ -125,9 +136,14 @@ impl Loss {
             Loss::DefaultNamespace => "默认命名空间只有一个",
             Loss::EntityId => "实体标识只能退回声明名",
             Loss::RelationInference => "关系实例只能从引用型属性推断",
-            Loss::PropertyIndex => "属性定义无属性索引可放",
         }
     }
+
+    /// W2d 起已被真实字段消化、不再产出的历史项标记（供审计核对「真的没再报」）。
+    ///
+    /// (c) = 断言不落 Graph（`Graph.assertions` 落地）、(l) = 属性定义无处安放
+    /// （`Schema.properties` 落地）。
+    pub const RETIRED_TAGS: [&'static str; 2] = ["c", "l"];
 
     /// 本项使用的诊断码（当前统一是 [`LOSS_CODE`]）。
     pub fn code(self) -> &'static str {
