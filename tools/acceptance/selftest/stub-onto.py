@@ -296,6 +296,12 @@ def main(argv):
         return p if os.path.isabs(p) else os.path.join(root, p)
 
     verb = argv[0]
+    # AC-14 自证用：让指定动词**真的慢下来**（墙钟由检查器实测，不伪造 benchmark 数字）。
+    # 超限路径要能用受控样本证红，但数字仍来自真进程的墙钟，不走后门直接写 ctx.bench。
+    _sleep_ms = os.environ.get("ONTO_STUB_SLEEP_MS")
+    if _sleep_ms and verb == os.environ.get("ONTO_STUB_SLEEP_VERB", "query"):
+        import time as _t
+        _t.sleep(float(_sleep_ms) / 1000.0)
     json_mode = "--json" in argv
     path = None
     out = None
