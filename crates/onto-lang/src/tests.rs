@@ -1,9 +1,11 @@
 //! 语言前端的用例：词法、语法、名称解析、类型检查、确定性。
 
+use crate::lower::{loss_tag, loss_tags, to_graph, to_properties, to_schema};
 use crate::parser::{Prim, Predicate, TypeExpr, Value};
 use crate::resolver::Resolution;
 use crate::{lex, parse};
 use onto_core::api::codes;
+use onto_core::schema::{Cardinality, ConstraintKind, DataType, TypeKind};
 
 const EXAMPLE: &str = r#"
 namespace pv
@@ -422,4 +424,328 @@ entity D1: Device { sn = "INV-001" kind = INVERTER station = ST1 capacity = 100.
     // 跨实体前向引用（A1 引用后面才声明的 D1）也应解析成功
     let a1 = ast.entities.iter().find(|e| e.name == "A1").expect("A1");
     assert!(matches!(&a1.assignments[1].value, Value::Ref(r) if r == "D1"));
+}
+
+// ---------------------------------------------------------------- lowering
+//
+// AST → Schema/Graph 的降级（看板 #33/#37、05 Q-12）。六类对象各一例
+// （类型/关系/属性/约束/实体/关系实例）+ 有损项逐项必报 + 确定性。
+
+/// 覆盖全部已知有损项 (a)-(l) 的样本：两个命名空间、两种 import、enum、
+/// 未映射注解、decimal、acyclic、无键实体、无 relation 可匹配的引用、断言。
+const LOWERING_SRC: &str = r#"
+namespace pv
+namespace ops
+
+import "base.onto" as base
+import "other.onto"
+
+enum DeviceKind { INVERTER, METER }
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  kind: DeviceKind!
+  station: Station!
+  capacity: decimal @unit("kW") @deprecated("改用 rated_capacity")
+}
+
+type Alarm {
+  code: string! @key
+  device: Device!
+}
+
+// 没有 @key 的类型：用来测实体标识退化为声明名（Q-12(j)）
+type Marker {
+  note: string?
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+constraint station_required on Device { require station }
+constraint unique_sn on Device { unique sn }
+constraint no_located_cycle on Device { acyclic located_at }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" kind = INVERTER station = ST1 capacity = 100.0 }
+entity AL1: Alarm { code = "AL-1" device = D1 }
+entity Ghost: Marker { note = "没有键也没有 id" }
+
+assert ST1_code: Station.code = "ST-001"
+"#;
+
+/// 解一次文本到 (Ast, Symbols)，并要求语法/名称/类型阶段无诊断。
+fn lowered_pipeline(src: &str) -> (crate::parser::Ast, crate::resolver::Symbols) {
+    let (ast, diagnostics) = parse(src, "model.onto");
+    assert!(diagnostics.is_empty(), "样本不该有前端诊断：{diagnostics:?}");
+    let (symbols, resolve_diagnostics) = crate::resolve(&ast);
+    assert!(
+        resolve_diagnostics.is_empty(),
+        "样本不该有解析诊断：{resolve_diagnostics:?}"
+    );
+    (ast, symbols)
+}
+
+// 用例 1（类型 + 关系 + 约束）：结构层落点、限定名、基数、谓词编码。
+#[test]
+fn lowering_to_schema_maps_types_relations_and_constraints() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, diagnostics) = to_schema(&ast, &symbols);
+
+    assert_eq!(schema.default_namespace(), "pv");
+    let station = schema.resolve_type("Station").expect("Station 应可解析");
+    assert_eq!(station.id, "pv:Station");
+    assert_eq!(station.name, "Station");
+    assert_eq!(station.kind, TypeKind::Entity);
+    assert_eq!(
+        schema.resolve_type("pv:Device").map(|t| t.id.as_str()),
+        Some("pv:Device")
+    );
+    assert_eq!(schema.resolve_type("Device").map(|t| t.id.as_str()), Some("pv:Device"));
+
+    // 命名空间：DSL 只有前缀，iri_base 用确定性合成值
+    assert_eq!(schema.namespace("pv").map(|n| n.iri_base.as_str()), Some("urn:onto:pv:"));
+    assert_eq!(schema.namespace("ops").map(|n| n.prefix.as_str()), Some("ops"));
+
+    let relation = schema.resolve_relation("located_at").expect("located_at");
+    assert_eq!(relation.id, "pv:located_at");
+    assert_eq!(relation.from_type, "pv:Device");
+    assert_eq!(relation.to_type, "pv:Station");
+    assert_eq!(relation.src_card, Cardinality::new(1, Some(1)));
+    assert_eq!(relation.dst_card, Cardinality::new(0, None));
+    assert!(relation.acyclic, "acyclic 谓词必须落到 RelationDef.acyclic");
+    assert_eq!(relation.inverse, None);
+
+    let constraints: Vec<(&str, ConstraintKind, &str, Vec<String>)> = schema
+        .constraints()
+        .iter()
+        .map(|c| (c.id.as_str(), c.kind, c.target.as_str(), c.params.clone()))
+        .collect();
+    assert_eq!(
+        constraints,
+        vec![
+            (
+                "pv:station_required",
+                ConstraintKind::Require,
+                "pv:Device",
+                vec!["field=station".to_string()]
+            ),
+            (
+                "pv:unique_sn",
+                ConstraintKind::Unique,
+                "pv:Device",
+                vec!["field=sn".to_string()]
+            ),
+            (
+                "pv:no_located_cycle",
+                ConstraintKind::Acyclic,
+                "pv:Device",
+                vec!["relation=located_at".to_string()]
+            ),
+        ]
+    );
+    // 声明级 span 与属性表缺失都显式登记为有损，不静默
+    assert!(diagnostics.iter().any(|d| loss_tag(d) == Some("a")), "{diagnostics:?}");
+    assert!(diagnostics.iter().any(|d| loss_tag(d) == Some("l")), "{diagnostics:?}");
+}
+
+// 用例 2（属性）：required/unique/enum_values/unit/datatype 逐项落点。
+#[test]
+fn lowering_to_properties_maps_required_unique_enum_unit() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (properties, diagnostics) = to_properties(&ast, &symbols);
+
+    let find = |id: &str| {
+        properties
+            .iter()
+            .find(|p| p.id == id)
+            .unwrap_or_else(|| panic!("缺属性 {id}"))
+    };
+
+    let sn = find("pv:Device.sn");
+    assert!(sn.required, "无后缀按 v1 默认必填（03 §6.2）");
+    assert!(sn.unique, "@key → unique");
+    assert_eq!(sn.owner_type, "pv:Device");
+    assert_eq!(sn.datatype, DataType::String);
+
+    let kind = find("pv:Device.kind");
+    assert_eq!(kind.datatype, DataType::Enum("pv:DeviceKind".to_string()));
+    assert_eq!(kind.enum_values, vec!["INVERTER", "METER"]);
+
+    let station = find("pv:Device.station");
+    assert_eq!(station.datatype, DataType::Ref("pv:Station".to_string()));
+
+    let capacity = find("pv:Device.capacity");
+    assert_eq!(capacity.datatype, DataType::Decimal);
+    // 03 §6.2：无后缀按 v1 默认**必填**，只有显式 `?` 才是可选
+    assert!(capacity.required);
+    assert_eq!(capacity.unit.as_deref(), Some("kW"));
+
+    let note = find("pv:Marker.note");
+    assert_eq!(note.datatype, DataType::String);
+    assert!(!note.required, "显式 `?` 必须是可选");
+
+    // @key 的语义近似、@deprecated 无落点，都必须报出来
+    let tags = loss_tags(&diagnostics);
+    assert!(tags.contains(&"d"), "{diagnostics:?}");
+    assert!(diagnostics
+        .iter()
+        .any(|d| loss_tag(d) == Some("d") && d.subject.as_deref() == Some("pv:Device.sn")));
+    assert!(diagnostics
+        .iter()
+        .any(|d| loss_tag(d) == Some("d") && d.hint.as_deref().unwrap_or("").contains("deprecated")));
+}
+
+// 用例 3（实体）：@key 出稳定标识、引用值解析成稳定 id、decimal 保留原始文本。
+#[test]
+fn lowering_to_graph_maps_entities_keys_and_property_values() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+
+    let station = graph.entity("pv:Station/ST-001").expect("Station 稳定标识");
+    assert_eq!(station.key.as_deref(), Some("ST-001"));
+    assert_eq!(station.type_name, "pv:Station");
+    assert_eq!(station.properties["name"], serde_json::json!("海翼光伏"));
+    let span = station.span.as_ref().expect("实体要带源位置");
+    assert_eq!(span.file, "model.onto");
+    assert!(span.line > 0 && span.col > 0);
+
+    let device = graph.entity("pv:Device/INV-001").expect("Device 稳定标识");
+    assert_eq!(device.key.as_deref(), Some("INV-001"));
+    // 引用值解析成稳定 id（不是短名）
+    assert_eq!(
+        device.properties["station"],
+        serde_json::json!("pv:Station/ST-001")
+    );
+    assert_eq!(device.properties["kind"], serde_json::json!("INVERTER"));
+    // decimal 保留原始文本（Q-12(h)），并报有损
+    assert_eq!(device.properties["capacity"], serde_json::json!("100.0"));
+    assert!(
+        diagnostics.iter().any(|d| loss_tag(d) == Some("h")
+            && d.subject.as_deref() == Some("pv:Device/INV-001.capacity")),
+        "{diagnostics:?}"
+    );
+    // 无键实体退回声明名并可定位（Q-12(j)）
+    assert!(graph.entity("pv:Marker/Ghost").is_some());
+    assert!(diagnostics.iter().any(|d| loss_tag(d) == Some("j")));
+}
+
+// 用例 4（关系实例）：从引用型属性推断出一条，且全图引用完整性收口为 0 诊断。
+#[test]
+fn lowering_to_graph_infers_relation_instances_and_closes_refs() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, _) = to_graph(&ast, &symbols, &schema);
+
+    let ids: Vec<&str> = graph.relation_ids().collect();
+    assert_eq!(
+        ids,
+        vec!["pv:located_at@pv:Device/INV-001->pv:Station/ST-001"]
+    );
+    let relation = graph.relation(ids[0]).expect("关系实例");
+    assert_eq!(relation.type_name, "located_at");
+    assert_eq!(relation.from, "pv:Device/INV-001");
+    assert_eq!(relation.to, "pv:Station/ST-001");
+    assert!(relation.span.is_some(), "关系实例要带源位置");
+
+    assert_eq!(graph.outgoing("pv:Device/INV-001").count(), 1);
+    assert_eq!(graph.incoming("pv:Station/ST-001").count(), 1);
+    // 闭环：降级产物自己必须通过引用完整性检查（不许造出悬空边）
+    let refs = graph.validate_refs();
+    assert!(refs.is_empty(), "{refs:?}");
+}
+
+// 用例 5（有损项逐项必报）：Q-12 的 (a)-(l) 每一条都要能在样本里被抽出来。
+#[test]
+fn lowering_reports_every_known_loss_class() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, schema_diagnostics) = to_schema(&ast, &symbols);
+    let (properties, property_diagnostics) = to_properties(&ast, &symbols);
+    let (_graph, graph_diagnostics) = to_graph(&ast, &symbols, &schema);
+    assert_eq!(properties.len(), 9, "样本里 4 类型共 9 个字段");
+
+    let mut tags: Vec<&str> = loss_tags(&schema_diagnostics);
+    tags.extend(loss_tags(&property_diagnostics));
+    tags.extend(loss_tags(&graph_diagnostics));
+    tags.sort_unstable();
+    tags.dedup();
+    assert_eq!(
+        tags,
+        vec!["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"],
+        "每一项已知有损都必须显式报出，不许静默"
+    );
+
+    // (k) 的那条必须是"没有 relation 可匹配"的 Alarm→Device 边
+    assert!(graph_diagnostics.iter().any(|d| loss_tag(d) == Some("k")
+        && d.hint.as_deref().unwrap_or("").contains("没有")));
+    // (c) 断言整体丢弃，指回源位置
+    assert!(graph_diagnostics
+        .iter()
+        .any(|d| loss_tag(d) == Some("c") && d.span.is_some()));
+}
+
+// 用例 6（歧义不猜）：两个 relation 都匹配时产生 0 条实例并报歧义。
+#[test]
+fn lowering_ambiguous_relation_creates_none_and_reports() {
+    let src = r#"
+namespace pv
+type Station { code: string! @key }
+type Device { sn: string! @key station: Station! }
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation owned_by: Device -> Station { src: 0..*, dst: 0..* }
+entity ST1: Station { code = "ST-001" }
+entity D1: Device { sn = "INV-001" station = ST1 }
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+
+    assert_eq!(graph.relation_count(), 0, "歧义时不许任选一条");
+    assert!(diagnostics.iter().any(|d| loss_tag(d) == Some("k")
+        && d.hint.as_deref().unwrap_or("").contains("歧义")));
+}
+
+// 用例 7（不造码、不静默）：裸 `ref` 走既有 ONTO-TYPE-001。
+#[test]
+fn lowering_bare_ref_is_type_error() {
+    let (ast, symbols) = lowered_pipeline("namespace pv\ntype T { plain: ref }");
+    let (properties, diagnostics) = to_properties(&ast, &symbols);
+    assert_eq!(properties[0].datatype, DataType::Ref(String::new()));
+    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+    assert_eq!(diagnostics[0].code, codes::TYPE_001);
+    assert!(diagnostics[0].span.is_some());
+    assert!(diagnostics[0].subject.is_some());
+}
+
+// 用例 8（确定性 / R4）：同输入两次降级，Schema、属性列表、Graph、诊断序列字节相同。
+#[test]
+fn lowering_is_deterministic_two_runs_identical() {
+    let run = || {
+        let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+        let (schema, schema_diagnostics) = to_schema(&ast, &symbols);
+        let (properties, property_diagnostics) = to_properties(&ast, &symbols);
+        let (graph, graph_diagnostics) = to_graph(&ast, &symbols, &schema);
+        let mut bytes = format!("{schema:?}\n{properties:?}\n{graph:?}\n");
+        for diagnostic in schema_diagnostics
+            .iter()
+            .chain(property_diagnostics.iter())
+            .chain(graph_diagnostics.iter())
+        {
+            bytes.push_str(&format!("{diagnostic:?}\n"));
+        }
+        (bytes, schema, graph)
+    };
+
+    let (first_bytes, schema_a, graph_a) = run();
+    let (second_bytes, schema_b, graph_b) = run();
+    assert_eq!(first_bytes, second_bytes, "两次降级的字节必须相同");
+    assert_eq!(schema_a, schema_b);
+    assert_eq!(graph_a, graph_b);
+    // 输出里不许出现绝对路径（03 §1.2）
+    assert!(!first_bytes.contains("/Users/"), "诊断/结构里不许带绝对路径");
 }

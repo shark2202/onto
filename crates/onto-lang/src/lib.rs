@@ -1,4 +1,4 @@
-//! onto 语言前端 crate（`onto-lang`）：lexer、parser、resolver、typecheck。
+//! onto 语言前端 crate（`onto-lang`）：lexer、parser、resolver、typecheck、lower。
 //!
 //! 依据：
 //! - 语法草案与解析四步：02-设计.md §4.2、§4.4
@@ -10,8 +10,12 @@
 //!
 //! 确定性：AST 全部由 `Vec` + 有序结构组成，不含 `HashMap`、时间戳或随机 ID，
 //! 因此同一输入两次解析的 `serde_json` 字节完全相同。
+//!
+//! [`lower`] 把 AST 降级成 `onto_core::schema::Schema` 与 `onto_core::graph::Graph`；
+//! 每一处丢弃或压扁都产出诊断（05 Q-12 的已知有损项逐条对照），不静默。
 
 pub mod lexer;
+pub mod lower;
 pub mod parser;
 pub mod resolver;
 pub mod typecheck;
@@ -23,6 +27,12 @@ pub use parser::{
 };
 pub use resolver::{resolve, NameKind, Resolution, Symbols};
 pub use typecheck::check;
+
+/// lowering 层（AST → onto-core `Schema`/`Graph`）：看板 #33 提案、#37 裁决、05 Q-12。
+pub use lower::{
+    loss, loss_tag, loss_tags, params_of, to_graph, to_properties, to_schema, Loss, LOSS_CODE,
+    LOSS_SEVERITY,
+};
 
 /// 引用不存在的实体或类型（含未解析的命名空间前缀 / 未定义别名）码（03 §4）。
 ///
