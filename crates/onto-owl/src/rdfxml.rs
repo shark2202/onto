@@ -55,7 +55,7 @@
 //! `( … )` 是**同一份**三元组。这是 Protégé 写 `owl:intersectionOf` / `owl:unionOf` / `owl:oneOf`
 //! 的唯一写法；`owl:intersectionOf` / `owl:unionOf` / 数据侧的 `owl:oneOf` 因此都能读
 //! （类位置的 `owl:oneOf` 即 `ObjectOneOf` 已在结构模型与 Functional Syntax 中支持——18 个类
-//! 表达式变体之一——但本模块的 RDF 映射尚未实现，按 R3 报 `ONTO-REF-001` 并点名）。
+//! 表达式变体之一——其 RDF 映射见 [`crate::turtle::from_graph`] 的 `owl:oneOf` 分支）。
 //!
 //! **不支持**（报确定码并在 message 里点名缺的结构）：
 //! `rdf:parseType="Literal"`、`rdf:li` 容器简写、属性元素上的 `rdf:ID` 具体化简写、
@@ -229,7 +229,7 @@ impl Namespaces {
 }
 
 /// XML 正文转义。
-fn escape_text(text: &str) -> String {
+pub(crate) fn escape_text(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -244,7 +244,7 @@ fn escape_text(text: &str) -> String {
 }
 
 /// XML 属性值转义（另需转义引号与空白控制字符，否则回读会丢）。
-fn escape_attr(text: &str) -> String {
+pub(crate) fn escape_attr(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {
@@ -545,7 +545,7 @@ impl XmlWriter {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Debug)]
-enum XmlEvent {
+pub(crate) enum XmlEvent {
     Start {
         name: String,
         attrs: Vec<(String, String)>,
@@ -557,7 +557,7 @@ enum XmlEvent {
     Text(String),
 }
 
-struct XmlParser<'a> {
+pub(crate) struct XmlParser<'a> {
     src: &'a str,
     pos: usize,
     line: u32,
@@ -566,7 +566,7 @@ struct XmlParser<'a> {
 }
 
 impl<'a> XmlParser<'a> {
-    fn new(src: &'a str, file: &'a str) -> Self {
+    pub(crate) fn new(src: &'a str, file: &'a str) -> Self {
         Self {
             src,
             pos: 0,
@@ -600,7 +600,7 @@ impl<'a> XmlParser<'a> {
         diag(codes::PARSE_001, message).with_span(SourceSpan::new(self.file, self.line, self.col))
     }
 
-    fn next_event(&mut self, diags: &mut Vec<Diagnostic>) -> Option<XmlEvent> {
+    pub(crate) fn next_event(&mut self, diags: &mut Vec<Diagnostic>) -> Option<XmlEvent> {
         loop {
             // 文本
             let mut text = String::new();
@@ -1635,7 +1635,9 @@ pub fn primary_error(diags: &[Diagnostic]) -> OntoError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Axiom, AxiomKind, ClassExpression, Entity, Iri, PropertyExpression};
+    use crate::model::{
+        Axiom, AxiomKind, ClassExpression, DataRange, Entity, Iri, Literal, PropertyExpression,
+    };
     use crate::syntax;
     use crate::turtle::{
         axiom_set_key, read_turtle, write_turtle_string, NS_OWL, NS_RDFS, NS_XSD,
@@ -2432,29 +2434,289 @@ Ontology(<urn:onto:ac25/ontology>
             read_rdfxml(collection_text, "coll-text.owl").expect_err("Collection 里的裸文本必须报错");
         assert_eq!(error[0].code, codes::PARSE_001, "诊断码：{:?}", error);
 
-        // (d) 类位置的 `owl:oneOf`（`ObjectOneOf`）已在 model + Functional Syntax 中支持，
-        //     但本模块的 RDF 映射尚未实现 —— 必须报 REF_001 并**点名** ObjectOneOf，
-        //     而不是静默丢成一个空类。
-        let one_of = r##"<?xml version="1.0"?>
+        // (d) 类位置的 `owl:oneOf`（`ObjectOneOf`）**已支持**，但成员必须是**命名个体**：
+        //     匿名个体（`<rdf:Description/>` 无 rdf:about）没有 IRI，结构模型装不下 ⇒ REF_001
+        //     并**点名** ObjectOneOf，而不是静默造一个新个体（brief #400）。
+        let one_of_anon = r##"<?xml version="1.0"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
          xmlns:owl="http://www.w3.org/2002/07/owl#">
   <owl:Ontology rdf:about="urn:test:ontology"/>
   <owl:Class rdf:about="urn:test:A">
     <owl:equivalentClass>
       <rdf:Description>
-        <owl:oneOf rdf:parseType="Collection"><rdf:Description rdf:about="urn:test:x"/></owl:oneOf>
+        <owl:oneOf rdf:parseType="Collection"><rdf:Description/></owl:oneOf>
       </rdf:Description>
     </owl:equivalentClass>
   </owl:Class>
 </rdf:RDF>
 "##;
-        let error = read_rdfxml(one_of, "oneof.owl").expect_err("类位置的 owl:oneOf 必须报错");
+        let error =
+            read_rdfxml(one_of_anon, "oneof-anon.owl").expect_err("匿名个体成员必须报错");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error.iter().any(|d| d.message.contains("ObjectOneOf")),
+            "诊断必须点名 ObjectOneOf：{:?}",
+            error.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+        );
+
+        // (d2) `owl:hasSelf` 的值只能是 `true`：收 `false` 必须报码并点名 owl:hasSelf。
+        let has_self_false = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <owl:Class rdf:about="urn:test:A">
+    <owl:equivalentClass>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:test:p"/>
+        <owl:hasSelf rdf:datatype="http://www.w3.org/2001/XMLSchema#boolean">false</owl:hasSelf>
+      </owl:Restriction>
+    </owl:equivalentClass>
+  </owl:Class>
+</rdf:RDF>
+"##;
+        let error = read_rdfxml(has_self_false, "hasself-false.owl")
+            .expect_err("owl:hasSelf=false 必须报错");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error.iter().any(|d| d.message.contains("owl:hasSelf")),
+            "诊断必须点名 owl:hasSelf：{:?}",
+            error.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    // ── brief #400：8 个新变体的 RDF/XML 双向映射 ──────────────────────
+
+    /// 读仓库里的 Protégé 样本（`tests/fixtures/protege/`）。
+    ///
+    /// 样本缺失就**明确失败**（缺裁判 ≠ 通过）—— 不静默跳过。
+    fn protege_fixture(name: &str) -> String {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../tests/fixtures/protege")
+            .join(name);
+        std::fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("读不到 Protégé 样本 {}：{e}", path.display()))
+    }
+
+    /// 覆盖全部 8 个新变体的最小模型（声明齐全 ⇒ 往返必须逐字段相等）。
+    fn new_variants_sample() -> Ontology {
+        let mut onto = Ontology::new(iri("ontology"));
+        for name in ["A", "B", "C"] {
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::Class(iri(name)))));
+        }
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+            Entity::ObjectProperty(iri("p")),
+        )));
+        for name in ["dp", "dp2"] {
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+                Entity::DataProperty(iri(name)),
+            )));
+        }
+        for name in ["i1", "i2"] {
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+                Entity::NamedIndividual(iri(name)),
+            )));
+        }
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+            Entity::Datatype(iri("D")),
+        )));
+        // ① 类位置的 `owl:oneOf`（`ObjectOneOf`）
+        // 操作数按 `ClassExpression::key()` 排好序（RDF 是无序图，读侧会归一，
+        // 未排序的 n 元公理往返后只在**操作数顺序**上不同，见模块文档）。
+        onto.axioms.push(Axiom::new(AxiomKind::EquivalentClasses(vec![
+            ClassExpression::ObjectOneOf(vec![iri("i1"), iri("i2")]),
+            ce("A"),
+        ])));
+        // ② `owl:hasSelf`
+        onto.axioms.push(Axiom::new(AxiomKind::SubClassOf(
+            ce("B"),
+            ClassExpression::ObjectHasSelf(pe("p")),
+        )));
+        // ③④ 数据属性的等价 / 互斥
+        onto.axioms.push(Axiom::new(AxiomKind::EquivalentDataProperties(vec![
+            iri("dp"),
+            iri("dp2"),
+        ])));
+        onto.axioms.push(Axiom::new(AxiomKind::DisjointDataProperties(vec![
+            iri("dp"),
+            iri("dp2"),
+        ])));
+        // ⑤ `DatatypeDefinition`
+        onto.axioms.push(Axiom::new(AxiomKind::DatatypeDefinition(
+            iri("D"),
+            DataRange::Datatype(format!("{NS_XSD}string")),
+        )));
+        // ⑥ `HasKey`
+        onto.axioms.push(Axiom::new(AxiomKind::HasKey(
+            ce("C"),
+            vec![pe("p")],
+            vec![iri("dp")],
+        )));
+        // ⑦⑧ 两种否定断言
+        onto.axioms.push(Axiom::new(AxiomKind::NegativeObjectPropertyAssertion(
+            pe("p"),
+            iri("i1"),
+            iri("i2"),
+        )));
+        onto.axioms.push(Axiom::new(AxiomKind::NegativeDataPropertyAssertion(
+            iri("dp"),
+            iri("i1"),
+            Literal::plain("x"),
+        )));
+        onto.canonicalize();
+        onto
+    }
+
+    #[test]
+    fn eight_new_variants_roundtrip_through_rdfxml() {
+        let onto = new_variants_sample();
+        let first = write_rdfxml_string(&onto).expect("8 个新变体必须能写成 RDF/XML");
+        // R4：两次序列化逐字节相同
+        let second = write_rdfxml_string(&onto).expect("可写出");
+        assert_eq!(first, second, "R4：两次序列化必须逐字节相同");
+        let back = read_rdfxml(&first, "new-variants.owl").expect("必须能读回");
+        assert_eq!(back, onto, "8 个新变体 RDF/XML 往返必须逐字段相等");
+        // 同一个模型写 Turtle 也回到同一份模型（两种语法是同一张图）
+        let turtle = write_turtle_string(&onto).expect("可写出");
+        let from_turtle = read_turtle(&turtle, "new-variants.ttl").expect("必须能读回");
+        assert_eq!(from_turtle, onto, "Turtle 往返必须逐字段相等");
+        assert_eq!(
+            axiom_set_key(&from_turtle),
+            axiom_set_key(&back),
+            "两种语法的公理集合必须一致"
+        );
+    }
+
+    #[test]
+    fn protege_collections_oneof_is_read_as_object_oneof() {
+        let xml = protege_fixture("collections.owl");
+        let onto = read_rdfxml(&xml, "collections.owl")
+            .expect("`collections.owl`（含类位置 owl:oneOf）必须读得动");
+        let keys = axiom_set_key(&onto);
+        assert!(
+            keys.iter().any(|key| key.starts_with("EquivalentClasses")
+                && key.contains("ObjectOneOf(")
+                && key.contains("AL-001")
+                && key.contains("AL-002")),
+            "`rdf:parseType=\"Collection\"` 的 owl:oneOf 必须解成 ObjectOneOf：{keys:?}"
+        );
+        assert_eq!(onto.axioms.len(), 25, "collections.owl 必须解出 25 条公理");
+        // 往返保真 + R4
+        let out1 = write_rdfxml_string(&onto).expect("可写出");
+        let out2 = write_rdfxml_string(&onto).expect("可写出");
+        assert_eq!(out1, out2, "R4：两次序列化必须逐字节相同");
+        let back = read_rdfxml(&out1, "collections.owl").expect("必须能读回");
+        assert_eq!(back, onto, "collections.owl 往返必须逐字段相等");
+    }
+
+    #[test]
+    fn protege_advanced_covers_all_eight_new_structures() {
+        let xml = protege_fixture("advanced.owl");
+        let onto = read_rdfxml(&xml, "advanced.owl").expect("`advanced.owl` 必须读得动");
+        let keys = axiom_set_key(&onto);
+        // 计数纪律：数**公理变体**（按 tag 数），不 grep 关键字。
+        let mut tags: Vec<&str> = onto.axioms.iter().map(|axiom| axiom.tag()).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        for expected in [
+            "DatatypeDefinition",
+            "DisjointDataProperties",
+            "EquivalentDataProperties",
+            "HasKey",
+            "NegativeDataPropertyAssertion",
+            "NegativeObjectPropertyAssertion",
+        ] {
+            assert!(
+                tags.contains(&expected),
+                "advanced.owl 必须解出 {expected}（实际公理种类：{tags:?}）"
+            );
+        }
+        assert!(
+            keys.iter().any(|key| key.contains("ObjectOneOf(")),
+            "advanced.owl 的类枚举类必须解成 ObjectOneOf：{keys:?}"
+        );
+        assert!(
+            keys.iter().any(|key| key.contains("ObjectHasSelf(")),
+            "advanced.owl 的 owl:hasSelf 必须解成 ObjectHasSelf：{keys:?}"
+        );
+        assert_eq!(
+            onto.axioms.len(),
+            48,
+            "advanced.owl = 18 条声明 + 30 条其余（与样本 README 的预期值对账）"
+        );
+        // 往返保真（RDF/XML 与 Turtle 两侧都要）+ R4（两次序列化逐字节相同）
+        let rdf = write_rdfxml_string(&onto).expect("可写出 RDF/XML");
+        assert_eq!(
+            rdf,
+            write_rdfxml_string(&onto).expect("可写出"),
+            "R4：RDF/XML 两次序列化必须逐字节相同"
+        );
+        let ttl = write_turtle_string(&onto).expect("可写出 Turtle");
+        assert_eq!(
+            ttl,
+            write_turtle_string(&onto).expect("可写出"),
+            "R4：Turtle 两次序列化必须逐字节相同"
+        );
+        assert_eq!(
+            read_rdfxml(&rdf, "advanced.owl").expect("必须能读回"),
+            onto,
+            "RDF/XML 往返必须逐字段相等"
+        );
+        let ttl = write_turtle_string(&onto).expect("可写出");
+        assert_eq!(
+            read_turtle(&ttl, "advanced.ttl").expect("必须能读回"),
+            onto,
+            "Turtle 往返必须逐字段相等"
+        );
+    }
+
+    #[test]
+    fn all_disjoint_classes_is_not_read_as_all_disjoint_properties() {
+        // `owl:AllDisjointClasses` 也用 `owl:members` 装一个 rdf:List。只看"有 owl:members"
+        // 就会把**类**的不相交静默读成**属性**不相交（改语义）。必须报 REF-001。
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <rdf:Description>
+    <rdf:type rdf:resource="http://www.w3.org/2002/07/owl#AllDisjointClasses"/>
+    <owl:members rdf:parseType="Collection">
+      <rdf:Description rdf:about="urn:test:A"/>
+      <rdf:Description rdf:about="urn:test:B"/>
+    </owl:members>
+  </rdf:Description>
+</rdf:RDF>
+"##;
+        let error =
+            read_rdfxml(xml, "all-disjoint-classes.owl").expect_err("AllDisjointClasses 必须报错");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+    }
+
+    #[test]
+    fn negative_assertion_with_both_targets_is_rejected() {
+        // `owl:targetIndividual` 与 `owl:targetValue` **互斥**（前者对象断言、后者数据断言）。
+        // 两者共存时不许挑一个静默丢掉另一个。
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <owl:NegativePropertyAssertion>
+    <owl:sourceIndividual rdf:resource="urn:test:i1"/>
+    <owl:assertionProperty rdf:resource="urn:test:p"/>
+    <owl:targetIndividual rdf:resource="urn:test:i2"/>
+    <owl:targetValue rdf:datatype="http://www.w3.org/2001/XMLSchema#string">x</owl:targetValue>
+  </owl:NegativePropertyAssertion>
+</rdf:RDF>
+"##;
+        let error = read_rdfxml(xml, "negative-both.owl").expect_err("两者互斥，必须报错");
         assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
         assert!(
             error
                 .iter()
-                .any(|d| d.message.contains("ObjectOneOf") || d.message.contains("oneOf")),
-            "诊断必须点名 ObjectOneOf：{:?}",
+                .any(|d| d.message.contains("owl:targetIndividual")
+                    && d.message.contains("owl:targetValue")),
+            "诊断必须点名两个互斥的谓词：{:?}",
             error.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
         );
     }
