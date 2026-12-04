@@ -61,6 +61,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "onto-owl"
+version = "0.1.0"
+dependencies = [
+ "onto-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "onto-render"
 version = "0.1.0"
 dependencies = [
