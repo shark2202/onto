@@ -52,12 +52,16 @@ def by_fixture(verb, path):
                      {"file": name, "line": 30, "column": 1}, "pv:Device/D1",
                      "删除多余关系，或把 src 基数改为 0..*")]
     if name == "cycle.onto" and verb == "validate":
-        return 1, [d("ONTO-CYCLE-001",
-                     "关系 part_of 成环: pv:Device/D1 -> pv:Device/D2 -> pv:Device/D3 -> pv:Device/D1",
-                     {"file": name, "line": 0, "column": 0}, "pv:Device/D1", "打断环")]
+        path_tail = ("pv:Device/D1 -> pv:Device/D2 -> pv:Device/D3 -> pv:Device/D1")
+        # 03 §3.2 机读尾缀。ONTO_STUB_NO_CYCLE_PATH=1 时故意不带，用来证明
+        # 检查器对「缺尾缀」会红（自证变红用，不是被测实现）。
+        tail = "" if os.environ.get("ONTO_STUB_NO_CYCLE_PATH") else " | path=" + path_tail
+        return 1, [d("ONTO-CYCLE-001", "关系 part_of 成环: " + path_tail + tail,
+                     {"file": name, "line": 27, "column": 3}, "pv:Device/D1", "打断环")]
     if name == "missing-evidence.onto" and verb == "lint":
-        return 1, [d("ONTO-EVID-001", "断言状态 verified 但缺少证据",
-                     {"file": name, "line": 16, "column": 1}, "pv:assert/A1", "补 @evidence")]
+        # 判据口径（裁决 18）：subject = 实体稳定标识，span 落到断言行（fixture 第 19 行 `assert A1: …`）。
+        return 1, [d("ONTO-EVID-001", "断言 A1 状态 verified 但缺少证据",
+                     {"file": name, "line": 19, "column": 1}, "pv:Station/ST-001", "补 @evidence")]
     if name == "evidence-ok.onto" and verb == "lint":
         return 0, []
     if name == "multi-code.onto":
@@ -73,8 +77,33 @@ def main(argv):
         print("onto 0.0.0-test-double (%s)" % MARKER)
         return 0
     if "--help" in argv or not argv:
-        print("usage: onto <command>\ncommands: eval validate lint spec export")
+        print("usage: onto [--root <dir>] <command>\ncommands: eval validate lint spec export")
         return 0
+    # 全局参数先剥掉（03 §1.1：--root 是全局参数，所有相对路径以它为准）。
+    # 替身要跟被测实现一样按 --root 解析相对路径，否则它证明的是错的东西。
+    root = "."
+    rest = []
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--root" and i + 1 < len(argv):
+            root = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith("--root="):
+            root = a.split("=", 1)[1]
+            i += 1
+            continue
+        rest.append(a)
+        i += 1
+    argv = rest
+    if not argv:
+        print("error: missing command", file=sys.stderr)
+        return 2
+
+    def under_root(p):
+        return p if os.path.isabs(p) else os.path.join(root, p)
+
     verb = argv[0]
     json_mode = "--json" in argv
     path = None
@@ -89,18 +118,20 @@ def main(argv):
         return 0
     if verb == "export":
         if out:
-            with open(out, "w", encoding="utf-8") as f:
+            with open(under_root(out), "w", encoding="utf-8") as f:
                 json.dump({"@context": {}, "@graph": []}, f)
         print(json.dumps(env([]), ensure_ascii=False) if json_mode else "exported")
         return 0
     if verb in ("eval", "validate", "lint"):
         code, diags = by_fixture(verb, path)
-        # 失败不落盘：只有成功才写 --out
+        # 失败不落盘：只有成功才写 --out（01 R-10）
         if out and code == 0:
-            with open(out, "w", encoding="utf-8") as f:
+            dst = under_root(out)
+            d = os.path.dirname(dst)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with open(dst, "w", encoding="utf-8") as f:
                 f.write('{"format":1,"model":{}}')
-        elif out and code != 0 and verb == "eval":
-            pass
         print(json.dumps(env(diags), ensure_ascii=False) if json_mode else "done")
         return code
     print("error: unknown command '%s'" % verb, file=sys.stderr)

@@ -1,42 +1,42 @@
 {
   "ac": "AC-11",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "事务回滚与原子写入",
   "spec": "01 §七 AC-11；01 R-10；04 §三 AC-11；03 §2.2/§2.3/§5.3",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
   "steps": [
     {
       "id": "AC-11/S1 基线快照",
-      "cmd": "onto eval --json --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json snapshot-base.onto",
-      "exit": 5,
-      "status": "FAIL",
+      "cmd": "onto --root target/acceptance/ac-11 eval --json --out work/snapshot.json work/snapshot-base.onto",
+      "exit": 0,
+      "status": "PASS",
       "spec": "eval --out 于合法的 snapshot-base.onto：exit=0，产出快照文件，记录基线 sha256",
       "evidence": [
         {
           "what": "exit",
-          "ok": false,
-          "detail": "exit=5（期望 0）"
+          "ok": true,
+          "detail": "exit=0（期望 0）"
         },
         {
           "what": "file_exists({work}/snapshot.json)",
-          "ok": false,
-          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json 不存在或为空"
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto-wt/acceptance/target/acceptance/ac-11/work/snapshot.json 存在且非空"
         },
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "1 条诊断全部在 03 §4 码表内"
+          "detail": "4 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "sha_recorded(baseline)",
-          "ok": false,
-          "detail": "待跟踪文件不存在: /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json"
+          "ok": true,
+          "detail": "基线快照 sha256=e2766c6172f1c30c…"
         }
       ]
     },
     {
       "id": "AC-11/S2 开启事务",
-      "cmd": "onto tx begin --json",
+      "cmd": "onto --root target/acceptance/ac-11 tx begin --json",
       "exit": 0,
       "status": "PASS",
       "spec": "tx begin --json：exit=0；若返回事务标识则捕获（03 §2.2 支持 --id）",
@@ -55,9 +55,9 @@
     },
     {
       "id": "AC-11/S3 写入非法数据被拒（崩溃点）",
-      "cmd": "onto eval --json --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json illegal-write.onto",
+      "cmd": "onto --root target/acceptance/ac-11 eval --json --out work/snapshot.json work/illegal-write.onto",
       "exit": 1,
-      "status": "FAIL",
+      "status": "PASS",
       "spec": "在事务中写 illegal-write.onto：exit 非 0、报 KEY-001 或 REF-001、且**失败不落盘**（快照 sha256 仍等于基线）—— 01 R-10 语义",
       "evidence": [
         {
@@ -82,14 +82,14 @@
         },
         {
           "what": "sha_recorded(unchanged)",
-          "ok": false,
-          "detail": "待跟踪文件不存在: /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json"
+          "ok": true,
+          "detail": "快照 sha256 一致 e2766c6172f1c30c…（基线 e2766c6172f1c30c…）"
         }
       ]
     },
     {
       "id": "AC-11/S4 回滚",
-      "cmd": "onto tx rollback --json --id tx-0001",
+      "cmd": "onto --root target/acceptance/ac-11 tx rollback --json --id tx-0001",
       "exit": 0,
       "status": "PASS",
       "spec": "tx rollback [--id <tx>] --json：exit=0",
@@ -108,20 +108,20 @@
     },
     {
       "id": "AC-11/S5 回滚后核对",
-      "cmd": "onto eval --json --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/replay.json snapshot-base.onto",
-      "exit": 5,
-      "status": "FAIL",
+      "cmd": "onto --root target/acceptance/ac-11 eval --json --out work/replay.json work/snapshot-base.onto",
+      "exit": 0,
+      "status": "PASS",
       "spec": "回滚后：快照 sha256 与基线一致（04 AC-11 第一句）、无临时/锁文件残留（第二句）、基线可重放（崩溃后快照可用）",
       "evidence": [
         {
           "what": "exit",
-          "ok": false,
-          "detail": "exit=5（期望 0）"
+          "ok": true,
+          "detail": "exit=0（期望 0）"
         },
         {
           "what": "sha_recorded(unchanged)",
-          "ok": false,
-          "detail": "待跟踪文件不存在: /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json"
+          "ok": true,
+          "detail": "快照 sha256 一致 e2766c6172f1c30c…（基线 e2766c6172f1c30c…）"
         },
         {
           "what": "no_temp_files()",
@@ -130,13 +130,13 @@
         },
         {
           "what": "file_exists({work}/replay.json)",
-          "ok": false,
-          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/replay.json 不存在或为空"
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto-wt/acceptance/target/acceptance/ac-11/work/replay.json 存在且非空"
         },
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "1 条诊断全部在 03 §4 码表内"
+          "detail": "4 条诊断全部在 03 §4 码表内"
         }
       ]
     }

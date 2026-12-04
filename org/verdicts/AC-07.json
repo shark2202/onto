@@ -1,36 +1,36 @@
 {
   "ac": "AC-07",
-  "verdict": "FAIL",
+  "verdict": "NOT-RUN",
   "title": "JSON-LD 回读同构",
   "spec": "01 §七 AC-07；04 §三 AC-07；04 §3.2 同构判定；03 §2.2 export；缺 import 入口见 03 §2.1",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
   "steps": [
     {
       "id": "AC-07/S1 导出",
-      "cmd": "onto export --format jsonld --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-07-gk3h5d_3/a.jsonld tests/fixtures/valid/pv.onto",
-      "exit": 5,
-      "status": "FAIL",
-      "spec": "export --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON",
+      "cmd": "onto --root target/acceptance/ac-07 export --json --format jsonld --out work/a.jsonld work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "export --json --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON；--json 才输出信封（03 §1.1/§1.2），不带 --json 时是自由文本、无从判码表",
       "evidence": [
         {
           "what": "exit",
-          "ok": false,
-          "detail": "exit=5（期望 0）"
+          "ok": true,
+          "detail": "exit=0（期望 0）"
         },
         {
           "what": "file_exists({work}/a.jsonld)",
-          "ok": false,
-          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-07-gk3h5d_3/a.jsonld 不存在或为空"
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto-wt/acceptance/target/acceptance/ac-07/work/a.jsonld 存在且非空"
         },
         {
           "what": "file_json({work}/a.jsonld)",
-          "ok": false,
-          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-07-gk3h5d_3/a.jsonld 不存在"
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto-wt/acceptance/target/acceptance/ac-07/work/a.jsonld 是可解析 JSON"
         },
         {
           "what": "all_codes_known()",
-          "ok": false,
-          "detail": "无法判定：stdout 不是可解析的 JSON（03 §1.2 违反）"
+          "ok": true,
+          "detail": "7 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",

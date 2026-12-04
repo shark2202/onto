@@ -21,10 +21,11 @@ SPEC = "01 §七 AC-07；04 §三 AC-07；04 §3.2 同构判定；03 §2.2 expor
 STEPS = [
     {
         "id": "AC-07/S1 导出",
-        "spec": "export --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON",
+        "spec": "export --json --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON；"
+                "--json 才输出信封（03 §1.1/§1.2），不带 --json 时是自由文本、无从判码表",
         "fixtures": ["tests/fixtures/valid/pv.onto"],
-        "argv": ["export", "--format", "jsonld", "--out", "{work}/a.jsonld",
-                 "tests/fixtures/valid/pv.onto"],
+        "argv": ["export", "--json", "--format", "jsonld", "--out", "{rel}/a.jsonld",
+                 "{rel}/pv.onto"],
         "exit": "eq:0",
         "checks": [
             ("file_exists", "{work}/a.jsonld"),
@@ -38,7 +39,7 @@ STEPS = [
         "spec": "同构判定的前置：需要一个 CLI 回读入口与可读的节点/边计数（04 §3.2）。"
                 "03 §2.1 未见该命令 → 本条 NOT-RUN，缺口见文件头注释",
         "needs_cmd": "import",
-        "argv": ["import", "--json", "{work}/a.jsonld"],
+        "argv": ["import", "--json", "{rel}/a.jsonld"],
         "exit": "eq:0",
         "capture": {"model_id_imported": ["data.model_id"]},
         "checks": [
@@ -49,7 +50,7 @@ STEPS = [
         "id": "AC-07/S3 同构比对",
         "spec": "把回读得到的图与原图逐项比对（04 §3.2）。缺 CLI 图读取面时无从比对 → NOT-RUN",
         "needs_cmd": "inspect",
-        "argv": ["inspect", "--json", "{work}/a.jsonld"],
+        "argv": ["inspect", "--json", "{rel}/a.jsonld"],
         "exit": "eq:0",
         "checks": [
             ("all_codes_known",),
