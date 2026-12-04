@@ -2,7 +2,8 @@
 //!
 //! 命令面分两波落地：P0 五件事（`eval` / `validate` / `lint` / `tx` /
 //! `export --format jsonld`）与 P1 六件（`query` / `diff` / `merge` / `render` /
-//! `mcp` / `export --format sql|shacl|mermaid|svg`）。口径与退出码严格按 03 §2.3：
+//! `mcp` / `export --format sql|shacl|mermaid|svg`）；W11 又把 `export --format`
+//! 补到 03 §2.2 的八个值（+ `turtle` / `ntriples` / `jsonschema`）。口径与退出码严格按 03 §2.3：
 //!
 //! | 退出码 | 含义 |
 //! |---|---|
@@ -37,7 +38,7 @@ use onto_core::diff::merge3;
 use onto_core::graph::Graph;
 use onto_core::query::{self, Filter};
 use onto_core::store::{atomic_write, content_hash};
-use onto_export::{jsonld, shacl, sql};
+use onto_export::{jsonld, jsonschema, ntriples, shacl, sql, turtle};
 use onto_render::{self as render_crate, Format as RenderFormat};
 
 use args::Args;
@@ -422,26 +423,26 @@ fn cmd_tx(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // ---------------------------------------------------------------------------
 
 fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    // 03 §2.2 的八个格式值。`turtle`/`ntriples`/`jsonschema` 由 W11 接线
+    // （库函数在 onto-export 的 turtle/ntriples/jsonschema 三个模块里）。
+    const FORMATS: &[&str] = &[
+        "jsonld",
+        "shacl",
+        "jsonschema",
+        "sql",
+        "mermaid",
+        "svg",
+        "turtle",
+        "ntriples",
+    ];
     let Some(format) = args.opt("format") else {
         return usage(
-            "export 需要 --format：jsonld | shacl | sql | mermaid | svg（03 §2.2）",
+            "export 需要 --format：jsonld | shacl | jsonschema | sql | mermaid | svg | turtle | ntriples（03 §2.2）",
         );
     };
-    if format == "jsonschema" {
-        // 03 §2.2 列了 jsonschema，但本波没有实现（不在 brief #212 的 DONE 里）。
-        // 显式报错而不是 deficit；不静默退化成 jsonld。
-        return fail(
-            out,
-            OntoError::new(
-                codes::EXPORT_001,
-                "--format jsonschema 尚未实现（03 §2.2 已列格式，实现未接入）",
-            )
-            .with_hint("可用: jsonld / shacl / sql / mermaid / svg"),
-        );
-    }
-    if !matches!(format, "jsonld" | "shacl" | "sql" | "mermaid" | "svg") {
+    if !FORMATS.contains(&format) {
         return usage(&format!(
-            "未知 --format `{format}`：jsonld | shacl | sql | mermaid | svg（03 §2.2）"
+            "未知 --format `{format}`：jsonld | shacl | jsonschema | sql | mermaid | svg | turtle | ntriples（03 §2.2）"
         ));
     }
 
@@ -476,8 +477,11 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     let out_rel = args.opt("out").unwrap_or(match format {
         "jsonld" => "out/model.jsonld",
         "shacl" => "out/model.shacl.ttl",
+        "jsonschema" => "out/model.schema.json",
         "sql" => "out/model.sql",
         "mermaid" => "out/model.mmd",
+        "turtle" => "out/model.ttl",
+        "ntriples" => "out/model.nt",
         _ => "out/model.svg",
     });
     let target = match sb.output(out_rel) {
@@ -505,6 +509,25 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             }
             Err(error) => return fail(out, error),
         },
+        // Turtle / N-Triples：有损清单写在产物文件头里（`rdf::LOSSES`），
+        // 这两个导出器没有诊断通道，不是被入口层吞掉（R3）。
+        "turtle" => match turtle::export_turtle_bytes(&graph) {
+            Ok(bytes) => (bytes, Vec::new()),
+            Err(error) => return fail(out, error),
+        },
+        "ntriples" => match ntriples::export_ntriples_bytes(&graph) {
+            Ok(bytes) => (bytes, Vec::new()),
+            Err(error) => return fail(out, error),
+        },
+        // JSON Schema 收的是 `&Schema`（JSON 侧载荷没有图谱层）。
+        // 失败时 buf 里的半份内容**不落地**：下面 `fail` 会直接返回。
+        "jsonschema" => {
+            let mut buf: Vec<u8> = Vec::new();
+            match jsonschema::export_jsonschema(graph.schema(), &mut buf) {
+                Ok(doc) => (buf, doc.into_diagnostics()),
+                Err(error) => return fail(out, error),
+            }
+        }
         // mermaid / svg：`Render::body` 已含结尾换行。
         _ => match render_crate::render(&graph, view.unwrap_or(View::Schema), render_format(format)) {
             Ok(rendered) => (rendered.body.into_bytes(), rendered.diagnostics),

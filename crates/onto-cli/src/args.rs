@@ -120,6 +120,6 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
 pub fn implemented_summary() -> &'static str {
     "eval / validate / lint / query / diff / merge / mcp / spec / \
      tx begin|write|commit|rollback / \
-     export --format jsonld|shacl|sql|mermaid|svg / render --view ... \
+     export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... \
      （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary）"
 }
