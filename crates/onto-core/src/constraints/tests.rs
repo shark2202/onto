@@ -443,29 +443,39 @@ fn constraints_acyclic_reports_cycle_001_with_stable_path() {
     assert!(check_cycles(&acyclic_graph, &schema).is_empty());
 }
 
-// 用例 10（结构）：互斥类型落在同一继承链 ⇒ ONTO-CYCLE-001。
+// 用例 10（结构，v1 不开）：`disjoint` 在 v1 **不产生任何诊断**。
+//
+// 依据 02 §4.2（`disjoint` 列 v1 不开）与 05 Q-18，04 §三的判据记「不出现」。
+// 这一条是**反向用例**：故意造出旧版会红的样本（同一继承链上的两个类型 + `disjoint A A`），
+// 断言输出为空。旧版用 `ONTO-CYCLE-001` 报「实例必然重叠」，但那里没有环，码义不符 03 §4。
 #[test]
-fn constraints_disjoint_types_report_cycle_001() {
+fn constraints_disjoint_is_off_in_v1_and_reports_nothing() {
     let mut schema = demo_schema();
     let mut inverter = TypeDef::new("pv:Inverter", "Inverter", TypeKind::Entity);
     inverter.parent = Some("pv:Device".into());
     schema.add_type(inverter);
-    schema.add_type(TypeDef::new("pv:Meter", "Meter", TypeKind::Entity));
 
+    // 旧版会命中：Device 与它的子类型 Inverter 互斥。
     let mut disjoint = ConstraintDef::new("pv:c_disjoint", ConstraintKind::Disjoint, "pv:Device");
     disjoint.params = vec!["pv:Inverter".into()];
     schema.add_constraint(disjoint);
-
-    let mut independent = ConstraintDef::new("pv:c_ok", ConstraintKind::Disjoint, "pv:Device");
-    independent.params = vec!["pv:Meter".into()];
-    schema.add_constraint(independent);
+    // 旧版也会命中：类型与自己互斥。
+    let mut selfish = ConstraintDef::new("pv:c_self", ConstraintKind::Disjoint, "pv:Device");
+    selfish.params = vec!["pv:Device".into()];
+    schema.add_constraint(selfish);
 
     let graph = Graph::new(schema.clone());
     let diagnostics = check_disjoint(&graph, &schema);
-    assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
-    assert_eq!(diagnostics[0].code, codes::CYCLE_001);
-    assert_eq!(diagnostics[0].subject.as_deref(), Some("pv:Device"));
-    assert_locator(&diagnostics[0]);
+    assert!(
+        diagnostics.is_empty(),
+        "disjoint 在 v1 不开（02 §4.2 / 05 Q-18），必须不产出诊断: {diagnostics:?}"
+    );
+    // 整条管线也不能借别的码回来（同一现象不许换个码复活）。
+    let pipeline = check_graph(&graph, &schema);
+    assert!(
+        pipeline.is_empty(),
+        "v1 不开的谓词不得从其它检查里绕回来: {pipeline:?}"
+    );
 }
 
 // 用例 11（时间，AC 时间类）：起止倒置与 no_overlap 重叠 ⇒ ONTO-TIME-001。
@@ -744,4 +754,176 @@ fn constraints_cycle_message_has_machine_readable_path_tail() {
     let first_bytes = serde_json::to_vec(&many_diagnostics).unwrap();
     let second_bytes = serde_json::to_vec(&again).unwrap();
     assert_eq!(first_bytes, second_bytes, "两次运行必须字节相同");
+}
+
+// 用例 14（AC-19 语义，合法模型不许假报）：`require` 引用了类型上**不存在的字段**时，
+// 只留前端 `ONTO-REF-001`（约束声明错误），不得按实体逐条假报 `ONTO-TYPE-001`。
+//
+// 病根：不存在的字段永远无法满足，旧版对**每个**目标实体都报一条「缺少约束要求的属性」，
+// 于是 1 个声明错误被放大成 1 + N 条 error（AC-19 要求「各 1 条」）。
+#[test]
+fn constraints_require_on_undeclared_field_does_not_fake_report() {
+    let mut schema = demo_schema();
+    // 只注册 sn 一个属性；约束却 require 一个不存在的 nosuch。
+    schema.add_property(PropertyDef::new(
+        "pv:Device.sn",
+        "pv:Device",
+        "sn",
+        DataType::String,
+    ));
+    let mut require = ConstraintDef::new("pv:c_bad", ConstraintKind::Require, "pv:Device");
+    require.params = vec!["nosuch".into()];
+    schema.add_constraint(require);
+
+    let mut graph = Graph::new(schema.clone());
+    for key in ["D1", "D2"] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("sn".into(), json!(format!("INV-{key}")));
+        graph.add_entity(entity).unwrap();
+    }
+
+    let diagnostics = check_constraint_predicates(&graph, &schema);
+    assert!(
+        diagnostics.is_empty(),
+        "未声明字段的 require 不许逐实体假报（前端 ONTO-REF-001 已报）: {diagnostics:?}"
+    );
+
+    // 对照组：同一份 schema 把字段注册上、实体真缺它 ⇒ 必须每条实体各 1 条。
+    let mut good = demo_schema();
+    good.add_property(PropertyDef::new(
+        "pv:Device.station",
+        "pv:Device",
+        "station",
+        DataType::String,
+    ));
+    let mut require = ConstraintDef::new("pv:c_ok", ConstraintKind::Require, "pv:Device");
+    require.params = vec!["station".into()];
+    good.add_constraint(require);
+    let mut graph = Graph::new(good.clone());
+    for key in ["D1", "D2"] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("sn".into(), json!(format!("INV-{key}")));
+        graph.add_entity(entity).unwrap();
+    }
+    let red = check_constraint_predicates(&graph, &good);
+    assert_eq!(red.len(), 2, "两条实体各缺一次 ⇒ 两条: {red:?}");
+    assert!(red.iter().all(|d| d.code == codes::TYPE_001));
+    assert!(red
+        .iter()
+        .all(|d| d.message.contains("pv:c_ok") && d.message.contains("station")));
+    red.iter().for_each(assert_locator);
+}
+
+// 用例 15（AC-21 语义，声明错误只报一条）：`range` 的边界不是合法数值时，
+// 每条**约束**只报一条（旧版在逐实体循环里报，N 个实体 ⇒ N 条同样的 error）。
+#[test]
+fn constraints_range_bound_error_is_reported_once_per_constraint() {
+    let mut schema = demo_schema();
+    schema.add_property(PropertyDef::new(
+        "pv:Device.level",
+        "pv:Device",
+        "level",
+        DataType::Decimal,
+    ));
+    let mut range = ConstraintDef::new("pv:c_range", ConstraintKind::Range, "pv:Device");
+    range.params = vec!["level".into(), "abc".into(), "100".into()];
+    schema.add_constraint(range);
+
+    let mut graph = Graph::new(schema.clone());
+    for key in ["D1", "D2", "D3"] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("level".into(), json!(50));
+        graph.add_entity(entity).unwrap();
+    }
+
+    let diagnostics = check_constraint_predicates(&graph, &schema);
+    assert_eq!(
+        diagnostics.len(),
+        1,
+        "三个实体只应看到一条「下界不是合法数值」: {diagnostics:?}"
+    );
+    assert_eq!(diagnostics[0].code, codes::TYPE_001);
+    // subject 指向约束（声明错误），不是某个实体。
+    assert_eq!(diagnostics[0].subject.as_deref(), Some("pv:c_range"));
+    assert!(diagnostics[0].message.contains("下界 abc"));
+    assert_locator(&diagnostics[0]);
+}
+
+// 用例 16（AC-21 语义，边界倒置）：下界 > 上界 ⇒ 一条「该约束不可满足」，
+// **不再**让每个实体各出「小于下界 / 大于上界」两条互相矛盾的回声（旧版实测两条）。
+#[test]
+fn constraints_range_inverted_bounds_report_once() {
+    let mut schema = demo_schema();
+    schema.add_property(PropertyDef::new(
+        "pv:Device.level",
+        "pv:Device",
+        "level",
+        DataType::Decimal,
+    ));
+    let mut range = ConstraintDef::new("pv:c_range", ConstraintKind::Range, "pv:Device");
+    range.params = vec!["level".into(), "100".into(), "0".into()];
+    schema.add_constraint(range);
+
+    let mut graph = Graph::new(schema.clone());
+    for (key, level) in [("D1", 50), ("D2", 40)] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("level".into(), json!(level));
+        graph.add_entity(entity).unwrap();
+    }
+
+    let diagnostics = check_constraint_predicates(&graph, &schema);
+    assert_eq!(diagnostics.len(), 1, "倒置边界只报一条: {diagnostics:?}");
+    assert_eq!(diagnostics[0].subject.as_deref(), Some("pv:c_range"));
+    assert!(diagnostics[0].message.contains("下界 100"));
+    assert!(diagnostics[0].message.contains("上界 0"));
+    // 不许有逐实体的回声（旧版形态：「实体 X 的属性 level = 50 小于下界 100」）。
+    assert!(
+        !diagnostics.iter().any(|d| d.message.starts_with("实体 ")),
+        "边界倒置不是实例的毛病: {diagnostics:?}"
+    );
+    assert_locator(&diagnostics[0]);
+}
+
+// 用例 17（AC-19/20/21 合流，合法模型 0 假报）：三条约束都**满足**的合法模型
+// 必须 0 诊断。这是「能红」的对照组——只证红不证绿，判据就是单向的。
+#[test]
+fn constraints_predicates_are_silent_on_a_legal_model() {
+    let mut schema = demo_schema();
+    for (name, datatype) in [
+        ("station", DataType::String),
+        ("label", DataType::String),
+        ("level", DataType::Decimal),
+    ] {
+        schema.add_property(PropertyDef::new(
+            format!("pv:Device.{name}"),
+            "pv:Device",
+            name,
+            datatype,
+        ));
+    }
+    let mut require = ConstraintDef::new("pv:c_req", ConstraintKind::Require, "pv:Device");
+    require.params = vec!["station".into()];
+    schema.add_constraint(require);
+    let mut unique = ConstraintDef::new("pv:c_uniq", ConstraintKind::Unique, "pv:Device");
+    unique.params = vec!["label".into()];
+    schema.add_constraint(unique);
+    let mut range = ConstraintDef::new("pv:c_range", ConstraintKind::Range, "pv:Device");
+    range.params = vec!["level".into(), "0".into(), "100".into()];
+    schema.add_constraint(range);
+
+    let mut graph = Graph::new(schema.clone());
+    for (key, label, level) in [("D1", "a", 0), ("D2", "b", 100)] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("station".into(), json!("ST-1"));
+        entity.properties.insert("label".into(), json!(label));
+        // 边界值（下界 0 / 上界 100）必须**包含**在内，不能把闭区间判成开区间。
+        entity.properties.insert("level".into(), json!(level));
+        graph.add_entity(entity).unwrap();
+    }
+
+    let diagnostics = check_constraint_predicates(&graph, &schema);
+    assert!(
+        diagnostics.is_empty(),
+        "合法模型必须 0 诊断（require 曾在这里恒假报）: {diagnostics:?}"
+    );
 }

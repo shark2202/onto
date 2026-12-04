@@ -33,7 +33,10 @@ use crate::api::{codes, Diagnostic, SourceSpan};
 use crate::graph::Graph;
 use crate::schema::{PropertyDef, Schema};
 
-pub use instance::{check_constraint_predicates, check_keys, check_properties};
+pub use instance::{
+    check_constraint_predicates, check_constraint_predicates_with_properties, check_keys,
+    check_properties,
+};
 pub use structure::{
     check_cardinality, check_cycles, check_disjoint, check_inverse_consistency, check_refs,
 };
@@ -70,7 +73,9 @@ pub fn check_graph_with_properties(
     // ---- 阶段 3：实例校验（必填、类型、唯一、基数、引用完整性）----
     out.extend(check_properties(graph, schema, properties));
     out.extend(check_keys(graph, schema, properties));
-    out.extend(check_constraint_predicates(graph, schema));
+    out.extend(check_constraint_predicates_with_properties(
+        graph, schema, properties,
+    ));
     out.extend(check_cardinality(graph, schema));
     out.extend(check_refs(graph));
 
