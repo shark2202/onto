@@ -155,3 +155,5 @@ pub fn truncate_details(projection: &mut Projection, limits: &Limits) -> Vec<Dia
     }
     diagnostics
 }
+
+pub mod owl_views;
