@@ -143,12 +143,77 @@ def by_fixture(verb, path):
     return 0, []
 
 
+MCP_TOOLS = ["eval", "inspect", "tx", "query", "export"]
+
+
+def mcp_loop(fin, fout):
+    """stdio MCP 替身：只够让判据「会绿也会红」。ONTO_STUB_MCP_SIX_TOOLS=1 ⇒ 多一个工具（红）。"""
+    names = list(MCP_TOOLS)
+    if os.environ.get("ONTO_STUB_MCP_SIX_TOOLS"):
+        names.append("extra")
+    tools = [{"name": n, "description": "stub %s" % n,
+              "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}}}
+             for n in names]
+    model_id = "sha256:" + "0" * 16
+    for line in fin:
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            req = json.loads(line)
+        except ValueError:
+            continue
+        mid = req.get("id")
+        method = req.get("method")
+        if method and str(method).startswith("notifications/"):
+            continue          # 通知不需要回应
+        if method == "initialize":
+            res = {"protocolVersion": "2024-11-05", "capabilities": {"tools": {}},
+                   "serverInfo": {"name": "stub-onto", "version": "0.0.0"}}
+        elif method == "tools/list":
+            res = {"tools": tools}
+        elif method == "tools/call":
+            params = req.get("params") or {}
+            name = params.get("name")
+            args = params.get("arguments") or {}
+            if name not in names:
+                fout.write(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                       "error": {"code": -32602, "message": "unknown tool",
+                                                 "data": {"code": "ONTO-MCP-001"}}}) + "\n")
+                fout.flush()
+                continue
+            if name == "eval" and not isinstance(args.get("source"), str):
+                fout.write(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                       "error": {"code": -32602, "message": "bad source",
+                                                 "data": {"code": "ONTO-MCP-001"}}}) + "\n")
+                fout.flush()
+                continue
+            if name == "tx" and args.get("action") not in ("begin", "commit", "rollback"):
+                fout.write(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                       "error": {"code": -32602, "message": "bad action",
+                                                 "data": {"code": "ONTO-MCP-001"}}}) + "\n")
+                fout.flush()
+                continue
+            res = {"ok": True, "diagnostics": [], "model_id": model_id}
+            if name == "tx":
+                res.update({"tx_id": "tx-0001", "status": "open"})
+        else:
+            fout.write(json.dumps({"jsonrpc": "2.0", "id": mid,
+                                   "error": {"code": -32601, "message": "no method"}}) + "\n")
+            fout.flush()
+            continue
+        fout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
+        fout.flush()
+    return 0
+
+
 def main(argv):
     if "--version" in argv:
         print("onto 0.0.0-test-double (%s)" % MARKER)
         return 0
     if "--help" in argv or not argv:
-        print("usage: onto [--root <dir>] <command>\ncommands: eval validate lint spec export")
+        print("usage: onto [--root <dir>] <command>\n"
+              "commands: eval validate lint spec export query render mcp")
         return 0
     # 全局参数先剥掉（03 §1.1：--root 是全局参数，所有相对路径以它为准）。
     # 替身要跟被测实现一样按 --root 解析相对路径，否则它证明的是错的东西。
@@ -193,6 +258,43 @@ def main(argv):
                 json.dump({"@context": {}, "@graph": []}, f)
         print(json.dumps(env([]), ensure_ascii=False) if json_mode else "exported")
         return 0
+    if verb == "query":
+        # P1 自证变红用：行形状按 03 §5.4 + rows[*].relations（两段一行 ⇒ 1 跳）。
+        rows = [{"Station": "pv:Station/ST1", "Device": "pv:Device/D1",
+                 "Alarm": "pv:Alarm/A1", "relations": ["pv:located_at/D1", "pv:raises/D1"]},
+                {"Station": "pv:Station/ST2", "Device": "pv:Device/D2",
+                 "Alarm": "pv:Alarm/A2", "relations": ["pv:located_at/D2", "pv:raises/D2"]}]
+        if os.environ.get("ONTO_STUB_UNSORTED"):
+            rows = list(reversed(rows))
+        print(json.dumps(env([], {"rows": rows}), ensure_ascii=False) if json_mode else "rows")
+        return 0
+    if verb == "render":
+        view = "schema"
+        for i, a in enumerate(argv):
+            if a == "--view" and i + 1 < len(argv):
+                view = argv[i + 1]
+        body = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">\n'
+                '  <rect id="%s" x="0" y="0" width="10" height="10"/>\n</svg>\n' % view)
+        if os.environ.get("ONTO_STUB_NONDETERMINISTIC"):
+            # 只让**两次运行之间**不同（sha_equal 该红），格式上不触发 file_text_clean
+            # 的 ISO/UUID/PID/绝对路径禁止集 —— 两条判据各自独立自证，不互相顶替。
+            import time as _t
+            body = body.replace("</svg>", "<!-- nonce=%r -->\n</svg>" % _t.time())
+        if os.environ.get("ONTO_STUB_LEAK_TIMESTAMP"):
+            body = body.replace("</svg>", "<!-- generated 2026-01-02T03:04 -->\n</svg>")
+        if out:
+            dst = under_root(out)
+            d = os.path.dirname(dst)
+            if d:
+                os.makedirs(d, exist_ok=True)
+            with open(dst, "w", encoding="utf-8") as f:
+                f.write(body)
+        data = {"view": view, "stats": {"nodes": 14, "edges": 13, "layers": 3}}
+        print(json.dumps(env([], data), ensure_ascii=False) if json_mode else "rendered")
+        return 0
+    if verb == "mcp":
+        return mcp_loop(sys.stdin, sys.stdout)
     if verb in ("eval", "validate", "lint"):
         code, diags = by_fixture(verb, path)
         data = {}

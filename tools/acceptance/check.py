@@ -18,9 +18,12 @@ import hashlib
 import os
 import re
 import shutil
+import sqlite3
 import subprocess
 import sys
+import time
 import traceback
+import xml.etree.ElementTree as ET
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CASES_DIR = os.path.join(REPO, "tools", "acceptance", "cases")
@@ -95,15 +98,49 @@ def dig(obj, path):
 
 UNSUPPORTED_PAT = re.compile(
     r"(unrecogni[sz]ed (subcommand|command|argument)|unknown (sub-)?command|"
-    r"invalid subcommand|no such command|不支持的命令)",
+    r"invalid subcommand|no such command|不支持的命令|未知命令|未知子命令|未实现的命令)",
+    re.I,
+)
+
+# 参数级缺口（P1 起需要）：子命令在、某个**开关**还没接线时 CLI 的现症是
+# `exit=2` + `未知参数 --view`（@packaging 在 #206 实测、@render 在 #199 复现）。
+# 它和「子命令不存在」是同一类事实：**命令面没接完**，不是「输出与规格不符」。
+# 判据因此只放开到「用法错误 + 报文点名了我们传的那个开关」，并且要求 envelope 为空：
+# 输出能解析成信封却报 exit=2 仍判 FAIL（那是实现把用法错误当成了正常退出）。
+UNIMPLEMENTED_OPT_PAT = re.compile(
+    r"(unrecogni[sz]ed (argument|option|flag)|unknown (argument|option|flag)|"
+    r"invalid (argument|option)|unsupported (argument|option|flag)|"
+    r"未知参数|未知选项|不支持的参数)",
     re.I,
 )
 
 
-def looks_unsupported(rec):
-    """03 §2.3 退出码 2 = 用法错误。命令面缺失（本轮 onto-cli 未上岗）判 NOT-RUN，不判 FAIL。"""
+def _flags_of(argv):
+    """取 argv 里**我们传进去的**长开关（`--x` / `--x=y`），用于和报文反查。"""
+    out = set()
+    for a in argv or []:
+        if isinstance(a, str) and a.startswith("--"):
+            out.add(a.split("=", 1)[0])
+    return out
+
+
+def looks_unsupported(rec, argv=None):
+    """03 §2.3 退出码 2 = 用法错误。命令面缺失判 NOT-RUN，不判 FAIL。
+
+    两种形态，都必须 `exit=2` 且 `envelope is None`：
+      ① 子命令不存在（unknown/unrecognized subcommand）；
+      ② 子命令在、但某个开关没接线 —— 报文必须**点名我们传过的那个开关**，
+         否则不认（避免把任何「用法错误」都洗成「没跑」）。
+    """
+    if rec.exit != 2 or rec.envelope is not None:
+        return False
     blob = (rec.stdout or "") + "\n" + (rec.stderr or "")
-    return rec.exit == 2 and rec.envelope is None and bool(UNSUPPORTED_PAT.search(blob))
+    if UNSUPPORTED_PAT.search(blob):
+        return True
+    if not UNIMPLEMENTED_OPT_PAT.search(blob):
+        return False
+    passed = _flags_of(argv)
+    return any(f in blob for f in passed)
 
 
 def parse_envelope(stdout):
@@ -136,6 +173,7 @@ class Rec(object):
         self.stderr = stderr
         self.timed_out = timed_out
         self.envelope, self.parse_note = parse_envelope(stdout)
+        self.wall_ms = None
 
     def cmd_str(self):
         return "onto " + " ".join(self.argv)
@@ -568,6 +606,551 @@ def chk_snapshots_isomorphic(ctx, step, rec, path_a, path_b):
                   % (len(ma["entities"]), len(ma["relations"]), len(ma["assertions"])))
 
 
+# ══════════════════ P1 判据所需的机读形状（brief #213） ══════════════════
+#
+# 自陈边界：本段的每个 check 只读**结构化字段**（信封 data / diagnostics / 文件字节），
+# 绝不解析 message 或人类可读文本。凡是 03 里还没有的字段，已在看板 note 请 @lead 写进 03；
+# 用例文件的 SPEC 字段里写明出处与「待 03 补写」，谁都能顺着查。
+
+# 04 §9.1：输出中不得出现当前时间、随机 UUID、进程 ID、绝对路径。
+# 只列**可机检且不误伤**的形态：模型自身的业务日期不动（那可能是数据，不是不确定性），
+# 禁止的是「带时刻的当前时间」「UUID 形状」「pid=NNN」「用户家目录/临时目录绝对路径」。
+FORBIDDEN_OUTPUT = (
+    ("iso_datetime", re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")),
+    ("uuid", re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+                         r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")),
+    ("pid", re.compile(r"\b(pid|PID)\s*[=:]\s*\d+")),
+    ("abs_home", re.compile(r"/(Users|home)/[^\s\"']+")),
+    ("abs_tmp", re.compile(r"/(private/)?var/folders/")),
+)
+
+
+def _apply_pred(val, pred):
+    """通用谓词（data 与 diagnostics 共用一套语法，不另造一套）。"""
+    if pred == "str_nonempty":
+        return (isinstance(val, str) and val.strip() != ""), "（应为非空字符串）"
+    if pred == "int_pos":
+        ok = _is_int(val) and val > 0
+        return ok, "（应为 >0 整数）"
+    if pred == "int_nonneg":
+        return (_is_int(val) and val >= 0), "（应为 >=0 整数）"
+    if pred == "bool_true":
+        return (val is True), "（应为 true）"
+    if pred == "list_nonempty":
+        return (isinstance(val, list) and len(val) > 0), "（应为非空数组）"
+    if pred.startswith("int_eq:"):
+        want = int(pred[len("int_eq:"):])
+        return (_is_int(val) and val == want), "（应等于 %d）" % want
+    if pred.startswith("int_le:"):
+        want = int(pred[len("int_le:"):])
+        return (_is_int(val) and val <= want), "（应 <= %d）" % want
+    if pred.startswith("list_len:"):
+        want = int(pred[len("list_len:"):])
+        return (isinstance(val, list) and len(val) == want), "（应为长度 %d 的数组）" % want
+    if pred.startswith("eq:"):
+        want = pred[3:]
+        return (val == want), "（期望 %r）" % want
+    if pred.startswith("contains:"):
+        needle = pred[len("contains:"):]
+        return (isinstance(val, str) and needle in val), "（要求含 %r）" % needle
+    if pred == "list_of_str":
+        ok = isinstance(val, list) and all(isinstance(x, str) and x.strip() for x in val)
+        return ok, "（应为非空字符串数组）"
+    if pred == "list_sorted":
+        ok = isinstance(val, list) and val == sorted(val)
+        return ok, "（应为已排序数组）"
+    return False, "（未知断言 %r）" % pred
+
+
+def chk_data_field(ctx, step, rec, path, pred):
+    """信封 data 段的结构断言（只认结构化字段，不解析自由文本）。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    val = dig(rec.envelope.get("data") or {}, path)
+    ok, why = _apply_pred(val, pred)
+    return ok, "data.%s = %s%s" % (path, _short(val, 120), why)
+
+
+def chk_no_error_diagnostics(ctx, step, rec):
+    """04 AC-16：干净样本无 error（只约束 error；warning/info 不在判据内，03 §2.3）。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    ds = rec.envelope.get("diagnostics")
+    if not isinstance(ds, list):
+        return False, "信封缺 diagnostics 数组（03 §3.1）"
+    bad = [(d.get("code") if isinstance(d, dict) else d) for d in ds
+           if isinstance(d, dict) and d.get("severity") == "error"]
+    if bad:
+        return False, "干净样本仍有 error 级诊断: %s" % bad
+    lv = sorted(set(d.get("severity") for d in ds if isinstance(d, dict)))
+    return True, "0 条 error（其余级别=%s，共 %d 条，03 §2.3 只约束 error）" % (lv or "[]", len(ds))
+
+
+def chk_file_absent(ctx, step, rec, path_tpl):
+    """AC-10「无静默覆盖」/ AC-13「被拒不写文件」：声明为不该产出时，文件必须不存在。"""
+    p = ctx.expand(path_tpl)
+    if os.path.exists(p):
+        return False, "%s 竟然存在（本步判据要求不产出/不覆盖）" % p
+    return True, "%s 未产出（符合）" % p
+
+
+def chk_sha_equal(ctx, step, rec, a_tpl, b_tpl):
+    """AC-09/AC-17：同一视图两次渲染的文件必须**逐字节**相同（不是大小相同）。"""
+    a, b = ctx.expand(a_tpl), ctx.expand(b_tpl)
+    for p in (a, b):
+        if not os.path.isfile(p) or os.path.getsize(p) == 0:
+            return False, "%s 不存在或为空" % p
+    ha, hb = sha256_file(a), sha256_file(b)
+    if ha != hb:
+        return False, ("两次产物 SHA-256 不同: %s=%s… %s=%s…（大小 %d/%d）"
+                       % (os.path.basename(a), ha[:16], os.path.basename(b), hb[:16],
+                          os.path.getsize(a), os.path.getsize(b)))
+    return True, "两次产物逐字节相同 sha256=%s…（%d B）" % (ha[:16], os.path.getsize(a))
+
+
+def chk_xml_parses(ctx, step, rec, path_tpl):
+    """04 §八 SVG 行：可被标准解析器读取。用 stdlib XML 解析器，不引第三方。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    try:
+        tree = ET.parse(p)
+    except Exception as e:
+        return False, "%s 不是可解析 XML: %s: %s" % (p, type(e).__name__, e)
+    root = tree.getroot()
+    tag = root.tag.split("}")[-1]
+    n = sum(1 for _ in root.iter())
+    if tag != "svg":
+        return False, "根元素是 <%s>，不是 <svg>" % tag
+    if n < 2:
+        return False, "<svg> 里只有根元素（空产物不算渲染）"
+    return True, "XML 解析通过：根=<svg> 元素数=%d" % n
+
+
+def chk_file_text_clean(ctx, step, rec, path_tpl, profile):
+    """04 §9.1：产物里不得出现当前时间/UUID/PID/绝对路径（profile 名即口径，可查）。"""
+    if profile != "deterministic-output":
+        return False, "未知 profile %r（目前只有 deterministic-output）" % profile
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    text = open(p, encoding="utf-8", errors="replace").read()
+    hits = ["%s=%r" % (nm, m.group(0)) for nm, pat in FORBIDDEN_OUTPUT
+            for m in [pat.search(text)] if m]
+    if REPO in text:
+        hits.append("含仓库绝对路径 %s" % REPO)
+    return (not hits), ("无时间戳/UUID/PID/绝对路径" if not hits else "命中 %s" % _short(hits))
+
+
+def chk_file_matches(ctx, step, rec, path_tpl, pattern, min_count):
+    """按正则数命中次数（只用于**结构性**事实，如「每张表都用双引号定界」）。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    text = open(p, encoding="utf-8", errors="replace").read()
+    n = len(re.findall(pattern, text))
+    return n >= int(min_count), "%r 命中 %d 次（要求 >=%s）" % (pattern, n, min_count)
+
+
+# ── AC-06 路径查询：每行三类标识 / 关系可回溯 / 按 ID 排序 ──
+
+def _rows_of(rec):
+    if rec.envelope is None:
+        return None, "无法判定：%s" % rec.parse_note
+    rows = dig(rec.envelope.get("data") or {}, "rows")
+    if not isinstance(rows, list):
+        return None, "data.rows 不是数组（03 §5.4 的行形状）"
+    return rows, None
+
+
+def chk_rows_segments(ctx, step, rec, *segs):
+    """04 AC-06 第 1 句：每行包含三类实体标识（段名 → 稳定标识）。拒绝空对空。"""
+    rows, err = _rows_of(rec)
+    if rows is None:
+        return False, err
+    if not rows:
+        return False, "data.rows 为空：这条路径一行都没查到（空对空不算证据）"
+    bad = []
+    for i, r in enumerate(rows):
+        if not isinstance(r, dict):
+            bad.append("第%d行不是对象" % i)
+            continue
+        miss = [s for s in segs if not (isinstance(r.get(s), str) and r[s].strip())]
+        if miss:
+            bad.append("第%d行缺/空段 %s" % (i, miss))
+    if bad:
+        return False, "%d/%d 行不合格: %s" % (len(bad), len(rows), _short(bad))
+    return True, "%d 行，每行都含 %s；首行=%s" % (len(rows), list(segs), _short(rows[0], 200))
+
+
+def chk_rows_relations(ctx, step, rec, n_hop):
+    """04 AC-06 第 2 句「关系可回溯」的机读形态：每行的 `relations` 是 n 段路径的 n-1 跳关系标识。
+
+    出处待 03 §5.4 补写（看板 note 已请 @lead 裁）；字段名就是 @query 已公开的形状。
+    """
+    rows, err = _rows_of(rec)
+    if rows is None:
+        return False, err
+    if not rows:
+        return False, "data.rows 为空"
+    n_hop = int(n_hop)
+    bad = []
+    for i, r in enumerate(rows):
+        rel = r.get("relations") if isinstance(r, dict) else None
+        if not isinstance(rel, list):
+            bad.append("第%d行缺 relations 数组" % i)
+        elif len(rel) != n_hop:
+            bad.append("第%d行 relations 长度 %d ≠ %d" % (i, len(rel), n_hop))
+        elif not all(isinstance(x, str) and x.strip() for x in rel):
+            bad.append("第%d行 relations 有空项" % i)
+    if bad:
+        return False, "%d/%d 行不可回溯: %s" % (len(bad), len(rows), _short(bad))
+    return True, "%d 行的 relations 均为 %d 跳关系标识；首行=%s" % (
+        len(rows), n_hop, _short(rows[0].get("relations"), 160))
+
+
+def chk_rows_sorted(ctx, step, rec, *segs):
+    """04 AC-06 第 3 句「结果按 ID 排序」：按段序取值组成键，行序必须等于排序后的行序。"""
+    rows, err = _rows_of(rec)
+    if rows is None:
+        return False, err
+    if not rows:
+        return False, "data.rows 为空"
+    try:
+        keys = [tuple(r.get(s) for s in segs) for r in rows]
+    except Exception as e:
+        return False, "取排序键失败: %s: %s" % (type(e).__name__, e)
+    if any(not isinstance(k, tuple) or any(not isinstance(x, str) for x in k) for k in keys):
+        return False, "排序键里有非字符串（行形状不符 03 §5.4）"
+    if keys != sorted(keys):
+        wrong = [(i, keys[i]) for i in range(1, len(keys)) if keys[i] < keys[i - 1]][:3]
+        return False, "行序不是按 ID 升序；首个逆序位=%s" % _short(wrong)
+    return True, "%d 行按 %s 升序（首 %s … 末 %s）" % (
+        len(rows), list(segs), _short(keys[0], 80), _short(keys[-1], 80))
+
+
+def chk_list_objects_have_fields(ctx, step, rec, path, fields_csv):
+    """`data.<path>` 必须是数组，且每个元素都带指定字段（值必须非空字符串）。
+
+    用于 AC-10：`changes[*].{kind,id}` 与 `conflicts[*].{path,base,ours,theirs}` ——
+    只认字段，不解析 message。字段名待 03 补写（看板 note 已请 @lead 裁）。
+    """
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    arr = dig(rec.envelope.get("data") or {}, path)
+    if not isinstance(arr, list):
+        return False, "data.%s 不是数组" % path
+    if not arr:
+        return False, "data.%s 为空：本步要判的三方/增删改一条都没给（拒绝空对空）" % path
+    want = [x.strip() for x in fields_csv.split(",") if x.strip()]
+    bad = []
+    for i, el in enumerate(arr):
+        if not isinstance(el, dict):
+            bad.append("第%d项不是对象" % i)
+            continue
+        miss = [k for k in want if not (isinstance(el.get(k), str) and el[k].strip())]
+        if miss:
+            bad.append("第%d项缺/空 %s" % (i, miss))
+    if bad:
+        return False, "%d/%d 项不合格: %s" % (len(bad), len(arr), _short(bad))
+    return True, "%d 项均带 %s；首项=%s" % (len(arr), want, _short(arr[0], 200))
+
+
+def chk_list_objects_field_in(ctx, step, rec, path, field, allowed_csv):
+    """`data.<path>[*].<field>` 的取值必须落在给定的封闭集里（如 kind ∈ added/removed/modified）。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    arr = dig(rec.envelope.get("data") or {}, path)
+    if not isinstance(arr, list) or not arr:
+        return False, "data.%s 不是非空数组" % path
+    allowed = set(x.strip() for x in allowed_csv.split(",") if x.strip())
+    got = sorted(set(el.get(field) for el in arr if isinstance(el, dict)))
+    bad = [v for v in got if v not in allowed]
+    if bad:
+        return False, "%s 出现封闭集之外的取值 %s（允许 %s；实际 %s）" % (field, bad, sorted(allowed), got)
+    return True, "%s 取值均在 %s 内（实际 %s）" % (field, sorted(allowed), got)
+
+
+# ── AC-17 渲染不得比模型本身少 ──
+
+def chk_render_covers(ctx, step, rec, cap, kind):
+    """04 AC-17「节点/边数量符合预期」的可推导形式：渲染产物不得比 `eval --json` 报的图更小。
+
+    为何不写死具体数字：03 没有规定投影语义（哪些节点进哪个视图），把实现里的 14/13 抄进判据
+    就是「从实现写判据」。这里用 spec 可推导的下界：节点数不得少于 `eval --json` 报的实体数、
+    边数不得少于关系实例数 —— 丢节点/丢边必红，投影多给一点不算错。实际数值照样写进证据。
+    """
+    c = ctx.captures.get(cap)
+    if not isinstance(c, dict):
+        return False, "未捕获 %s（应是 eval --json 的 data.counts）" % cap
+    stats = dig(rec.envelope or {}, "data.stats")
+    if not isinstance(stats, dict):
+        return False, "信封缺 data.stats{nodes,edges,layers}（AC-17 要求可核节点/边数量）"
+    key = {"entities": "nodes", "relations": "edges"}.get(kind)
+    if key is None:
+        return False, "未知 kind %r（只有 entities / relations）" % kind
+    want, got = c.get(kind), stats.get(key)
+    if not _is_int(want) or not _is_int(got):
+        return False, "%s=%r / stats.%s=%r 不是整数" % (kind, want, key, got)
+    ok = got >= want
+    return ok, "stats.%s=%d ≥ 模型 %s=%d；stats=%s" % (key, got, kind, want, _short(stats, 120))
+
+
+# ── AC-08 SQL 转义：目标数据库解析 + 注入不执行 ──
+
+def chk_sql_ddl_safe(ctx, step, rec, path_tpl, forbidden_csv):
+    """04 §八 SQL DDL 行 + §十 SQL 注入行：**真的用目标数据库引擎解析并建表**。
+
+    引擎用 python stdlib 的 sqlite3（无第三方依赖，版本写进证据）。三条判据：
+      ① DDL 能被 sqlite3 解析并建出表（否则「转义正确」只是文本观感）；
+      ② CREATE TABLE 条数 == 建出的表数（有语句被注入执行或被吞掉都会不等）；
+      ③ 不得出现注入想创建的表名（用例把预告的注入目标名写死在 forbidden 里）。
+    """
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p) or os.path.getsize(p) == 0:
+        return False, "%s 不存在或为空（导出没产物就无从判转义）" % p
+    text = open(p, encoding="utf-8", errors="replace").read()
+    creates = len(re.findall(r"(?i)\bCREATE\s+TABLE\b", text))
+    if creates == 0:
+        return False, "DDL 里没有任何 CREATE TABLE（拒绝空判）"
+    unquoted = len(re.findall(r'(?i)CREATE\s+TABLE\s+(?!")', text))
+    if unquoted:
+        return False, "有 %d 条 CREATE TABLE 的表名没有整体用双引号定界（AC-08 要求标识符被引用与转义）" % unquoted
+    con = sqlite3.connect(":memory:")
+    try:
+        con.executescript(text)
+    except sqlite3.Error as e:
+        con.close()
+        return False, "目标数据库解析失败（sqlite3 %s）: %s" % (sqlite3.sqlite_version, e)
+    tabs = [r[0] for r in con.execute(
+        "select name from sqlite_master where type='table' order by name")]
+    con.close()
+    forbidden = [x.strip() for x in (forbidden_csv or "").split(",") if x.strip()]
+    hit = [t for t in tabs if str(t).strip().lower() in set(x.lower() for x in forbidden)]
+    if hit:
+        return False, "注入被执行：出现预期之外的表 %s（建出的表=%s）" % (hit, _short(tabs))
+    if len(tabs) != creates:
+        return False, "CREATE TABLE %d 条但只建出 %d 张表（有语句被注入执行或被吞）" % (creates, len(tabs))
+    return True, "sqlite3 %s 解析通过并建出 %d 张表: %s" % (
+        sqlite3.sqlite_version, len(tabs), _short(tabs, 200))
+
+
+# ── AC-14 基准记录：与 N-01 初定目标比较，超限必须写明理由 ──
+
+def chk_bench_under(ctx, step, rec, label, target_ms):
+    """04 §9.2 + 01 N-01：超限**不是**自动失败，但必须说明。
+
+    实现方式：超限时去用例模块的 `OVER_TARGET_REASONS` 里找理由。
+      · 写在里面 ⇒ 本项算 PASS，理由进 verdict（「已说明」是可机检的）；
+      · 没写 ⇒ FAIL（不许静默超限——04 §9.2 末句「不得静默修改目标」的反向门）。
+    """
+    b = ctx.bench.get(label)
+    if not isinstance(b, dict) or b.get("wall_ms") is None:
+        return False, "没有 %r 的计时记录（上一步真跑过才有数）" % label
+    ms = b["wall_ms"]
+    target = float(target_ms)
+    # 毫秒数只写进 org/verdicts/<AC>.bench.json：报告与 verdict 必须两次运行逐字节相同（R4），
+    # 而计时天然逐次不同，所以数字与「判据文本」分家。
+    where = "%s 对 N-01 目标 %.0f ms（数字见 %s.bench.json）" % (label, target, ctx.case_mod.AC)
+    if b.get("exit") not in (0,):
+        return False, "%s（该步 exit=%s，不是有效样本）" % (where, b.get("exit"))
+    if ms <= target:
+        return True, where + "（未超限）"
+    # N-01 是「参考机器 + release 构建」上的目标（01 N-01）。debug 构建的数字不是同一把尺子，
+    # 只记录不比对（**写在证据里**，不是静默跳过）。
+    if "/release/" not in (ctx.binary or ""):
+        return True, where + "（非 release 构建：仅记录，不参与 N-01 比对；复跑用 target/release/onto）"
+    why = (getattr(ctx.case_mod, "OVER_TARGET_REASONS", {}) or {}).get(label)
+    if why:
+        return True, where + "（超限已说明: %s）" % why
+    return False, where + "（超限但用例未写理由 ⇒ 静默超限不算记录）"
+
+
+# ── AC-12 MCP：stdio 会话的机读汇总 ──
+#
+# MCP 是长连接的 stdio 协议，没有「一条命令一个退出码」的形态，所以这里起一个会话、
+# 把**结构化结果**汇总成一个合成信封（与 03 §3.1 同形），再交给同一套断言。
+# 合成信封不是被测实现的输出，是本检查器的观测记录 —— 报告里会标出来。
+
+def mcp_session(ctx, step):
+    if not ctx.cmd_available("mcp"):
+        # 子命令都没接：先在**起进程之前**判 NOT-RUN（起进程只会得到 BrokenPipe 噪声）。
+        raise NotRun("命令面不支持：mcp（03 §2.1 未见入口）")
+    root_rel = step.get("mcp_root") or ctx.root_rel
+    argv = [ctx.binary, "--root", root_rel, "mcp"]
+    proc = subprocess.Popen(argv, cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, bufsize=1)
+    calls, errors, notes = [], [], []
+    model_id = None
+    rid = 0
+    deadline = time.time() + CMD_TIMEOUT
+
+    def send(obj):
+        proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
+        proc.stdin.flush()
+
+    def recv():
+        while time.time() < deadline:
+            try:
+                line = proc.stdout.readline()
+            except (ValueError, OSError):
+                return None
+            if not line:
+                return None
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                return json.loads(line)
+            except ValueError:
+                notes.append("非 JSON 行: %r" % line[:80])   # 脏输出不崩，只记
+        return None
+
+    def request(payload, tag):
+        nonlocal rid
+        rid += 1
+        body = {"jsonrpc": "2.0", "id": rid}
+        body.update(payload)
+        try:
+            send(body)
+        except (BrokenPipeError, OSError):
+            return None
+        return recv()
+
+    def _died_no_support():
+        """子进程在我发请求之前就死了：如果它的 stderr 是用法错误，那是命令面缺口（NOT-RUN）。
+        否则就是真异常（交给调用方的 FAIL 路径）。"""
+        try:
+            err = proc.stderr.read() or ""
+        except Exception:
+            err = ""
+        blob = err + "\n" + " ".join(notes)
+        if UNSUPPORTED_PAT.search(blob) or UNIMPLEMENTED_OPT_PAT.search(blob):
+            return True
+        return False
+
+    schema_items, tool_names, alive_after_errors = [], [], False
+    try:
+        init = request({"method": "initialize",
+                        "params": {"protocolVersion": "2024-11-05", "capabilities": {},
+                                   "clientInfo": {"name": "onto-acceptance", "version": "1"}}},
+                       "init")
+        if init is None:
+            if _died_no_support():
+                raise NotRun("命令面不支持：mcp（子进程以用法错误退出）")
+            raise NotRun("MCP 会话没有回应 initialize（子进程无声退出）")
+        try:
+            send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        except (BrokenPipeError, OSError):
+            pass
+        resp = request({"method": "tools/list", "params": {}}, "list")
+        tools = ((resp or {}).get("result") or {}).get("tools")
+        if not isinstance(tools, list):
+            # 命令面在、但协议不对答 ⇒ 这是**真异常**（FAIL），不是「没跑」。
+            # 只有子进程以用法错误退出才算命令面缺口（_died_no_support）。
+            if _died_no_support():
+                raise NotRun("命令面不支持：mcp（子进程以用法错误退出）")
+            notes.append("tools/list 未返回 tools 数组: %s" % _short(resp, 200))
+            errors.append({"code": (dig(resp or {}, "error.data.code")
+                                     or "ONTO-MCP-NOPROTOCOL"),
+                           "tool": "tools/list", "message": _short(resp, 160)})
+            tools = []
+        tool_names = sorted(t.get("name") for t in tools if isinstance(t, dict))
+        schema_items = tools
+        by_name = dict((t.get("name"), t) for t in tools if isinstance(t, dict))
+        for want in step["mcp"].get("calls", []):
+            tool = want["tool"]
+            args = dict(want.get("args") or {})
+            for k, v in list(args.items()):
+                if v == "$model_id" and model_id:
+                    args[k] = model_id
+            resp = request({"method": "tools/call",
+                            "params": {"name": tool, "arguments": args}}, tool)
+            res = (resp or {}).get("result")
+            err = (resp or {}).get("error")
+            c = {"tool": tool, "has_result": isinstance(res, dict), "ok": False}
+            if isinstance(res, dict):
+                c["ok"] = True
+                c["has_ok"] = "ok" in res or isinstance(res.get("structuredContent"), dict)
+                c["has_diagnostics"] = ("diagnostics" in res) or (
+                    isinstance(res.get("structuredContent"), dict)
+                    and "diagnostics" in res["structuredContent"])
+                mid = res.get("model_id") or (res.get("structuredContent") or {}).get("model_id")
+                if isinstance(mid, str) and mid:
+                    model_id = mid
+                task = res.get("isError")
+                if task is True:
+                    c["ok"] = False
+            if isinstance(err, dict):
+                ecode = ((err.get("data") or {}).get("code")) or err.get("code")
+                errors.append({"code": ecode or "ONTO-MCP-NOCODE", "tool": tool,
+                               "message": _short(err.get("message"), 120)})
+                c["ok"] = False
+            calls.append(c)
+        # 非法输入之后连接必须还活着（03 §5.6：不抛裸异常）
+        resp = request({"method": "tools/list", "params": {}}, "alive")
+        alive_after_errors = isinstance(((resp or {}).get("result") or {}).get("tools"), list)
+    finally:
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except Exception:
+            proc.kill()
+    sbytes = len(json.dumps(schema_items, ensure_ascii=False).encode("utf-8")) if schema_items else 0
+    env = {"ok": not errors,
+           "data": {"tool_names": tool_names, "tool_count": len(tool_names),
+                    "schema_bytes": sbytes,
+                    # token 估算口径（03 §5.6 待补写）：ceil(字节/3)。
+                    # 对中文（3 字节/字≈1 token）是等值，对英文是**上界** ⇒ 偏严不偏松。
+                    "schema_tokens": (sbytes + 2) // 3,
+                    "calls": calls, "call_count": len(calls),
+                    "calls_ok": sum(1 for c in calls if c["ok"]),
+                    "calls_with_envelope": sum(1 for c in calls
+                                               if c.get("has_ok") and c.get("has_diagnostics")),
+                    "alive_after_errors": alive_after_errors,
+                    "notes": notes},
+           "diagnostics": errors,
+           "meta": {"tool": "onto", "harness": "acceptance-mcp-probe"}}
+    return Rec(["mcp"], REPO, 0, json.dumps(env, ensure_ascii=False), "")
+
+
+def chk_mcp_tools(ctx, step, rec, names_csv):
+    want = sorted(x.strip() for x in names_csv.split(",") if x.strip())
+    got = dig(rec.envelope or {}, "data.tool_names") or []
+    if got == want:
+        return True, "工具面恰为五个: %s" % got
+    return False, "工具面是 %s，规格要求恰为 %s（03 §5：五个）" % (got, want)
+
+
+def chk_mcp_budget(ctx, step, rec, limit):
+    t = dig(rec.envelope or {}, "data.schema_tokens")
+    b = dig(rec.envelope or {}, "data.schema_bytes")
+    if not _is_int(t) or not _is_int(b) or b == 0:
+        return False, "没观测到工具 schema 体量（bytes=%r tokens=%r）" % (b, t)
+    ok = t <= int(limit)
+    return ok, "五个工具 schema %d B ≈ %d tokens（上限 %s，口径 ceil(bytes/3) 上界）" % (b, t, limit)
+
+
+def chk_mcp_envelopes(ctx, step, rec, n):
+    n = int(n)
+    cnt = dig(rec.envelope or {}, "data.call_count")
+    ok_n = dig(rec.envelope or {}, "data.calls_with_envelope")
+    if cnt is None:
+        return False, "没有观测到任何工具调用"
+    if cnt != n:
+        return False, "实际发起了 %d 次工具调用（期望 %d）" % (cnt, n)
+    ok = ok_n == n
+    return ok, "%d/%d 次调用返回结构化信封（含 ok 与 diagnostics，03 §5.6）" % (ok_n, n)
+
+
+def chk_mcp_alive(ctx, step, rec):
+    v = dig(rec.envelope or {}, "data.alive_after_errors")
+    return (v is True), "非法输入之后 tools/list %s" % ("仍然可用（连接没崩）" if v is True else "失败")
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -591,6 +1174,26 @@ CHECKS = {
     "counts_equal": chk_counts_equal,
     "identity_equal": chk_identity_equal,
     "snapshots_isomorphic": chk_snapshots_isomorphic,
+    # ── P1（brief #213）新增判据 ──
+    "data_field": chk_data_field,
+    "no_error_diagnostics": chk_no_error_diagnostics,
+    "file_absent": chk_file_absent,
+    "sha_equal": chk_sha_equal,
+    "xml_parses": chk_xml_parses,
+    "file_text_clean": chk_file_text_clean,
+    "file_matches": chk_file_matches,
+    "rows_segments": chk_rows_segments,
+    "rows_relations": chk_rows_relations,
+    "rows_sorted": chk_rows_sorted,
+    "sql_ddl_safe": chk_sql_ddl_safe,
+    "bench_under": chk_bench_under,
+    "mcp_tools": chk_mcp_tools,
+    "mcp_budget": chk_mcp_budget,
+    "mcp_envelopes": chk_mcp_envelopes,
+    "mcp_alive": chk_mcp_alive,
+    "list_objects_have_fields": chk_list_objects_have_fields,
+    "list_objects_field_in": chk_list_objects_field_in,
+    "render_covers": chk_render_covers,
 }
 
 
@@ -609,6 +1212,8 @@ class Ctx(object):
         self.sha = {}
         self.emitted_codes = []
         self.records = []
+        self.bench = {}        # 步骤 id → {wall_ms, exit, ...}（AC-14 基准记录）
+        self.case_mod = None   # 当前用例模块（读 OVER_TARGET_REASONS）
 
     def expand(self, s):
         if not isinstance(s, str):
@@ -650,17 +1255,92 @@ def execute_step(ctx, step, rerun=False):
             raise NotRun("fixture 缺失: %s（tests/fixtures/** 属 @fixtures，不归检查器）" % fx)
     if step.get("needs_cmd") and not ctx.cmd_available(step["needs_cmd"]):
         raise NotRun("命令面不支持：%s（03 §2.1 未见入口）" % step["needs_cmd"])
+    # 生成式样本（AC-14 基准规模）：由本检查器确定性生成到 --root 之内，不入仓库。
+    if step.get("generate"):
+        return _run_generate(ctx, step)
+    # MCP 是 stdio 长连接：没有「一条命令一个退出码」，改成会话探针，汇总成合成信封。
+    if step.get("mcp"):
+        rec = mcp_session(ctx, step)
+        if not rerun:
+            ctx.records.append(rec)
+            ctx.emitted_codes.extend(diag_codes(rec.envelope or {}))
+        return rec
     # 裁决 14：--root 显式传入（03 §1.1 全局参数），绝不让"cwd 默认值"参与判定。
     # 用相对 REPO 的形式传，verdict 里就不会出现本机绝对路径（R4 跨机器可比）。
     argv = ["--root", ctx.root_rel] + resolve_argv(ctx, step)
     cwd = ctx.work if step.get("cwd") == "work" else os.path.join(REPO, step.get("cwd") or ".")
-    rec = run_cmd(ctx.binary, argv, cwd)
-    if looks_unsupported(rec):
-        raise NotRun("命令不支持：onto %s 返回用法错误（exit=2）" % " ".join(argv))
+    binary, wrapped = ctx.binary, argv
+    if step.get("sandbox_net") == "deny":
+        # AC-13 的「断网」：不靠口头声明，用 OS 沙箱真禁网。环境不支持 ⇒ NOT-RUN（不折算 PASS）。
+        sb = "/usr/bin/sandbox-exec"
+        if not (os.path.isfile(sb) and os.access(sb, os.X_OK)):
+            raise NotRun("本机没有 /usr/bin/sandbox-exec，无法在断网沙箱里取证")
+        binary = sb
+        wrapped = ["-p", "(version 1)(allow default)(deny network*)", ctx.binary] + argv
+    t0 = time.time()
+    rec = run_cmd(binary, wrapped, cwd)
+    rec.wall_ms = (time.time() - t0) * 1000.0
+    if looks_unsupported(rec, argv):
+        raise NotRun("命令面不支持：onto %s 返回用法错误（exit=2）" % " ".join(argv))
     if not rerun:
         ctx.records.append(rec)
         ctx.emitted_codes.extend(diag_codes(rec.envelope or {}))
     return rec
+
+
+# ── 确定性规模样本生成（AC-14） ──
+# 只写进 <root>/work/，不入仓库；内容只由参数决定（无时间/随机/绝对路径）。
+def _gen_layered_dsl(path, stations, devices, alarms, raises_total):
+    if devices <= 0 or alarms <= 0 or stations <= 0:
+        raise ValueError("规模参数必须为正")
+    per, extra = divmod(raises_total, devices)
+    if per + (1 if extra else 0) > alarms:
+        raise ValueError("raises 边数超过可分配的报警节点数（会产生重复引用）")
+    out = ["// AC-14 基准规模样本（由 tools/acceptance 确定性生成，不入仓库）",
+           "namespace pv", "",
+           "type Station {", "  code: string! @key", "  name: string!", "}", "",
+           "type Device {", "  sn: string! @key", "  station: Station!",
+           "  alarms: [Alarm]?", "}", "",
+           "type Alarm {", "  code: string! @key", "  level: int!", "}", "",
+           "relation located_at: Device -> Station { src: 1..1, dst: 0..* }",
+           "relation raises: Device -> Alarm { src: 0..*, dst: 0..* }", ""]
+    for i in range(stations):
+        out.append('entity S%05d: Station { code = "S-%05d" name = "station-%05d" }'
+                   % (i, i, i))
+    for i in range(alarms):
+        out.append('entity A%05d: Alarm { code = "A-%05d" level = %d }' % (i, i, i % 5))
+    for i in range(devices):
+        k = per + (1 if i < extra else 0)
+        refs = ", ".join("A%05d" % (((i * (per + 1)) + j) % alarms) for j in range(k))
+        out.append('entity D%05d: Device { sn = "D-%05d" station = S%05d alarms = [%s] }'
+                   % (i, i, i % stations, refs))
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(out) + "\n")
+    return {"nodes": stations + devices + alarms,
+            "edges": devices + raises_total,
+            "bytes": os.path.getsize(path)}
+
+
+SCALE_PRESETS = {
+    # 04 §9.2：校验/查询 = 1 万节点/5 万边；渲染 = 2000 节点/5000 边（渲染层硬上限 2000/5000）。
+    "scale-10k50k": dict(stations=1000, devices=3000, alarms=6000, raises_total=47000),
+    "scale-2k5k": dict(stations=200, devices=600, alarms=1200, raises_total=4400),
+}
+
+
+def _run_generate(ctx, step):
+    g = step["generate"]
+    preset = SCALE_PRESETS.get(g.get("kind"))
+    if preset is None:
+        raise NotRun("未知生成式样本 kind=%r（已知: %s）" % (g.get("kind"), sorted(SCALE_PRESETS)))
+    dest = ctx.expand(g.get("path") or "{work}/scale.onto")
+    parent = os.path.dirname(dest)
+    if parent and not os.path.isdir(parent):
+        os.makedirs(parent)
+    stats = _gen_layered_dsl(dest, **preset)
+    env = {"ok": True, "data": dict(stats, path=os.path.relpath(dest, REPO)),
+           "diagnostics": [], "meta": {"tool": "acceptance-generator"}}
+    return Rec(["generate", g.get("kind")], REPO, 0, json.dumps(env, ensure_ascii=False), "")
 
 
 def check_exit(step, rec):
@@ -686,6 +1366,7 @@ def check_exit(step, rec):
 
 def run_case(mod, ctx):
     ac = mod.AC
+    ctx.case_mod = mod
     result = {"ac": ac, "title": getattr(mod, "TITLE", ""), "spec": getattr(mod, "SPEC", ""),
               "fixtures": [], "steps": [], "verdict": PASS}
     # 工作根建在 --root 之内：target/acceptance/<ac>/，下分 work/ 存 fixture 副本与输出。
@@ -715,6 +1396,13 @@ def run_case(mod, ctx):
                 rec = execute_step(ctx, step)
                 sres["cmd"] = rec.cmd_str()
                 sres["exit"] = rec.exit
+                if rec.wall_ms is not None:
+                    sres["wall_ms"] = round(rec.wall_ms, 1)
+                    ctx.bench[step["id"]] = {"wall_ms": rec.wall_ms, "exit": rec.exit,
+                                             "cmd": rec.cmd_str()}
+                if step.get("bench"):
+                    ctx.bench[step["bench"]] = {"wall_ms": rec.wall_ms, "exit": rec.exit,
+                                               "cmd": rec.cmd_str()}
                 ok, detail = check_exit(step, rec)
                 sres["items"].append({"what": "exit", "ok": ok, "detail": detail})
                 for cap, paths in (step.get("capture") or {}).items():
@@ -906,6 +1594,7 @@ def main(argv):
     results = []
     for mod in mods:
         ctx.captures, ctx.sha, ctx.work, ctx.emitted_codes = {}, {}, None, []
+        # ctx.bench 跨用例累积（键带 AC 前缀，不会撞车）：AC-14 的记录要在全部用例跑完后落盘。
         try:
             results.append(run_case(mod, ctx))
         except Exception:
@@ -929,6 +1618,7 @@ def main(argv):
 
     if not selftest:
         write_verdicts(results, binary)
+        write_bench(results, ctx)
     else:
         print("\n[SELFTEST-ONLY] 本次喂的是测试替身（%s）：上面的 PASS/FAIL 只用于证明判据会红/会绿，"
               "\n                  一律不可作为项目证据，verdict 文件未写入。" % STUB_MARKER)
@@ -975,6 +1665,32 @@ def print_report(ctx, results, counts, mutation_note):
         print("结论: 无 FAIL，但 %d 条未观测到（未触发 ≠ 通过）。" % counts[NOTRUN])
     else:
         print("结论: 八条 P0 AC 全部 PASS（仍需 04 §十一 独立验收流程复跑）。")
+
+
+def write_bench(results, ctx):
+    """AC-14 的计时/内存记录。**唯一**显式声明为非确定性的产物：
+
+    报告与 `org/verdicts/AC-*.json` 承诺两次运行逐字节相同（R4）；计时逐次不同，
+    所以数字单独落盘到这个文件，不进报告、不进 verdict。判据文本（是否超限、超限理由）
+    仍在 verdict 里，温度由这个文件提供。
+    """
+    bench = getattr(ctx, "bench", None) or {}
+    acs = sorted(set(r["ac"] for r in results))
+    for ac in acs:
+        rows = dict((k, v) for k, v in bench.items() if re.match(r"^%s/S\d+$" % re.escape(ac), k))
+        if not rows:
+            continue
+        path = os.path.join(VERDICTS_DIR, "%s.bench.json" % ac)
+        payload = {
+            "ac": ac,
+            "binary": getattr(ctx, "binary", None),
+            "note": "计时随机器负载逐次不同，故与 verdict 分开落盘；判据不读本文件。",
+            "targets_ms": {"AC-14/S2": 2000, "AC-14/S3": 500, "AC-14/S5": 3000},
+            "steps": [{"label": k, "wall_ms": round(v["wall_ms"], 1), "exit": v["exit"],
+                       "cmd": v["cmd"]} for k, v in sorted(rows.items())],
+        }
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
 
 
 def write_verdicts(results, binary):

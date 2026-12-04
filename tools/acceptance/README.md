@@ -28,7 +28,11 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 
 1. `ontology` 二进制不存在（`ONTO_BIN` 未设置、PATH 无 `onto`、`target/{debug,release}/onto` 均缺失）；
 2. 该用例的前置 fixture 缺失（`tests/fixtures/**` 属 @fixtures，不归检查器）；
-3. 命令面不支持（`exit=2` 且 stderr 明说 unknown/unrecognized subcommand）。
+3. 命令面不支持（`exit=2` 且 stderr 明说 unknown/unrecognized **subcommand**，或明说某个
+   **开关**未知而我们确实传了它）。第二条是 P1 起加的：子命令在、某个开关没接线时 CLI 的现症是
+   `exit=2` + `未知参数 --view`（与「子命令不存在」是同一类事实）。判据收紧在两点上：
+   envelope 必须为空（输出能解析成信封还报 exit=2 仍判 FAIL），且报文必须**点名我们传过的那个开关**
+   （不然任何「用法错误」都能被洗成「没跑」）。
 
 第四条「判据需要规格里没有的命令入口」已删除：AC-07 曾因找 `import` / `inspect` 记 NOT-RUN，
 而 03 §2.1 已定「`eval` 按扩展名/内容自动识别 `.jsonld`」（裁决 12）——**规格有入口，是判据没跟上**。
@@ -47,13 +51,61 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 
 报告末尾**必须同时**打印 `PASS` / `FAIL` / `NOT-RUN` 三个计数（04 §十一 第 5 条）。
 
+## P1 九条 AC 的判据（brief #213）
+
+| AC | 用例 | 判据摘要 | 需要的机读形状 |
+|---|---|---|---|
+| AC-06 | `cases/ac06.py` | 行非空且每行含三类实体标识；每行 `relations` 为 n-1 跳关系标识；行序 = 按 ID 升序 | `data.rows[*].{段名}` + `rows[*].relations`（待 03 §5.4 补写） |
+| AC-08 | `cases/ac08.py` | DDL 被 sqlite3 建立体执行；`CREATE TABLE` 条数 == 建出表数；注入目标表不出现；表名整体双引号定界 | 无（文件字节 + sqlite3） |
+| AC-09 | `cases/ac09.py` | 两次渲染产物 sha256 相同；XML 可解析；无时间戳/UUID/PID/绝对路径 | 无（文件字节） |
+| AC-10 | `cases/ac10.py` | `changes[*]` 带 `{kind,id}`、kind ∈ added/removed/modified；冲突 exit=4 + `CONFLICT-001` + `conflicts[*].{path,base,ours,theirs}`；`--out` 不产出文件 | `data.changes` / `data.conflicts`（待 03 补写） |
+| AC-12 | `cases/ac12.py` | 工具面恰五个；schema ≤1500 tokens；5/5 次调用返回含 `ok`+`diagnostics` 的信封；非法输入报 `ONTO-MCP-001` 且连接不崩 | `tools/list` + `tools/call`（stdio JSON-RPC） |
+| AC-13 | `cases/ac13.py` | 断网沙箱里 eval/validate/export 均 exit=0；`--out ../../etc/passwd` ⇒ exit=5 + `ONTO-SEC-001` + 目标文件不存在 | 无（`sandbox-exec` 真禁网） |
+| AC-14 | `cases/ac14.py` | 1万/5万校验、三跳查询、2000/5000 渲染各自 exit=0 + 耗时记录；超 N-01（2s/500ms/3s）须在用例里写理由 | 无（计时）+ `data.stats` |
+| AC-16 | `cases/ac16.py` | 02 §9 整表 **13 行**逐行判「码 + 默认级别 + 退出码」；clean 样本 0 error；同输入两次 diagnostics 一致 | 无 |
+| AC-17 | `cases/ac17.py` | 五视图各两次 sha256 相同；XML 可解析；`stats.nodes>0`；instance 视图不得少于模型 entities/relations | `data.stats{nodes,edges,layers}`（待 03 补写） |
+
+新增断言（`CHECKS` 里都在，均只读结构化字段/文件字节，**不解析 message**）：
+
+`data_field` · `no_error_diagnostics` · `file_absent` · `sha_equal` · `xml_parses` ·
+`file_text_clean` · `file_matches` · `rows_segments` · `rows_relations` · `rows_sorted` ·
+`sql_ddl_safe` · `bench_under` · `mcp_tools` · `mcp_budget` · `mcp_envelopes` · `mcp_alive` ·
+`list_objects_have_fields` · `list_objects_field_in` · `render_covers`
+
+三条口径，写在这里是为了让评审能直接反驳：
+
+1. **`sha_equal` 不是 `sha_recorded`。** 后者比同一路径跨步骤（事务回滚），前者比**两个不同文件**
+   的字节；两侧都必须存在且非空，否则先红——「两个都不存在所以相等」是假绿。
+2. **`bench_under` 会真的红。** 04 §9.2 说「超限不是自动失败，但必须说明」，实现方式是：超限时去
+   用例模块的 `OVER_TARGET_REASONS` 里找理由，没写就 FAIL。理由写在用例文件里，评审看得见。
+   N-01 只在 **release** 构建上比对；debug 构建只记录不比对，且这句话会打印在证据里。
+3. **计时与判据文本分家。** AC-14 的毫秒数只写 `org/verdicts/AC-14.bench.json`
+   （**唯一**显式声明为非确定性的产物）；报告与 `org/verdicts/AC-*.json` 仍然两次运行逐字节相同（R4）。
+   判据文本（是否超限、超限理由）留在 verdict 里，数字由 bench 文件提供。
+4. **`mcp_*` 跑的是真会话。** MCP 是长连接 stdio 协议，没有「一条命令一个退出码」，所以检查器发
+   JSON-RPC（initialize → tools/list → tools/call），把结构化结果汇总成一个**与 03 §3.1 同形的合成信封**
+   （`meta.harness = acceptance-mcp-probe`），再交给同一套断言。合成信封是**观测记录**，不是被测实现的输出。
+   token 计量口径 = `ceil(utf8_bytes / 3)`：对中文等值、对英文是上界 ⇒ 偏严不偏松。
+
+### fixtures 契约（本目录消费、不生产）
+
+`tests/fixtures/**` 属 @fixtures，本目录只读。P1 额外需要的两个样本（已上板给 @fixtures/@lead）：
+
+| AC | 路径 | 契约 |
+|---|---|---|
+| AC-06 | `tests/fixtures/query/path-3hop.onto` | `Station -> Device -> Alarm` 至少 5 个实体、能查出**多行**（单行时「按 ID 排序」是恒真的空判据） |
+| AC-08 | `tests/fixtures/invalid/sql-malicious.onto` | 类型名同时含 `"`、`;`、`\`、SQL 关键字；payload 若被执行会建出 `pwned/students/victim/keep` 之一 |
+
+AC-12 的非法参数载荷**内联在用例里**（它们是 JSON 字面量，「非法」必须由构造保证，落到磁盘反而多一层失效依赖）。
+
 ## 目录
 
 ```
 tools/acceptance/
   run.sh                    入口（bash → check.py）
   check.py                  引擎：命令执行、信封解析、三态聚合、报告、verdict 落盘
-  cases/ac01.py … ac15.py   P0 八条 AC，每条一个用例脚本（声明式 STEPS）
+  cases/ac01.py … ac17.py   每条 AC 一个用例脚本（声明式 STEPS）
+                            P0 = 01/02/03/04/05/07/11/15；P1 = 06/08/09/10/12/13/14/16/17
   selftest/                 测试替身 + 自证变红脚本（不是被测实现）
   org-verdicts 输出         → ../../org/verdicts/AC-xx.json
 ```
