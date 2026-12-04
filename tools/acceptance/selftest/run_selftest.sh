@@ -14,6 +14,9 @@ repo="$(cd "${acc}/../.." && pwd)"
 stub="${here}/stub-onto.py"
 chmod +x "${stub}"
 fails=0
+# ⑳–㉓ 用：受控的 release/debug 形态替身与受控 BENCH.md（落在临时目录，不污染仓库）
+seltmp="$(mktemp -d "${TMPDIR:-/tmp}/onto-acc-selftest.XXXXXX")"
+trap 'rm -rf "${seltmp}"' EXIT
 
 run_case() { # $1=label $2=expect_grep $3..=args
   local label="$1" expect="$2"; shift 2
@@ -149,10 +152,89 @@ else
   sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
   fails=$((fails+1))
 fi
+echo "== ⑳ P1 控制组：AC-14 超限但 BENCH.md **已声明** ⇒ 必须 PASS，且必须打印一行醒目 WARN（实测/目标/倍数）"
+# release 形态的替身 + 受控 BENCH.md：数字来自真进程墙钟（ONTO_STUB_SLEEP_MS），不伪造 ctx.bench。
+sel_release="${seltmp}/release/onto"
+sel_debug="${seltmp}/debug/onto"
+mkdir -p "$(dirname "${sel_release}")" "$(dirname "${sel_debug}")"
+cp "${stub}" "${sel_release}"; cp "${stub}" "${sel_debug}"; chmod +x "${sel_release}" "${sel_debug}"
+cat > "${seltmp}/BENCH.declared.md" <<'MD'
+## 二、六组场景
+
+| # | 场景 | 判定 |
+|---|---|---|
+| 3 | 路径查询 | **超限 1.39×**（原因见 §五，目标未改） |
+
+## 五、超限项
+
+原因：冷加载占 81%。
+影响：每次 query 多付 0.57 s。
+后续处理：进程内复用图，压到 135 ms。
+MD
+cat > "${seltmp}/BENCH.undeclared.md" <<'MD'
+## 二、六组场景
+
+| # | 场景 | 判定 |
+|---|---|---|
+| 3 | 路径查询 | **PASS**（余量 3×） |
+MD
+cat > "${seltmp}/BENCH.incomplete.md" <<'MD'
+## 二、六组场景
+
+| # | 场景 | 判定 |
+|---|---|---|
+| 3 | 路径查询 | **超限 1.39×** |
+MD
+outp="$(ONTO_BIN="${sel_release}" ONTO_STUB_SLEEP_MS=700 ONTO_BENCH_MD="${seltmp}/BENCH.declared.md" \
+        python3 "${acc}/check.py" --case AC-14 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && grep -q "FAIL=0" <<<"${outp}" \
+   && grep -q "WARN ⚠ 超限但已按 04 §9.2 声明，判 PASS" <<<"${outp}" \
+   && grep -Eq "实测 [0-9]+\.[0-9] ms / 目标 500 ms = [0-9]+\.[0-9]{2}×" <<<"${outp}"; then
+  echo "  ok   超限且已声明 ⇒ PASS=1 FAIL=0 且打 WARN（实测/目标/倍数齐全）"
+else
+  echo "  RED  超限且已声明时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉑ P1 变红：AC-14 超限且 BENCH.md **未声明** ⇒ 必须 FAIL（不许靠沉默过关）"
+outp="$(ONTO_BIN="${sel_release}" ONTO_STUB_SLEEP_MS=700 ONTO_BENCH_MD="${seltmp}/BENCH.undeclared.md" \
+        python3 "${acc}/check.py" --case AC-14 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "超限且未按 04 §9.2 声明 ⇒ FAIL" <<<"${outp}" \
+   && grep -q "超限标记" <<<"${outp}" && ! grep -q "WARN ⚠" <<<"${outp}"; then
+  echo "  ok   超限未声明 ⇒ FAIL=1 exit=1（报「超限且未声明」+ 缺超限标记，且无 WARN）"
+else
+  echo "  RED  超限未声明时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉒ P1 变红：声明了「超限」但没写原因/影响/后续 ⇒ 必须 FAIL（声明不全也不算过）"
+outp="$(ONTO_BIN="${sel_release}" ONTO_STUB_SLEEP_MS=700 ONTO_BENCH_MD="${seltmp}/BENCH.incomplete.md" \
+        python3 "${acc}/check.py" --case AC-14 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "声明不全" <<<"${outp}" \
+   && grep -q "原因/归因" <<<"${outp}" && grep -q "后续处理" <<<"${outp}"; then
+  echo "  ok   声明不全 ⇒ FAIL=1 exit=1（缺原因/影响/后续均点名）"
+else
+  echo "  RED  声明不全时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉓ 控制组：**debug** 构建超限且未声明 ⇒ 只记录不比对（PASS，且不打 WARN）——现状保留"
+outp="$(ONTO_BIN="${sel_debug}" ONTO_STUB_SLEEP_MS=700 ONTO_BENCH_MD="${seltmp}/BENCH.undeclared.md" \
+        python3 "${acc}/check.py" --case AC-14 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && grep -q "非 release 构建：仅记录" <<<"${outp}" && ! grep -q "WARN ⚠" <<<"${outp}"; then
+  echo "  ok   debug 只记录 ⇒ PASS=1（报「非 release 构建：仅记录」，无 WARN）"
+else
+  echo "  RED  debug 口径判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
 
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"

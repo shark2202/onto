@@ -976,22 +976,122 @@ def chk_sql_ddl_safe(ctx, step, rec, path_tpl, expected_idents, forbidden_csv):
         _short(tabs, 300))
 
 
-# ── AC-14 基准记录：与 N-01 初定目标比较，超限必须写明理由 ──
+# ── AC-14 基准记录：与 N-01 初定目标比较；超限必须被**声明** ──
+#
+# 两处规格要同时满足（brief #261 的矛盾就在这里）：
+#   · 04 §十二：可用 = AC 全过；
+#   · 04 §9.2：超限**不是自动失败**，但必须在验收报告里说明原因、影响和后续处理。
+# 唯一自洽解：**超限必须被声明才算过，过的时候必须显式告警**（不许静默绿）。
+#
+#   · 未超限                 ⇒ PASS
+#   · 超限 + BENCH.md 已声明  ⇒ PASS **并打印醒目 WARN**（实测/目标/倍数）
+#   · 超限 + 未声明           ⇒ FAIL（不许靠沉默过关）
+#   · 非 release 构建         ⇒ 只记录、不比对（01 N-01 是参考机器 + release 上的目标）
+#
+# 「已声明」的机检口径 = BENCH.md（04 §9.2 要求的验收报告）里**对应组那一行**必须同时有：
+#   ① 超限标记：「超限」或「未达成」
+#   ② 原因/归因：该行本身，或该行指向的 §小节
+#   ③ 影响、后续处理：同上范围（04 §9.2 明写三项）
+# 行找不到 / 不唯一 / 标记不全 ⇒ FAIL —— 「没查到」绝不等于「合规」。
+
+BENCH_MD_DEFAULT = os.path.join(REPO, "BENCH.md")
+BENCH_OVER_MARKERS = ("超限", "未达成")
+BENCH_REASON_MARKERS = ("原因", "归因", "主因", "理由", "由于", "因为")
+BENCH_IMPACT_MARKERS = ("影响",)
+BENCH_FOLLOWUP_MARKERS = ("后续",)
+_CN_NUM = "一二三四五六七八九十"
+
+
+def bench_md_path():
+    """自测的唯一覆盖点：让 selftest 喂一份**受控的** BENCH.md（不改仓库里那份）。"""
+    return os.environ.get("ONTO_BENCH_MD") or BENCH_MD_DEFAULT
+
+
+def _md_sections(text):
+    """按二级标题切片：{'二': '…正文…'}。只认 ``## <中文序号>、…`` 这一种形态。"""
+    secs, cur, buf = {}, None, []
+    for line in text.splitlines():
+        m = re.match(r"^##\s+([%s]+)、" % _CN_NUM, line)
+        if m:
+            if cur is not None:
+                secs[cur] = "\n".join(buf)
+            cur, buf = m.group(1), [line]
+        elif cur is not None:
+            buf.append(line)
+    if cur is not None:
+        secs[cur] = "\n".join(buf)
+    return secs
+
+
+def _bench_md_row(text, group):
+    """§二 六组表里按组号取行：'| 3 |' 与 '| 3′ |' 不是同一行（按整格相等判，不用包含匹配）。"""
+    body = _md_sections(text).get("二")
+    if body is None:
+        return None, "BENCH.md 缺 §二 六组场景"
+    hits = []
+    for line in body.splitlines():
+        if not line.lstrip().startswith("|"):
+            continue
+        cells = [c.strip() for c in line.strip().strip("|").split("|")]
+        if cells and cells[0] == str(group):
+            hits.append((line, cells))
+    if not hits:
+        return None, "BENCH.md §二 找不到第 %s 组那一行" % group
+    if len(hits) > 1:
+        return None, "BENCH.md §二 第 %s 组出现 %d 行（声明位置不唯一）" % (group, len(hits))
+    return hits[0], None
+
+
+def bench_md_declaration(group, label):
+    """机检「超限已被声明」。返回 (ok, detail)；detail **不含计时数字**（报告确定性）。"""
+    path = bench_md_path()
+    try:
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError as e:
+        return False, "BENCH.md 不可读（%s: %s）⇒ 超限无法机检" % (path, e.strerror or e)
+    row, why_not = _bench_md_row(text, group)
+    if row is None:
+        return False, why_not + " ⇒ 超限没有声明位置"
+    line, _cells = row
+    secs = _md_sections(text)
+    # 该行可以只说「原因见 §五」——把指向的小节一起纳入检索范围（不扩大严格度，指的就是报告本身）
+    scope = [line]
+    refs = re.findall(r"§\s*([%s]+)" % _CN_NUM, line)
+    for r in refs:
+        if r in secs:
+            scope.append(secs[r])
+    blob = "\n".join(scope)
+    missing = []
+    if not any(m in line for m in BENCH_OVER_MARKERS):
+        missing.append("超限标记（超限/未达成）")
+    if not any(m in blob for m in BENCH_REASON_MARKERS):
+        missing.append("原因/归因")
+    if not any(m in blob for m in BENCH_IMPACT_MARKERS):
+        missing.append("影响")
+    if not any(m in blob for m in BENCH_FOLLOWUP_MARKERS):
+        missing.append("后续处理")
+    where = "BENCH.md §二 第 %s 组%s" % (group, "" if not refs else "（含 §%s）" % "/§".join(refs))
+    if missing:
+        return False, "%s 声明不全，缺 %s" % (where, "、".join(missing))
+    return True, where
+
+
+def bench_over_warn(label, ms, target, where):
+    """超限被声明 ⇒ 判 PASS，但**必须**有一行醒目告警（实测/目标/倍数），不许静默绿。"""
+    return ("WARN ⚠ 超限但已按 04 §9.2 声明，判 PASS（目标未改）: %s 实测 %.1f ms / 目标 %.0f ms = %.2f×"
+            " —— 声明位置 %s" % (label, ms, target, ms / target, where))
+
 
 def chk_bench_under(ctx, step, rec, label, target_ms):
-    """04 §9.2 + 01 N-01：超限**不是**自动失败，但必须说明。
-
-    实现方式：超限时去用例模块的 `OVER_TARGET_REASONS` 里找理由。
-      · 写在里面 ⇒ 本项算 PASS，理由进 verdict（「已说明」是可机检的）；
-      · 没写 ⇒ FAIL（不许静默超限——04 §9.2 末句「不得静默修改目标」的反向门）。
-    """
+    """04 §9.2 + 01 N-01 + 04 §十二：超限不自动失败，但**必须被声明**，且过的时候必须告警。"""
     b = ctx.bench.get(label)
     if not isinstance(b, dict) or b.get("wall_ms") is None:
         return False, "没有 %r 的计时记录（上一步真跑过才有数）" % label
     ms = b["wall_ms"]
     target = float(target_ms)
-    # 毫秒数只写进 org/verdicts/<AC>.bench.json：报告与 verdict 必须两次运行逐字节相同（R4），
-    # 而计时天然逐次不同，所以数字与「判据文本」分家。
+    # 毫秒数只写进 org/verdicts/<AC>.bench.json（以及超限时那一行 WARN）：verdict 必须两次运行
+    # 逐字节相同（R4），而计时天然逐次不同，所以判据文本与数字分家。
     where = "%s 对 N-01 目标 %.0f ms（数字见 %s.bench.json）" % (label, target, ctx.case_mod.AC)
     if b.get("exit") not in (0,):
         return False, "%s（该步 exit=%s，不是有效样本）" % (where, b.get("exit"))
@@ -1001,10 +1101,14 @@ def chk_bench_under(ctx, step, rec, label, target_ms):
     # 只记录不比对（**写在证据里**，不是静默跳过）。
     if "/release/" not in (ctx.binary or ""):
         return True, where + "（非 release 构建：仅记录，不参与 N-01 比对；复跑用 target/release/onto）"
-    why = (getattr(ctx.case_mod, "OVER_TARGET_REASONS", {}) or {}).get(label)
-    if why:
-        return True, where + "（超限已说明: %s）" % why
-    return False, where + "（超限但用例未写理由 ⇒ 静默超限不算记录）"
+    group = (getattr(ctx.case_mod, "BENCH_MD_GROUPS", {}) or {}).get(label)
+    if group is None:
+        return False, where + "（超限但用例没写这一步对应 BENCH.md 哪一组 ⇒ 声明无法机检）"
+    ok, detail = bench_md_declaration(group, label)
+    if not ok:
+        return False, where + "（超限且未按 04 §9.2 声明 ⇒ FAIL: %s）" % detail
+    ctx.warnings.append(bench_over_warn(label, ms, target, detail))
+    return True, where + "（超限已声明，判 PASS 并告警；%s）" % detail
 
 
 # ── AC-12 MCP：stdio 会话的机读汇总 ──
@@ -1254,7 +1358,8 @@ class Ctx(object):
         self.emitted_codes = []
         self.records = []
         self.bench = {}        # 步骤 id → {wall_ms, exit, ...}（AC-14 基准记录）
-        self.case_mod = None   # 当前用例模块（读 OVER_TARGET_REASONS）
+        self.case_mod = None   # 当前用例模块（读 BENCH_MD_GROUPS）
+        self.warnings = []     # 本轮用例的醒目告警（超限已声明）；每条用例跑完挂到结果上
 
     def expand(self, s):
         if not isinstance(s, str):
@@ -1635,14 +1740,16 @@ def main(argv):
     results = []
     for mod in mods:
         ctx.captures, ctx.sha, ctx.work, ctx.emitted_codes = {}, {}, None, []
+        ctx.warnings = []
         # ctx.bench 跨用例累积（键带 AC 前缀，不会撞车）：AC-14 的记录要在全部用例跑完后落盘。
         try:
-            results.append(run_case(mod, ctx))
+            r = run_case(mod, ctx)
         except Exception:
-            results.append({"ac": mod.AC, "title": getattr(mod, "TITLE", ""),
-                            "spec": getattr(mod, "SPEC", ""), "steps": [],
-                            "verdict": FAIL,
-                            "steps_err": traceback.format_exc()})
+            r = {"ac": mod.AC, "title": getattr(mod, "TITLE", ""),
+                 "spec": getattr(mod, "SPEC", ""), "steps": [],
+                 "verdict": FAIL, "steps_err": traceback.format_exc()}
+        r["warnings"] = list(ctx.warnings)
+        results.append(r)
 
     counts = {PASS: 0, FAIL: 0, NOTRUN: 0}
     for r in results:
@@ -1651,7 +1758,8 @@ def main(argv):
     if json_out:
         print(json.dumps({"binary": binary, "selftest": selftest, "mutation": mutation_note,
                           "counts": {PASS: counts[PASS], FAIL: counts[FAIL], "NOT-RUN": counts[NOTRUN]},
-                          "results": [{"ac": r["ac"], "verdict": r["verdict"], "steps": r["steps"]}
+                          "results": [{"ac": r["ac"], "verdict": r["verdict"], "steps": r["steps"],
+                                       "warnings": r.get("warnings") or []}
                                       for r in results]},
                          ensure_ascii=False, indent=2))
     else:
@@ -1696,6 +1804,12 @@ def print_report(ctx, results, counts, mutation_note):
                 mark = "ok  " if it["ok"] else ("--  " if s["status"] == NOTRUN else "红  ")
                 print("      %s %s: %s" % (mark, it["what"], it["detail"]))
         print("   => %s" % r["verdict"])
+        print("")
+    warns = [(r["ac"], w) for r in results for w in (r.get("warnings") or [])]
+    if warns:
+        print("── 超限告警（已按 04 §9.2 声明 ⇒ 判 PASS，目标未改）" + "─" * 12)
+        for ac, w in warns:
+            print("   [%s] %s" % (ac, w))
         print("")
     print("── 汇总 " + "─" * 40)
     print("PASS=%d  FAIL=%d  NOT-RUN=%d" % (counts[PASS], counts[FAIL], counts[NOTRUN]))
