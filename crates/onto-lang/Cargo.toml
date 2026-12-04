@@ -2,5 +2,11 @@
 name = "onto-lang"
 version.workspace = true
 edition.workspace = true
+description = "onto 语言前端：lexer、parser、resolver、typecheck（02-设计.md §4）"
 
 [dependencies]
+onto-core = { path = "../onto-core" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
