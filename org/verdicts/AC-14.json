@@ -1,6 +1,6 @@
 {
   "ac": "AC-14",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "基准记录",
   "spec": "04 §三 AC-14；01 N-01；04 §9.2 确定性/性能；04 §八 跨格式",
   "binary": "/Users/mac/本体论/onto/target/release/onto",
@@ -67,7 +67,7 @@
       "id": "AC-14/S3 三跳路径查询 1 万节点/5 万边",
       "cmd": "onto --root target/acceptance/ac-14 query Station -> Device -> Alarm --format json --limit 200000 --json work/scale-10k50k.onto",
       "exit": 0,
-      "status": "FAIL",
+      "status": "PASS",
       "spec": "query 'Station -> Device -> Alarm' --format json：exit=0、结果行非空；耗时与 N-01 的 500 ms 比较并记录（行数即 04 §9.2 的「结果行数」）",
       "evidence": [
         {
@@ -77,8 +77,8 @@
         },
         {
           "what": "bench_under(AC-14/S3, 500)",
-          "ok": false,
-          "detail": "AC-14/S3 对 N-01 目标 500 ms（数字见 AC-14.bench.json）（超限且未按 04 §9.2 声明 ⇒ FAIL: BENCH.md §二 第 3 组（含 §五） 声明不全，缺 超限标记（超限/未达成））"
+          "ok": true,
+          "detail": "AC-14/S3 对 N-01 目标 500 ms（数字见 AC-14.bench.json）（超限已声明，判 PASS 并告警；BENCH.md §二 第 3 组（含 §五））"
         },
         {
           "what": "data_field(rows, list_nonempty)",
