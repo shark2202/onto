@@ -70,7 +70,7 @@ ERKE 是方法，`onto` 是工具。ERKE 里的本体、规则、证据、冲突
 | 项 | 现状 |
 |---|---|
 | crate | `onto-core`（schema/graph/version/store/tx/constraints/evidence/query/diff/lint/diagnostics）、`onto-lang`（lexer/parser/resolver/typecheck/lower）、`onto-export`（jsonld/shacl/jsonschema/sql/turtle/ntriples）、`onto-render`（五视图 + OWL 类层次/属性矩阵）、**`onto-owl`**（OWL 2 读写、结构校验、profile 判定）、`onto-cli`、`onto-mcp` |
-| 规模 | `cargo test --workspace` = **426 passed / 0 failed** |
+| 规模 | `cargo test --workspace` = **441 passed / 0 failed** |
 | 独立验收 | `bash tools/acceptance/run.sh` → **PASS=20 / FAIL=1**（P0 8/0/0、P1 8/1/0、新增 3/0/0、P2 1/0/0）。唯一红是 **AC-12**：它硬编码"恰为五个 MCP 工具"，而 `03 §5` 已定义 12 个（缺陷 #23，正在改为从规格反解）。**口径：必须用 release 二进制**（`cargo build --release`），旧的 release 会假红（缺陷 #20）。`04` 定义 **32 条** AC，当前只有 **20 个**用例文件——**缺的 13 条（AC-18、AC-22～AC-32）尚未出现在报告里**，已作为缺陷 #19 派工（覆盖率自检必须让缺用例的 AC 以 NOT-RUN 现身） |
 | P0 / P1 | 判据**全部通过**（P0 八条 + P1 九条，逐条证据见 `04 §12.1`/`§12.2`）；唯一红是 AC-08/S3-S4 的**观测差异**（手工复跑 rc=0，已交 owner 排查，见看板 #319） |
 | OWL 2 | **可编辑、可校验、可交换**：`onto-owl` 提供结构模型（12 种类表达式 / 28 种公理）、RDF/XML + Turtle + Functional 三通路、DL 结构校验 5 类、profile 语法判定。**不做推理**（NG-01） |
