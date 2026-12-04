@@ -1,0 +1,13 @@
+// AC-16 行1/13「孤立实体」→ ONTO-LINT-001（默认 warning）。
+// 反例构造：ST2 不在任何关系里、也没有被任何引用型字段指向。
+// 隔离：两实体必填字段齐全，不触发 TYPE-001；键唯一，不触发 KEY-001。
+// 状态：未验证 —— onto-core/src/lint 仍是占位模块（只有一个 doc 注释）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity ST2: Station { code = "ST-002" name = "孤岛站" }

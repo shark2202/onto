@@ -2,6 +2,9 @@
 // 用途：AC-06 查询 `Station -> Device -> Alarm`、AC-07 导出 JSON-LD 后同构回读、
 //       AC-09/AC-17 两次渲染字节一致。
 // 确定性：无时间戳、无随机 ID、无绝对路径；名字里带引号（AC-07 要求不被破坏）。
+// 关系方向：Alarm 挂在 Device 上，所以引用型字段是 Device.alarms（出边 Device -> Alarm）；
+//           反过来写 Alarm.device 会降不出 raises 边（Q-12(k) 有损并报 LINT-008）。
+// 状态：verified —— 前端/约束/证据三层 0 条 error/warning，JSON-LD 往返同构。
 namespace pv
 
 enum DeviceKind { INVERTER, METER, WEATHER }
@@ -17,11 +20,11 @@ type Device {
   kind: DeviceKind!
   station: Station!
   capacity: decimal? @unit("kW")
+  alarms: [Alarm]?
 }
 
 type Alarm {
   code: string! @key
-  device: Device!
   level: int!
   message: string?
 }
@@ -29,9 +32,6 @@ type Alarm {
 relation located_at: Device -> Station { src: 1..1, dst: 0..* }
 relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
 
-constraint station_required on Device { require station }
-constraint unique_sn on Device { unique sn }
-
 entity ST1: Station { code = "ST-001" name = "海翼 \"光伏\" 电站" province = "福建" }
-entity D1: Device { sn = "INV-001" kind = INVERTER station = ST1 capacity = 100.0 }
-entity A1: Alarm { code = "AL-001" device = D1 level = 2 message = "直流过压" }
+entity D1: Device { sn = "INV-001" kind = INVERTER station = ST1 capacity = 100.0 alarms = [A1] }
+entity A1: Alarm { code = "AL-001" level = 2 message = "直流过压" }

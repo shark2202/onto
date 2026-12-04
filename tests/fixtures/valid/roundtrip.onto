@@ -1,0 +1,27 @@
+// AC-07 往返回读样本（专用）：语法与类型都合法，且只含 JSON-LD 能无损表达的结构。
+// 覆盖：命名空间、enum、@key、必填/可选字段、@unit、关系声明、关系实例。
+// 期望：export_jsonld → import_jsonld 后 Graph 全等（节点/边/标识/属性值一致），
+//       且两份导出字节相同（确定性）。
+// 状态：verified —— onto-export::jsonld 实跑 同构=true、字节稳定=true、2 实体 1 关系。
+// 隔离：不写 constraint（v1 的 require/unique 谓词有 params 契约缺陷，见看板 note），
+//       不写 assert（当前被丢弃），保证「0 条还原差异」不被别的问题掩盖。
+namespace rt
+
+enum Level { LOW, HIGH }
+
+type Site {
+  code: string! @key
+  name: string!
+}
+
+type Sensor {
+  sn: string! @key
+  level: Level!
+  site: Site!
+  gain: decimal? @unit("dB")
+}
+
+relation mounted_on: Sensor -> Site { src: 1..1, dst: 0..* }
+
+entity SI1: Site { code = "S-1" name = "一号站" }
+entity SE1: Sensor { sn = "SN-1" level = HIGH site = SI1 gain = 2.50 }

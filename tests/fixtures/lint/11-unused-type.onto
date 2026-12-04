@@ -1,0 +1,17 @@
+// AC-16 行11/13「未使用类型」→ ONTO-LINT-006（默认 info）。
+// 反例构造：Meter 声明后从未实例化、也没有任何引用型字段指向它。
+// 隔离：Station 已被 ST1 实例化（不会替代地命中 LINT-001）；无关系声明。
+// 状态：未验证 —— lint 模块占位。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Meter {
+  id: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }

@@ -1,0 +1,18 @@
+// AC-16 行9/13「冲突主张」→ ONTO-LINT-004（默认 warning）。
+// 期望反例：同一主体/谓词在同一有效期内有不同值 —— A1 与 A2 对 Station.name
+//           给出两个不同值。
+// 状态：未验证 —— (a) lint 模块占位；(b) main 上 to_graph 整体丢弃 assert 声明
+//       （Q-12(c)，看板 #74 已裁决改为落 Graph.assertions，等 @lang 降级）；
+//       (c) 「同一有效期内」还需要业务时间，DSL 目前无法表达。
+// 隔离：实体键唯一、绝不声明关系，故不触发 REF/CARD/KEY。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+
+assert A1: Station.name = "海翼光伏" @status("supported")
+assert A2: Station.name = "鹭岛储能" @status("supported")

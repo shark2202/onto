@@ -1,0 +1,13 @@
+// AC-16 行6/13（跨族）「重复键」→ ONTO-KEY-001（默认 error）。
+// 反例构造：同一类型下两条实体共用 @key 值 "ST-001"，稳定标识相同。
+// 隔离：无关系声明（无 CARD-001）；无引用型字段（无 REF-001）。
+// 状态：verified —— to_graph 加入重复标识时实跑报出，subject=pv:Station/ST-001。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity ST2: Station { code = "ST-001" name = "重复键样本" }

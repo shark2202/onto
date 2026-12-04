@@ -1,5 +1,7 @@
 // AC-01 反例：最后一个 type 体缺少 `}`，直到文件结束仍未闭合。
 // 期望：ONTO-PARSE-001（error），诊断带文件名 + 行号 + 列号（指向 EOF 处）。
+// 状态：verified —— 前端词法/语法层实跑报出 1 条，span=parse-error.onto:19:1，有 hint。
+// 已知不便（@lang 待改，见看板 #65(5)）：定位落在 EOF 而非开括号行。
 namespace pv
 
 enum DeviceKind { INVERTER, METER, WEATHER }

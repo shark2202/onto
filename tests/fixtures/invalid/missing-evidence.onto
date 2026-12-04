@@ -1,6 +1,9 @@
 // AC-05 反例（红）：断言 A1 的状态为 verified，但没有 @evidence —— 缺证据。
 // 期望：ONTO-EVID-001（error），subject 指向断言 A1。
-// 对照：tests/fixtures/valid/evidence-ok.onto 是同一断言补上 @evidence 后的绿样本。
+// 对照：valid/assertions.onto 是同一断言补上 @evidence 后的绿样本。
+// 状态：未验证 —— main 上 to_graph 整体丢弃 assert 声明（Q-12(c)），
+//       看板 #74 已裁决改为落 Graph.assertions，等 @lang 降级后本文件才可证红。
+//       同一判据的可跑形态见 invalid/missing-evidence-entity.onto（verified）。
 namespace pv
 
 type Station {

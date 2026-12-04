@@ -1,0 +1,14 @@
+// AC-16 行7/13（跨族）「证据缺失」→ ONTO-EVID-001（默认 error）。
+// 反例构造：ST1 的状态为 verified，但没有 @evidence 引用。
+// 隔离：必填字段齐全（无 TYPE-001）；无关系（无 CARD-001）；键唯一（无 KEY-001）。
+// 状态：verified —— evidence::check_evidence 实跑报出，subject+span+hint 齐备。
+// 注：本文件用「实体状态为 verified」这一形态，因为 v1 的 check_evidence 只消费
+//     Graph.entities；断言形态见 invalid/missing-evidence.onto（current 未验证）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" } @status("verified")

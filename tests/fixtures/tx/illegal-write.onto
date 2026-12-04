@@ -1,7 +1,9 @@
 // AC-11 反例载荷：要写进事务的「非法数据」。事务必须拒绝提交并回滚。
-// 两处非法：
+// 两处非法（且只有这两处）：
 //   (1) ST9B 的 code 又是 "ST-001" —— 同一类型下键重复，稳定标识冲突（ONTO-KEY-001）；
 //   (2) D2 的 station 指向不存在的 ST9 —— 悬空引用（ONTO-REF-001）。
+// 隔离：located_at 的 src 取 0..1 —— 悬空目标降不出关系实例，若写 1..1 会顺带报
+//       ONTO-CARD-001（下限未满足），把单点缺陷变成三点。
 namespace pv
 
 type Station {
@@ -14,7 +16,7 @@ type Device {
   station: Station!
 }
 
-relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation located_at: Device -> Station { src: 0..1, dst: 0..* }
 
 // 事务前已有的数据（与 tx/snapshot-base.onto 一致）。
 entity ST1: Station { code = "ST-001" name = "海翼光伏" }

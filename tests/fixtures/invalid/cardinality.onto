@@ -1,6 +1,7 @@
 // AC-03 反例：一对一关系 serves 两端都是 1..1，但 D1 有两个目标、ST1 被两个源指向。
 // 期望：ONTO-CARD-001（error），列出冲突实例（serves/D1/ST1/ST2）与基数要求（src 1..1）。
 // 注：关系实例由 ref 类型字段降到图（`stations: [Station]` → serves 边）。
+// 状态：verified —— constraints::check_cardinality 实跑报出，subject+span+hint 齐备。
 namespace pv
 
 type Station {
