@@ -7,7 +7,7 @@
 ## 复跑
 
 ```bash
-bash tools/acceptance/run.sh                # P0 八条 AC 全跑
+bash tools/acceptance/run.sh                # 全部 AC 全跑（P0 8 + P1 9 + 新增 3 = 20）
 bash tools/acceptance/run.sh --case AC-01   # 只跑一条
 bash tools/acceptance/run.sh --json         # 机器可读
 bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门槛）
@@ -96,12 +96,15 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 > 判据强度不降（差的只是手段）：自证 `⑰/⑱/⑲` 三组证明它既会绿（正确转义）也会红（注入被执行 /
 > 恶意名被截断），后者正是旧正则的失效形态。
 
-新增断言（`CHECKS` 里都在，均只读结构化字段/文件字节，**不解析 message**）：
+新增断言（`CHECKS` 里都在。P1 那批只读结构化字段/文件字节，**不解析 message**；
+约束谓词那批（brief #266）新增的 `diag_message` 是唯一会读 `message` 的断言 ——
+它只认**稳定 token**（标识符/数值）且按边界匹配，不解析措辞；理由与边界见下一节）：
 
 `data_field` · `no_error_diagnostics` · `file_absent` · `sha_equal` · `xml_parses` ·
 `file_text_clean` · `file_matches` · `rows_segments` · `rows_relations` · `rows_sorted` ·
 `sql_ddl_safe` · `bench_under` · `mcp_tools` · `mcp_budget` · `mcp_envelopes` · `mcp_alive` ·
-`list_objects_have_fields` · `list_objects_field_in` · `render_covers`
+`list_objects_have_fields` · `list_objects_field_in` · `render_covers` ·
+`diag_message` · `error_codes_subset_of`
 
 三条口径，写在这里是为了让评审能直接反驳：
 
@@ -129,6 +132,50 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
    （`meta.harness = acceptance-mcp-probe`），再交给同一套断言。合成信封是**观测记录**，不是被测实现的输出。
    token 计量口径 = `ceil(utf8_bytes / 3)`：对中文等值、对英文是上界 ⇒ 偏严不偏松。
 
+## 新增三条 AC：约束谓词（brief #266，04 §三 AC-19/20/21）
+
+v1 的 17 条 AC 全绿，但**约束谓词的语义没有一条 AC 覆盖** —— 这是「绿得可疑」的唯一来源。
+实测里 `require` 曾在合法模型上恒定假报 error，抓它的是成员与手工探针，不是门禁。
+本波把「能红且实现正确」的三个谓词补成用例（02 §4.2 + 05 Q-18）：
+
+| AC | 用例 | 判据（04 §三 原文） | 机读形状 |
+|---|---|---|---|
+| AC-19 | `cases/ac19.py` | 退出码 1；`ONTO-TYPE-001`(error)；`subject` 指该实体；message 含**约束名与字段名** | `diag_message{subject, ids}` |
+| AC-20 | `cases/ac20.py` | 退出码 1；`ONTO-KEY-001`(error)；message 列出**两个**冲突实体标识与**相同取值** | `diag_message{subject∈{两个}, ids=[两个标识 + 取值]}`，三者必须同一条 message |
+| AC-21 | `cases/ac21.py` | 退出码 1；`ONTO-TYPE-001`(error)；message 写明**上/下界与实际值** | `diag_message{subject, numbers:[实际值], any_numbers:[边界值]}` × 两条 + `union_numbers:[两侧边界]` |
+
+**`v1 不开` 的四个谓词（`enum`/`regex`/`no_overlap`/`disjoint`）没有 AC** —— 它们「不能红」，
+按 02 §4.2 / 05 Q-18 记「不出现」而**不是**「未观测」；它们的证据在 AC-16 的 `code_absent` 与
+`02 §4.2` 的登记，不在这里自造用例。这也是本波只补三条、而不是七条的原因。
+
+### 新断言 `diag_message` 的口径（为什么不是 `needle in message`）
+
+04 §三 对这三条只要求「message 里写出什么」，规格没有结构化字段（不像 AC-04 有 `| path=` 机读尾缀）。
+所以判据落在**稳定 token** 上：标识符（`must_have_capacity`、`ST-001`）与数值字面量（`150`、`-5`、`0`）。
+
+1. **标识符按边界匹配**：前后不得紧邻 `[A-Za-z0-9_]`。AC-19 的字段名 `capacity` 是约束名
+   `must_have_capacity` 的**子串** —— 用 `in` 会把「只报了约束名、没报字段名」判成绿（空对空）。
+   自证 ㉘ 就是这个形态：替身只报约束名时，AC-19 必须红。
+2. **数值按数值比较**（`Decimal`）：`150` 与 `150.0` 等价；粘在标识符里的数字（`INV-001` 的 `001`）
+   不算数值 token。
+3. **同一条 message**（`ids`/`numbers`/`any_numbers`）与**跨诊断并集**（`union_ids`/`union_numbers`）分开写：
+   AC-20 要求两个冲突标识出现在**同一条**里（「两条各报一个」丢掉了「谁和谁冲突」这件事）；
+   AC-21 要求两个边界值都出现（可以各在一条），但**每个越界实体那条必须带它自己的实际值**
+   与**它越过的那个边界值**。
+4. **只卡 error 级码集合**（`error_codes_subset_of`）：03 §2.3 的退出码 1 由 error 决定；
+   用「多一条 warning」判人红是过严，反过来也不许因此判绿（`code_present` 另行要求目标码出现）。
+
+**自陈边界（这条判不了什么）：**
+
+- 判不了「大于 / 小于 / 超出上界」这类**措辞方向** —— 那需要实现给出机读尾缀（像 AC-04 的 `| path=`）。
+  AC-21 的方向是靠「哪个边界值与该实体的哪一侧越界配对」固定下来的（`BOUND_CASES` 表与此对应），
+  不是从文字里读。**待补的机读形状已作为缺陷候选上报**（见 handoff），不在这里假装判过。
+- 判不了 hint 内容（04 §三 没有这项要求；造了就是自造判据）。
+- 判不了「多个冲突对的合并策略」：AC-20 的 fixture 只有一个冲突对。
+
+**依赖提醒：** 三条用例消费 `tests/fixtures/invalid/{require,unique,range}.onto`（@fixtures #265 交付）。
+样本未合入时这三条按 `NOT-RUN`（缺 fixture）计，退出码 3 —— **不折算 PASS**。
+
 ### fixtures 契约（本目录消费、不生产）
 
 `tests/fixtures/**` 属 @fixtures，本目录只读。**路径一律以 `tests/fixtures/README.md` 的取材表为准**
@@ -149,8 +196,12 @@ AC-12 的非法参数载荷**内联在用例里**（它们是 JSON 字面量，�
 tools/acceptance/
   run.sh                    入口（bash → check.py）
   check.py                  引擎：命令执行、信封解析、三态聚合、报告、verdict 落盘
-  cases/ac01.py … ac17.py   每条 AC 一个用例脚本（声明式 STEPS）
+  cases/ac01.py … ac21.py   每条 AC 一个用例脚本（声明式 STEPS）
                             P0 = 01/02/03/04/05/07/11/15；P1 = 06/08/09/10/12/13/14/16/17
+                            新增（约束谓词，brief #266）= 19/20/21
+                            分组常量在 check.py 的 P0_SET / P1_SET / NEW_SET，报告末尾打印
+                            「分组三态（PASS/FAIL/NOT-RUN）: P0 x/y/z | P1 x/y/z | 新增 x/y/z」
+                            —— 总数变绿不得掩盖单条失守。
   selftest/                 测试替身 + 自证变红脚本（不是被测实现）
   org-verdicts 输出         → ../../org/verdicts/AC-xx.json
 ```

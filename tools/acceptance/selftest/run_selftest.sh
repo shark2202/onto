@@ -7,6 +7,9 @@
 #       ⑤ AC-05 控制组（subject 非空 + span 落断言行）⇒ 必须 PASS
 #       ⑥ 替身带 03 §3.2 机读尾缀                      ⇒ AC-04 必须 PASS
 #       ⑦ 替身缺机读尾缀                              ⇒ AC-04 必须 FAIL（只认尾缀，不解析自由文本）
+#       ⑧–㉓ P1/基准/安全/渲染…（每组一行，见下方）
+#       ㉔–㉚ 约束谓词（brief #266）：3 控制组 + 改期望码 + 改期望退出码 + 缺冲突标识
+#              + 缺字段名（只报约束名、靠子串蒙混）+ 缺边界值 + 分组三态行必须打印
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 acc="$(cd "${here}/.." && pwd)"
@@ -233,8 +236,61 @@ else
 fi
 
 echo
+echo "== ㉔ 新增控制组：替身三约束谓词罐头 ⇒ AC-19/20/21 各自必须 PASS（证明判据不是天生红）"
+run_case "AC-19 控制组" "PASS=1" --case AC-19
+run_case "AC-20 控制组" "PASS=1" --case AC-20
+run_case "AC-21 控制组" "PASS=1" --case AC-21
+
+echo "== ㉕ 新增变红：AC-19 期望码改错 ⇒ 必须 FAIL（改期望码）"
+run_case "AC-19 诊断码突变" "FAIL=1" --case AC-19 --mutate 'AC-19:codes_present=ONTO-TYPE-999'
+
+echo "== ㉖ 新增变红：AC-19 期望退出码 1 → 0 ⇒ 必须 FAIL（改期望退出码）"
+run_case "AC-19 exit 突变" "FAIL=1" --case AC-19 --mutate 'AC-19:exit=eq:0'
+
+echo "== ㉗ 新增变红：unique 只列一个冲突实体 ⇒ AC-20 必须 FAIL 且点名缺哪个标识（去掉冲突标识）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_CONSTRAINT_DROP_ID=1 python3 "${acc}/check.py" --case AC-20 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "标识符 'ST-002' 不在 message 里" <<<"${outp}"; then
+  echo "  ok   只列一个冲突实体 ⇒ FAIL=1 exit=1（点名缺 ST-002）"
+else
+  echo "  RED  去掉冲突标识时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉘ 新增变红：require 只报约束名、不报字段名 ⇒ AC-19 必须 FAIL（字段名不得靠约束名子串蒙混）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_CONSTRAINT_DROP_FIELD=1 python3 "${acc}/check.py" --case AC-19 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "标识符 'capacity' 不在 message 里" <<<"${outp}"; then
+  echo "  ok   只报约束名 ⇒ FAIL=1 exit=1（报 capacity 不在 message 里）"
+else
+  echo "  RED  字段名缺失时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉙ 新增变红：range 只写实际值、不写边界值 ⇒ AC-21 必须 FAIL 且点名边界数值"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_CONSTRAINT_NO_BOUND=1 python3 "${acc}/check.py" --case AC-21 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "message 里没有" <<<"${outp}" \
+   && grep -q "'100'" <<<"${outp}"; then
+  echo "  ok   不写边界值 ⇒ FAIL=1 exit=1（报 message 里没有边界数值 ['100']）"
+else
+  echo "  RED  不写边界值时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉚ 新增控制组：未分组/P0/P1/新增 三态拆分必须打印（总数变绿不得掩盖单条失守）"
+outp="$(ONTO_BIN="${stub}" python3 "${acc}/check.py" --case AC-19 --case AC-20 --case AC-21 2>&1)"; rc=$?
+if grep -q "分组三态（PASS/FAIL/NOT-RUN）: 新增 3/0/0" <<<"${outp}"; then
+  echo "  ok   分组三态行存在：新增 3/0/0（exit=${rc}）"
+else
+  echo "  RED  分组三态行缺失或不对（exit=${rc}）"
+  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"

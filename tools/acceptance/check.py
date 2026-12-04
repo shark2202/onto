@@ -24,6 +24,7 @@ import sys
 import time
 import traceback
 import xml.etree.ElementTree as ET
+from decimal import Decimal, InvalidOperation
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CASES_DIR = os.path.join(REPO, "tools", "acceptance", "cases")
@@ -37,6 +38,13 @@ SPEC_04 = os.path.join(REPO, "04-验收与测试.md")
 CMD_TIMEOUT = 60
 
 PASS, FAIL, NOTRUN = "PASS", "FAIL", "NOT-RUN"
+
+# 分组口径（brief #266 DONE 第 2 条）：总数变绿不能掩盖单条失守，所以报告里必须按组拆分三态。
+# 「新增」= 约束谓词三条（04 §三 AC-19/20/21）；P2 的 AC-18 目前没有用例，代之以 #271 的覆盖率自检。
+P0_SET = {"AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-07", "AC-11", "AC-15"}
+P1_SET = {"AC-06", "AC-08", "AC-09", "AC-10", "AC-12", "AC-13", "AC-14", "AC-16", "AC-17"}
+NEW_SET = {"AC-19", "AC-20", "AC-21"}
+GROUP_ORDER = ["P0", "P1", "新增", "未分组"]
 
 
 # ─────────────────────────── 基础工具 ───────────────────────────
@@ -349,6 +357,143 @@ def chk_subject_contains(ctx, step, rec, code, needle):
     subj = d.get("subject")
     ok = isinstance(subj, str) and needle in subj
     return ok, "%s.subject = %r（要求指向源实体，含 %r）" % (code, subj, needle)
+
+
+# ─── 04 §三 AC-19/20/21 的机读形状：message 里的**稳定 token** ───
+#
+# 口径（写在这里是为了让评审能直接反驳）：
+#   · 只认稳定 token —— 标识符（`must_have_capacity`、`ST-001`）与数值字面量（`150`、`-5`、`0`）。
+#     不解析措辞、不判语序、不判「大于/小于」这类自由文本（03 §3.2 裁决 15 的同一个理由）。
+#   · 标识符按**边界**匹配：前后不得紧邻 [A-Za-z0-9_]。若用 `needle in message`，
+#     「只报了约束名 `must_have_capacity`、没报字段名 `capacity`」会被判成绿 —— 那是空对空（假绿）。
+#   · 数值按**数值**比较（Decimal）⇒ `150` 与 `150.0` 等价；粘在标识符里的数字
+#     （`INV-001` 的 `001`、`must_have_2` 的 `2`）不算数值 token。
+#   · subject 取结构化字段（03 §3.1），不从 message 里猜。
+# 自陈边界：本断言**判不了**「上界/下界」的措辞方向（除非实现给出机读尾缀，像 CYCLE-001 那样）；
+# 它判的是「该违规实体那条诊断里，它的实际值与**相关联的那个边界值**都在」——
+# 方向由 fixture（一个超上界、一个低于下界）与 subject 的对应关系固定下来。
+
+_ID_EDGE = "A-Za-z0-9_"
+_NUM_RE = re.compile(r"-?\d+(?:\.\d+)?")
+
+
+def _id_token_hit(text, tok):
+    if not isinstance(text, str) or not tok:
+        return False
+    return re.search(r"(?<![%s])%s(?![%s])" % (_ID_EDGE, re.escape(str(tok)), _ID_EDGE), text) is not None
+
+
+def _numbers_in(text):
+    """忠实于「数值 token」的抽取：粘在标识符里的数字不算，其余按 Decimal 归并。"""
+    out = set()
+    if not isinstance(text, str):
+        return out
+    for m in _NUM_RE.finditer(text):
+        s, e = m.start(), m.end()
+        prev = text[s - 1] if s > 0 else " "
+        nxt = text[e] if e < len(text) else " "
+        if re.match(r"[%s]" % _ID_EDGE, prev) or re.match(r"[%s]" % _ID_EDGE, nxt):
+            continue                      # INV-001 的 001
+        if prev == "-" and s >= 2 and re.match(r"[%s]" % _ID_EDGE, text[s - 2]):
+            continue                      # INV-001 的第二段（连字符 + 标识符之后）
+        try:
+            out.add(Decimal(m.group(0)))
+        except InvalidOperation:
+            continue
+    return out
+
+
+def _dec(tok):
+    try:
+        return Decimal(str(tok))
+    except InvalidOperation:
+        raise ValueError("token 不是可比较的数值：%r" % (tok,))
+
+
+def chk_diag_message(ctx, step, rec, spec):
+    """04 §三 AC-19/20/21：message 必须写出声明的稳定 token（04 原文只要求 message 内容，无结构化字段）。
+
+    spec 键（缺哪一条就必须在用例 docstring 里说明为何不判）：
+      code          诊断码（必填；缺则判红，不允许空判据）
+      subject       限定 subject（字符串或列表）
+      ids           每个标识符都必须出现在**同一条** message
+      numbers       每个数值都必须出现在**同一条** message
+      any_numbers   至少一个数值出现在**同一条** message
+      union_ids / union_numbers   跨该码的**所有**诊断：每个 token 至少出现一次
+    """
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    if not isinstance(spec, dict) or not spec.get("code"):
+        return False, "判据缺 code（拒绝空判据当绿）"
+    code = spec["code"]
+    all_ds = [d for d in (rec.envelope.get("diagnostics") or [])
+              if isinstance(d, dict) and d.get("code") == code]
+    if not all_ds:
+        return False, "诊断 %s 未出现，无法检查 message" % code
+    ds = all_ds
+    subj = spec.get("subject")
+    if subj is not None:
+        want = [subj] if isinstance(subj, str) else list(subj)
+        ds = [d for d in all_ds if d.get("subject") in want]
+        if not ds:
+            return False, "%s 的 subject 未指向 %s（实际：%s）" % (
+                code, want, [d.get("subject") for d in all_ds])
+    msgs = [d.get("message") if isinstance(d.get("message"), str) else "" for d in ds]
+
+    def missing(m):
+        for tok in spec.get("ids") or []:
+            if not _id_token_hit(m, tok):
+                return "标识符 %r 不在 message 里" % tok
+        nums = _numbers_in(m)
+        for tok in spec.get("numbers") or []:
+            if _dec(tok) not in nums:
+                return "数值 %s 不在 message 里（message 里的数值：%s）" % (tok, sorted(nums))
+        anyn = spec.get("any_numbers") or []
+        if anyn:
+            want_nums = set(_dec(t) for t in anyn)
+            if not (nums & want_nums):
+                return "message 里没有 %s 中任何一个数值（实际：%s）" % (list(anyn), sorted(nums))
+        return None
+
+    if spec.get("ids") or spec.get("numbers") or spec.get("any_numbers"):
+        errs = []
+        hit = False
+        for m in msgs:
+            e = missing(m)
+            if e is None:
+                hit = True
+                break
+            errs.append(e)
+        if not hit:
+            return False, "；".join(sorted(set(errs)))
+    for tok in spec.get("union_ids") or []:
+        if not any(_id_token_hit(m, tok) for m in msgs):
+            return False, "标识符 %r 在 %s 的所有 message 里都没出现" % (tok, code)
+    union_nums = set()
+    for m in msgs:
+        union_nums |= _numbers_in(m)
+    for tok in spec.get("union_numbers") or []:
+        if _dec(tok) not in union_nums:
+            return False, "数值 %s 在 %s 的所有 message 里都没出现（实际：%s）" % (
+                tok, code, sorted(union_nums))
+    return True, "message token 齐（%s）: %s" % (
+        code, json.dumps({k: v for k, v in spec.items() if k != "code"}, ensure_ascii=False))
+
+
+def chk_error_codes_subset_of(ctx, step, rec, allowed):
+    """04 AC-19/20/21：只约束 **error 级**诊断码集合。
+
+    为什么只卡 error：03 §2.3 的退出码 1 由 error 决定；warning/info 不在三条 AC 的判据内，
+    用「多一条 info」判人红是过严（也不许反过来因此判绿 —— `code_present` 另行要求目标码出现）。
+    """
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    ds = [d for d in (rec.envelope.get("diagnostics") or []) if isinstance(d, dict)]
+    errs = [d.get("code") for d in ds if d.get("severity") == "error"]
+    extra = [c for c in errs if c not in allowed]
+    if extra:
+        return False, "出现未预期的 error 码 %s（允许集=%s）" % (extra, list(allowed))
+    return True, "error 级码 ⊆ 允许集: %s" % errs
 
 
 def chk_codes_subset_of(ctx, step, rec, allowed):
@@ -1339,6 +1484,9 @@ CHECKS = {
     "list_objects_have_fields": chk_list_objects_have_fields,
     "list_objects_field_in": chk_list_objects_field_in,
     "render_covers": chk_render_covers,
+    # ── 新增（brief #266）约束谓词 AC-19/20/21：message 的稳定 token + error 级码集合 ──
+    "diag_message": chk_diag_message,
+    "error_codes_subset_of": chk_error_codes_subset_of,
 }
 
 
@@ -1813,17 +1961,32 @@ def print_report(ctx, results, counts, mutation_note):
         print("")
     print("── 汇总 " + "─" * 40)
     print("PASS=%d  FAIL=%d  NOT-RUN=%d" % (counts[PASS], counts[FAIL], counts[NOTRUN]))
+    groups = group_tally(results)
+    print("分组三态（PASS/FAIL/NOT-RUN）: " + "  |  ".join(
+        "%s %d/%d/%d" % (g, groups[g][0], groups[g][1], groups[g][2])
+        for g in GROUP_ORDER if g in groups))
     print("NOT-RUN 不计入 PASS。存在 NOT-RUN 时检查器以退出码 3 结束，不当通过。")
     if counts[FAIL]:
         print("结论: 存在 FAIL —— 不得通过。")
     elif counts[NOTRUN]:
         print("结论: 无 FAIL，但 %d 条未观测到（未触发 ≠ 通过）。" % counts[NOTRUN])
     else:
-        p0_set = {"AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-07", "AC-11", "AC-15"}
         acs = sorted(set(r["ac"] for r in results))
-        n_p0 = sum(1 for a in acs if a in p0_set)
-        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条），仍需 04 §十一 独立验收流程复跑。"
-              % (len(acs), n_p0, len(acs) - n_p0))
+        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条 + 新增 %d 条），仍需 04 §十一 独立验收流程复跑。"
+              % (len(acs), groups.get("P0", [0])[0], groups.get("P1", [0])[0], groups.get("新增", [0])[0]))
+
+
+def group_tally(results):
+    """按 P0/P1/新增/未分组 统计三态。总数变绿不得掩盖单条失守（brief #266）。"""
+    idx = {PASS: 0, FAIL: 1, NOTRUN: 2}
+    out = {}
+    for r in results:
+        g = ("P0" if r["ac"] in P0_SET else
+             "P1" if r["ac"] in P1_SET else
+             "新增" if r["ac"] in NEW_SET else "未分组")
+        row = out.setdefault(g, [0, 0, 0])
+        row[idx[r["verdict"]]] += 1
+    return out
 
 
 def write_bench(results, ctx):
