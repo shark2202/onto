@@ -1,4 +1,4 @@
-//! `onto owl` 命令面：OWL 2 的**编辑面 + 结构校验 + 交换**（02 §19、03 §2.2 的五条 `owl *`）。
+//! `onto owl` 命令面：OWL 2 的**编辑面 + 结构校验 + 交换**（02 §19、03 §2.2 的七条 `owl *`）。
 //!
 //! 边界（02 §19.1、NG-01）：**不做推理**。没有 `owl_reason` / `classify` / `consistency`，
 //! 本模块也不含任何闭包/求解/分类代码。要推理就 `onto owl export --format functional`
@@ -8,7 +8,8 @@
 //!
 //! 本模块**没有任何一条检查逻辑**：`check` 只调 [`onto_owl::check::check_report`]，
 //! `profile` 只调 [`onto_owl::profile::profile`]，读写只调 [`onto_owl::syntax`]，
-//! 视图只调 [`onto_render::owl_views`]。入口层做的事只有四件——
+//! 视图只调 [`onto_render::owl_views`]，编辑只调 [`onto_owl::edit`]，语义差异只调
+//! [`onto_owl::diff`]。入口层做的事只有四件——
 //! 解析参数、读文件、把库的返回值放进 03 §3.1 信封、按 03 §2.3 给退出码。
 //! 这样 CLI 与 MCP 才是**同一诊断集合**（同源同信封）。用例
 //! `owl_check_diagnostics_are_the_library_set` 直接拿库的返回值逐条比 CLI 的 stdout：
@@ -29,7 +30,9 @@ use serde_json::{json, Value};
 use onto_core::api::{codes, Diagnostic, OntoError};
 use onto_core::store::{atomic_write, content_hash};
 use onto_owl::check::{self, CheckKind};
-use onto_owl::model::{AxiomKind, ClassExpression, Entity, Ontology, PropertyExpression};
+use onto_owl::diff;
+use onto_owl::edit::{self, EditOp};
+use onto_owl::model::{Axiom, AxiomKind, ClassExpression, Entity, Ontology, PropertyExpression};
 use onto_owl::profile;
 use onto_owl::syntax;
 use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, OwlView, SubClassOf};
@@ -37,6 +40,7 @@ use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, O
 use crate::args::Args;
 use crate::output::Out;
 use crate::sandbox::Sandbox;
+use crate::tx;
 
 /// 03 §2.2 的 `owl *` 格式取值（顺序即提示串顺序）。
 pub const FORMATS: [&str; 3] = ["functional", "rdfxml", "turtle"];
@@ -156,14 +160,10 @@ impl ReadMode {
     }
 }
 
-/// 读一个 Functional Syntax 文档（`.ofn`）。
+/// 读一个 Functional Syntax 文档的**原文**（`--add`/`--remove` 要沿用其中的 `Prefix(…)`）。
 ///
-/// 入口层不拦、不改、不补声明：未声明 IRI 的处置由 [`ReadMode`] 决定。
-fn load_functional(
-    sb: &Sandbox,
-    rel: &str,
-    mode: ReadMode,
-) -> Result<(Ontology, String), LoadError> {
+/// 与 [`load_functional`] 分开只为拿到原文：解析仍全部交给库，入口层不预判语法。
+fn read_document(sb: &Sandbox, rel: &str) -> Result<(String, String), LoadError> {
     let path = sb.input(rel).map_err(LoadError::Onto)?;
     let shown = sb.display(&path);
     let text = fs::read_to_string(&path).map_err(|e| {
@@ -172,6 +172,18 @@ fn load_functional(
                 .with_hint("OWL 2 文档必须是 UTF-8 文本；路径相对 --root 解析"),
         )
     })?;
+    Ok((text, shown))
+}
+
+/// 读一个 Functional Syntax 文档（`.ofn`）。
+///
+/// 入口层不拦、不改、不补声明：未声明 IRI 的处置由 [`ReadMode`] 决定。
+fn load_functional(
+    sb: &Sandbox,
+    rel: &str,
+    mode: ReadMode,
+) -> Result<(Ontology, String), LoadError> {
+    let (text, shown) = read_document(sb, rel)?;
     match syntax::read_functional_with_options(&text, &shown, &mode.options()) {
         Ok(onto) => Ok((onto, shown)),
         Err(diagnostics) => Err(LoadError::Diagnostics(diagnostics)),
@@ -199,10 +211,14 @@ pub fn cmd_owl(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Some("check") => cmd_check(args, out, sb),
         Some("profile") => cmd_profile(args, out, sb),
         Some("render") => cmd_render(args, out, sb),
+        Some("edit") => cmd_edit(args, out, sb),
+        Some("diff") => cmd_diff(args, out, sb),
         Some(other) => crate::usage(&format!(
-            "未知 owl 动作 `{other}`：import | export | check | profile | render（03 §2.2）"
+            "未知 owl 动作 `{other}`：import | export | check | profile | render | edit | diff（03 §2.2）"
         )),
-        None => crate::usage("owl 需要一个动作：import | export | check | profile | render"),
+        None => crate::usage(
+            "owl 需要一个动作：import | export | check | profile | render | edit | diff",
+        ),
     }
 }
 
@@ -540,6 +556,297 @@ fn cmd_render(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     let mut diagnostics = mapping;
     diagnostics.extend(rendered.diagnostics);
     crate::finish(out, Some(data), diagnostics)
+}
+
+// ---------------------------------------------------------------------------
+// owl edit / owl diff（03 §2.1、02 §19.8～§19.9、04 AC-31/AC-32）
+// ---------------------------------------------------------------------------
+
+/// `owl edit`：**公理级**编辑原语（`add` / `remove` / `rename`），幂等。
+///
+/// # 判据全在库里（与 MCP 的 `owl_edit` 同源）
+///
+/// 「这次改了没有」直接取 [`onto_owl::edit::EditReport::changed`]——入口层**不比字节**。
+/// 自己比字节会与库分叉在「注解合并」这类情形上（库用规范快照字节判，`set_annotation`
+/// 同值重复设置也算未变）。
+///
+/// # 操作顺序（与 MCP 逐条对齐，否则两端会给出不同结果）
+///
+/// `--add` → `--remove` → `--rename`：`rename` 放最后，因为调用方给的 `add`/`remove`
+/// 公理文本是按**改名前**的 IRI 写的。
+///
+/// # 一个必踩的坑（写出来省得当成 bug）
+///
+/// `write_functional_string` 只写全 IRI、不写 `Prefix(...)`（02 §19.3 写出契约），
+/// 所以就地回写之后文档里就没有前缀声明了：第二次再用缩写写 `--add SubClassOf(:A :C)`
+/// 会得到库的 `ONTO-PARSE-001`「前缀 : 未声明」。这不是入口层拒绝，是写出契约。
+fn cmd_edit(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    const USAGE: &str = "owl edit 需要一个 OWL 2 源文件：onto owl edit <file.ofn> \
+        --add <axiom>\u{2026} [--remove <axiom>]\u{2026} [--rename <old> <new>] [--out <path>]";
+    let Some(rel) = args.positionals.get(1) else {
+        return crate::usage(USAGE);
+    };
+    let format = match resolve_format(args, rel) {
+        Ok(format) => format,
+        Err(message) => return crate::usage(&message),
+    };
+    if let Err(message) = ensure_supported(format, "读入") {
+        return crate::usage(&message);
+    }
+    let adds = args.opt_all("add");
+    let removes = args.opt_all("remove");
+    let renames = args.opt_pairs("rename");
+    if adds.is_empty() && removes.is_empty() && renames.is_empty() {
+        return crate::usage(
+            "owl edit 没有可执行的操作：--add / --remove / --rename 至少给一个（03 §2.2）",
+        );
+    }
+
+    // 编辑是**修**未声明 IRI 的手段（check 的第 5 类），所以读入口径与 check/profile/render
+    // 一致：`require_declared: false`，否则「带未声明 IRI 的文档」根本改不动。
+    let (text, shown) = match read_document(sb, rel) {
+        Ok(pair) => pair,
+        Err(error) => return emit_load_error(out, error, args.has("strict")),
+    };
+    let mut onto = match syntax::read_functional_with_options(
+        &text,
+        &shown,
+        &ReadMode::DeferUndeclared.options(),
+    ) {
+        Ok(onto) => onto,
+        Err(diagnostics) => {
+            return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
+        }
+    };
+    // `--add`/`--remove` 的公理文本可以沿用**基文档里的**前缀声明；解析仍全交给库，
+    // 入口层只把声明原样搬过去（不自己展开 IRI、不自己切语法）。
+    let prefixes = prefix_declarations(&text);
+
+    let mut ops: Vec<EditOp> = Vec::with_capacity(adds.len() + removes.len() + renames.len());
+    for (index, source) in adds.iter().enumerate() {
+        match parse_axiom(source, &prefixes, &format!("--add[{index}]")) {
+            Ok(axiom) => ops.push(EditOp::Add(axiom)),
+            Err(diagnostics) => {
+                return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
+            }
+        }
+    }
+    for (index, source) in removes.iter().enumerate() {
+        match parse_axiom(source, &prefixes, &format!("--remove[{index}]")) {
+            Ok(axiom) => ops.push(EditOp::Remove(axiom)),
+            Err(diagnostics) => {
+                return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
+            }
+        }
+    }
+    for (old, new) in &renames {
+        ops.push(EditOp::Rename {
+            old: (*old).to_string(),
+            new: (*new).to_string(),
+        });
+    }
+
+    let report = match edit::apply_all(&mut onto, &ops) {
+        Ok(report) => report,
+        Err(error) => return crate::fail(out, error),
+    };
+    let outcomes: Vec<Value> = report
+        .outcomes
+        .iter()
+        .map(|outcome| json!({"changed": outcome.changed, "affected": outcome.affected}))
+        .collect();
+    // 信封键序固定（R4）：同一输入两次运行的 stdout 逐字节相同。
+    let mut data = json!({
+        "source": shown,
+        "format": format.as_str(),
+        "changed": report.changed,
+        "affected": report.affected,
+        "outcomes": outcomes,
+        "axioms": onto.axioms.len(),
+    });
+
+    // `--out` 省略时**不写盘**（幂等复核需要「只判变更、不落盘」的形态，与 MCP 同口径）。
+    if let Some(out_rel) = args.opt("out") {
+        let target = match sb.output(out_rel) {
+            Ok(path) => path,
+            Err(error) => return crate::fail(out, error),
+        };
+        // 事务开着时**先记改前字节**再写（04 AC-31 的 `tx begin → edit → tx rollback` 腿）。
+        // 事务没开就是 no-op：编辑不依赖事务。
+        let tx_id = args.opt("id").unwrap_or(tx::DEFAULT_ID);
+        if let Err(error) = tx::record_document(sb, tx_id, &sb.display(&target)) {
+            return crate::fail(out, error);
+        }
+        let text = match syntax::write_functional_string(&onto) {
+            Ok(text) => text,
+            Err(diagnostics) => {
+                return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
+            }
+        };
+        let bytes = text.into_bytes();
+        if let Err(error) = atomic_write(&target, &bytes) {
+            return crate::fail(out, error);
+        }
+        data["out"] = json!(sb.display(&target));
+        data["bytes"] = json!(bytes.len());
+        data["hash"] = json!(content_hash(&bytes));
+    }
+
+    crate::finish(out, Some(data), Vec::new())
+}
+
+/// `owl diff`：两份本体的**语义** diff（公理级，不是字节；02 §19.8 末条、04 AC-32）。
+///
+/// 载荷直接是 [`onto_owl::diff::OntologyDiff`] 的序列化结果：`added` / `removed` 严格是
+/// **逻辑公理**桶（AC-32 的判据面）；注解断言与本体级差异在 `annotations_added` /
+/// `annotations_removed` / `meta` 三个单独桶里，**不并进** `added`（并进去就会把
+/// 「没改逻辑」报成「改了」），也不丢。
+///
+/// 退出码：diff 是**报告**不是校验——两侧都读得动就 0（03 §2.3 的 1 只给「校验或 lint 失败」）。
+fn cmd_diff(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    let (Some(base_rel), Some(ours_rel)) = (args.positionals.get(1), args.positionals.get(2)) else {
+        return crate::usage(
+            "owl diff 需要两个 OWL 2 文档：onto owl diff <base.ofn> <ours.ofn> [--json] [--summary]",
+        );
+    };
+    for rel in [base_rel, ours_rel] {
+        let format = match resolve_format(args, rel) {
+            Ok(format) => format,
+            Err(message) => return crate::usage(&message),
+        };
+        if let Err(message) = ensure_supported(format, "读入") {
+            return crate::usage(&message);
+        }
+    }
+
+    // 两侧各自读入（不用 `diff_documents*`：它只能给一个 file 标签，报错会归错边）。
+    // 读不动的诊断**两侧合并**（base 在前），不只报第一条（R3）。
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+    let mut loaded: Vec<Option<(Ontology, String)>> = Vec::with_capacity(2);
+    for rel in [base_rel, ours_rel] {
+        match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+            Ok(pair) => loaded.push(Some(pair)),
+            Err(LoadError::Onto(error)) => return crate::fail(out, error),
+            Err(LoadError::Diagnostics(items)) => {
+                diagnostics.extend(items);
+                loaded.push(None);
+            }
+        }
+    }
+    if loaded.iter().any(Option::is_none) {
+        // 有一侧没读动：无法比对，交回全部诊断（exit 由 error 级决定），不假装「无差异」。
+        return crate::finish(out, None, escalate(diagnostics, args.has("strict")));
+    }
+    let (base, base_shown) = loaded[0].take().expect("两侧都已读动");
+    let (ours, ours_shown) = loaded[1].take().expect("两侧都已读动");
+    let difference = diff::diff(&base, &ours);
+
+    let data = if args.has("summary") {
+        // `--summary` 只给计数（03 §2.2）：逐条公理太长时给脚本一个稳定的形状。
+        json!({
+            "base": base_shown,
+            "ours": ours_shown,
+            "added": difference.added.len(),
+            "removed": difference.removed.len(),
+            "annotations_added": difference.annotations_added.len(),
+            "annotations_removed": difference.annotations_removed.len(),
+            "meta_changed": !difference.meta.is_empty(),
+            "total_changes": difference.total_changes(),
+            "logically_empty": difference.is_logically_empty(),
+            "empty": difference.is_empty(),
+        })
+    } else {
+        let mut value = match serde_json::to_value(&difference) {
+            Ok(value) => value,
+            Err(error) => {
+                return crate::fail(
+                    out,
+                    OntoError::internal(format!("OntologyDiff 序列化失败: {error}")),
+                )
+            }
+        };
+        if let Value::Object(map) = &mut value {
+            // 两个源名与总数：否则「增删是相对谁看」没有机读答案。
+            map.insert("base".to_owned(), json!(base_shown));
+            map.insert("ours".to_owned(), json!(ours_shown));
+            map.insert("total_changes".to_owned(), json!(difference.total_changes()));
+        }
+        value
+    };
+    crate::finish(out, Some(data), diagnostics)
+}
+
+/// 把一段公理文本解析成**恰好一条** [`Axiom`]（`--add` / `--remove` 的取值）。
+///
+/// 与 MCP 的 `owl_edit` 同一手法：**入口层不写解析器**——把「基文档里的 `Prefix(…)` +
+/// 一段 `Ontology(…)` 外壳 + 这段文本」交给 [`syntax::read_functional_with_options`]，
+/// 语法错原样透出库的 `ONTO-PARSE-001`（`span.file` 是 `--add[0]` 这样的标签，便于定位）。
+fn parse_axiom(source: &str, prefixes: &[String], label: &str) -> Result<Axiom, Vec<Diagnostic>> {
+    let mut document = String::new();
+    for prefix in prefixes {
+        document.push_str(prefix.trim());
+        document.push('\n');
+    }
+    document.push_str("Ontology(<urn:onto:cli:edit>\n");
+    document.push_str(source);
+    document.push_str("\n)\n");
+    let parsed = syntax::read_functional_with_options(
+        &document,
+        label,
+        &ReadMode::DeferUndeclared.options(),
+    )?;
+    if parsed.axioms.len() != 1 {
+        // 不造新码：`ONTO-PARSE-001` 的语义就是「这段文本按公理读不出来（恰好一条）」。
+        return Err(vec![Diagnostic::error(
+            codes::PARSE_001,
+            format!(
+                "`{label}` 必须恰好是一条公理，解析出 {} 条",
+                parsed.axioms.len()
+            ),
+        )
+        .with_hint("一次只给一条，例如 `--add 'SubClassOf(<http://e/A> <http://e/B>)'`")]);
+    }
+    Ok(parsed.axioms.into_iter().next().expect("长度已判为 1"))
+}
+
+/// 从源文档里取出 `Prefix(…)` 声明（原样文本，供 [`parse_axiom`] 用）。
+///
+/// 只是括号配平的**搬运**，不是语法分析：前缀是否合法、能不能展开，全部由库的解析器判。
+/// 与 `onto-mcp` 的同名函数逐行一致（两端搬同一批声明，否则同一段 `--add` 在两端行为不同）。
+fn prefix_declarations(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut declarations = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"Prefix(") {
+            let start = index;
+            let mut depth = 0usize;
+            let mut cursor = index;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            cursor += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            if depth == 0 {
+                declarations.push(text[start..cursor].to_string());
+            }
+            index = cursor.max(index + 1);
+        } else {
+            index += 1;
+        }
+    }
+    declarations.sort();
+    declarations.dedup();
+    declarations
 }
 
 // ---------------------------------------------------------------------------
