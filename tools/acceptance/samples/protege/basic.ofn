@@ -1,0 +1,24 @@
+# 判据自证用样本（不是 AC-29b 的被测 fixture；被测样本在 tests/fixtures/protege/**）。
+# 与 basic.owl / basic.ttl 同一份本体的 Functional Syntax 形态（Protégé 也可保存为 .ofn）。
+Prefix(pv:=<urn:onto:protege:pv#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Prefix(xsd:=<http://www.w3.org/2001/XMLSchema#>)
+
+Ontology(<urn:onto:protege:pv/ontology>
+  Declaration(Class(pv:Device))
+  Declaration(Class(pv:Station))
+  Declaration(Class(pv:MobileDevice))
+  Declaration(ObjectProperty(pv:attachedTo))
+  Declaration(DataProperty(pv:serial))
+  Declaration(NamedIndividual(pv:d1))
+  Declaration(NamedIndividual(pv:s1))
+  SubClassOf(pv:MobileDevice pv:Device)
+  ObjectPropertyDomain(pv:attachedTo pv:Device)
+  ObjectPropertyRange(pv:attachedTo pv:Station)
+  DataPropertyDomain(pv:serial pv:Device)
+  DataPropertyRange(pv:serial xsd:string)
+  ClassAssertion(pv:Device pv:d1)
+  ClassAssertion(pv:Station pv:s1)
+  DataPropertyAssertion(pv:serial pv:d1 "SN-1"^^xsd:string)
+  ObjectPropertyAssertion(pv:attachedTo pv:d1 pv:s1)
+)

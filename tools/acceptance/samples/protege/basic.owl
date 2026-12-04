@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 判据自证用样本（不是 AC-29b 的被测 fixture）。
+     AC-29b 的被测样本在 tests/fixtures/protege/**（@fixtures 的 OWN，brief #384）。
+     本文件由 @acceptance 手写，只用于 tools/acceptance/selftest/p2checks.py 证明新判据
+     在合规/不合规产物上分别给 ok=True/ok=False（判据不许恒真，也不许天生红）。
+     写法按 Protégé(RDF/XML) 的输出形态：owl:Ontology 头 + rdf:about 绝对 IRI +
+     四类声明 + 断言；命名空间用 urn:（02 §19.3.1 第 2 条禁止 example.com/onto.example）。 -->
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#"
+         xmlns:pv="urn:onto:protege:pv#"
+         xml:base="urn:onto:protege:pv">
+
+  <owl:Ontology rdf:about="urn:onto:protege:pv/ontology">
+    <owl:versionIRI rdf:resource="urn:onto:protege:pv/ontology/1.0"/>
+    <rdfs:label xml:lang="zh">Protégé 风格样本：基本结构</rdfs:label>
+  </owl:Ontology>
+
+  <owl:Class rdf:about="urn:onto:protege:pv#Device">
+    <rdfs:label xml:lang="en">Device</rdfs:label>
+  </owl:Class>
+
+  <owl:Class rdf:about="urn:onto:protege:pv#Station"/>
+
+  <owl:Class rdf:about="urn:onto:protege:pv#MobileDevice">
+    <rdfs:subClassOf rdf:resource="urn:onto:protege:pv#Device"/>
+  </owl:Class>
+
+  <owl:ObjectProperty rdf:about="urn:onto:protege:pv#attachedTo">
+    <rdfs:domain rdf:resource="urn:onto:protege:pv#Device"/>
+    <rdfs:range rdf:resource="urn:onto:protege:pv#Station"/>
+  </owl:ObjectProperty>
+
+  <owl:DatatypeProperty rdf:about="urn:onto:protege:pv#serial">
+    <rdfs:domain rdf:resource="urn:onto:protege:pv#Device"/>
+    <rdfs:range rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+  </owl:DatatypeProperty>
+
+  <owl:NamedIndividual rdf:about="urn:onto:protege:pv#d1">
+    <rdf:type rdf:resource="urn:onto:protege:pv#Device"/>
+    <pv:serial rdf:datatype="http://www.w3.org/2001/XMLSchema#string">SN-1</pv:serial>
+    <pv:attachedTo rdf:resource="urn:onto:protege:pv#s1"/>
+  </owl:NamedIndividual>
+
+  <owl:NamedIndividual rdf:about="urn:onto:protege:pv#s1">
+    <rdf:type rdf:resource="urn:onto:protege:pv#Station"/>
+  </owl:NamedIndividual>
+
+</rdf:RDF>

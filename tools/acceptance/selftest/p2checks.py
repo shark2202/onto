@@ -225,6 +225,138 @@ def main():
         print("== AC-31 sha_differs：编辑必须真的改变模型（不给空对空留口子）")
         run("两份不同", check.chk_sha_differs, True, ttl_a, ttl_b)
         run("两份相同", check.chk_sha_differs, False, ttl_a, ttl_a)
+        # ══════ AC-29b（Protégé 基准：L0 可读 / L1 往返保真 / L2 结构等价）══════
+        # 与上面各组同一纪律：每条判据都喂**一对**输入（合规的 + 一处不合规的），
+        # 只证绿会放过恒真判据，只证红会把天生红当成合格。
+        import json  # 只在下面构造假信封时用（本脚本其余部分不解析 JSON）
+        print("== AC-29b L0 可读：PASS / NOT-RUN（明确拒绝）/ FAIL（崩溃·静默丢）三条出路")
+        ctx_owl = FakeCtx()
+        ctx_owl.spec_codes = check.load_spec_codes()
+
+        def l0_env(counts=None, codes_message=None, code="ONTO-REF-001"):
+            if counts is not None:
+                return {"ok": True, "data": {"counts": counts}, "diagnostics": [], "meta": {}}
+            return {"ok": False,
+                    "diagnostics": [{"code": code, "severity": "error", "message": codes_message}],
+                    "meta": {}}
+
+        def run_l0(label, expected, exit_code, env, structures="Collection", allow="1"):
+            global fails
+            rec = check.Rec(["owl", "import"], ACC, exit_code,
+                            json.dumps(env), "")
+            try:
+                ok, detail = check.chk_l0_readable(ctx_owl, {}, rec, structures, allow)
+                got = ok
+            except check.NotRun as e:
+                ok, detail, got = None, str(e), "NOTRUN"
+            if got is expected:
+                print("  ok   %s ⇒ %s（%s）" % (label, got, str(detail)[:110]))
+            else:
+                print("  RED  %s ⇒ %s（期望 %s）：%s" % (label, got, expected, str(detail)[:200]))
+                fails += 1
+
+        run_l0("读入并解出 17 条公理", True, 0, l0_env(counts={"axioms": 17}))
+        run_l0("exit=0 但解出 0 条公理（静默丢）", False, 0, l0_env(counts={"axioms": 0}))
+        run_l0("exit=0 但信封没有 counts.axioms", False, 0, l0_env(counts={}))
+        run_l0("明确拒绝：REF-001 点名 Collection", "NOTRUN", 1,
+               l0_env(codes_message='`rdf:parseType="Collection"` 不在本实现的子集内'))
+        run_l0("拒绝但报文没写缺哪种结构", False, 1, l0_env(codes_message="不支持的输入"))
+        run_l0("基础样本被拒绝（那是退化）", False, 1,
+               l0_env(codes_message='`rdf:parseType="Collection"` 不支持'), allow="0")
+        run_l0("报成内部错误", False, 1,
+               l0_env(codes_message="Collection 崩了", code="ONTO-INTERNAL-001"))
+        run_l0("用法错误（exit=2）不是明确拒绝", False, 2,
+               l0_env(codes_message='`rdf:parseType="Collection"` 不支持'))
+        run_l0("崩溃（exit=3）", False, 3, l0_env(codes_message="Collection panic"))
+
+        print("== AC-29b L1 往返保真：丢三元组 / 多出未声明公理都必须红")
+        TT = """@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+@prefix : <urn:onto:protege:pv#> .
+
+<urn:onto:protege:pv/ontology> a owl:Ontology .
+:Device a owl:Class .
+:Station a owl:Class .
+:MobileDevice a owl:Class ; rdfs:subClassOf :Device .
+:attachedTo a owl:ObjectProperty ; rdfs:domain :Device ; rdfs:range :Station .
+:serial a owl:DatatypeProperty ; rdfs:range xsd:string .
+:d1 a owl:NamedIndividual, :Device ; :serial "SN-1" ; :attachedTo :s1 .
+:s1 a owl:NamedIndividual, :Station .
+"""
+        f_orig = write(tmp, "a29b-orig.ttl", TT)
+        f_lost = write(tmp, "a29b-lost.ttl", TT.replace(
+            ":MobileDevice a owl:Class ; rdfs:subClassOf :Device .", ":MobileDevice a owl:Class ."))
+        f_extra = write(tmp, "a29b-extra.ttl", TT + ":Station rdfs:subClassOf :Device .\n")
+        f_decl = write(tmp, "a29b-decl.ttl", TT + ":Impeller a owl:Class .\n")
+        DECL_T = ("http://www.w3.org/2002/07/owl#Class,http://www.w3.org/2002/07/owl#ObjectProperty,"
+                  "http://www.w3.org/2002/07/owl#DatatypeProperty,"
+                  "http://www.w3.org/2002/07/owl#NamedIndividual")
+        run("原样往返（一条不丢）", check.chk_rdf_preserves, True,
+            f_orig, "turtle", f_orig, "turtle", DECL_T, "")
+        run("丢了一条 SubClassOf", check.chk_rdf_preserves, False,
+            f_orig, "turtle", f_lost, "turtle", DECL_T, "")
+        run("多出一条未声明的公理", check.chk_rdf_preserves, False,
+            f_orig, "turtle", f_extra, "turtle", DECL_T, "")
+        run("多出的正是补的 Declaration", check.chk_rdf_preserves, True,
+            f_orig, "turtle", f_decl, "turtle", DECL_T, "")
+
+        print("== AC-29b L2 结构等价：本体头 / 四类声明 / 隐式 IRI 补 Declaration")
+        ST = TT + """:PumpAssembly a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :hasPart ; owl:someValuesFrom :Impeller ] .
+:hasPart a owl:ObjectProperty .
+:Impeller a owl:Class .
+"""
+        f_st = write(tmp, "a29b-struct.ttl", ST)
+        f_nohead = write(tmp, "a29b-nohead.ttl", ST.replace(
+            "<urn:onto:protege:pv/ontology> a owl:Ontology .", ""))
+        f_nokind = write(tmp, "a29b-nokind.ttl", ST.replace(
+            ":serial a owl:DatatypeProperty ; rdfs:range xsd:string .", "")
+            .replace(" ; :serial \"SN-1\"", ""))
+        f_noprop = write(tmp, "a29b-noprop.ttl", ST.replace(":hasPart a owl:ObjectProperty .", ""))
+        f_nofill = write(tmp, "a29b-nofill.ttl", ST.replace(":Impeller a owl:Class .", ""))
+        f_noind = write(tmp, "a29b-noind.ttl", ST + ":ghost :attachedTo :s1 .\n")
+        FOUR = ("http://www.w3.org/2002/07/owl#Class,http://www.w3.org/2002/07/owl#ObjectProperty,"
+                "http://www.w3.org/2002/07/owl#DatatypeProperty,"
+                "http://www.w3.org/2002/07/owl#NamedIndividual")
+        run("头 + 四类声明 + 隐式 IRI 全已声明", check.chk_owl_structure, True, f_st, "turtle", FOUR)
+        run("缺 owl:Ontology 头", check.chk_owl_structure, False, f_nohead, "turtle", FOUR)
+        run("缺某一类声明（DatatypeProperty）", check.chk_owl_structure, False, f_nokind, "turtle", FOUR)
+        run("restriction 的 onProperty 未声明", check.chk_owl_structure, False, f_noprop, "turtle", FOUR)
+        run("restriction 的填充类未声明", check.chk_owl_structure, False, f_nofill, "turtle", FOUR)
+        run("断言主语未声明个体", check.chk_owl_structure, False, f_noind, "turtle", FOUR)
+
+        print("== AC-29b L2 restriction 逐条对上 OWL 2 RDF 映射（含条数一致）")
+        f_r2 = write(tmp, "a29b-r2.ttl", ST + """:Other a owl:Class ;
+    rdfs:subClassOf [ a owl:Restriction ; owl:onProperty :hasPart ; owl:allValuesFrom :Impeller ] .
+""")
+        f_twoqual = write(tmp, "a29b-twoqual.ttl", ST.replace(
+            "owl:someValuesFrom :Impeller", "owl:someValuesFrom :Impeller ; owl:allValuesFrom :Impeller"))
+        f_noonprop = write(tmp, "a29b-noonprop.ttl", ST.replace(
+            "a owl:Restriction ; owl:onProperty :hasPart ; owl:someValuesFrom :Impeller",
+            "a owl:Restriction ; owl:someValuesFrom :Impeller"))
+        run("restriction 逐条合法且条数一致", check.chk_owl_restrictions, True,
+            f_st, "turtle", f_st, "turtle", "1")
+        run("一个 restriction 有两个限定符", check.chk_owl_restrictions, False,
+            f_twoqual, "turtle", f_st, "turtle", "1")
+        run("restriction 缺 onProperty", check.chk_owl_restrictions, False,
+            f_noonprop, "turtle", f_st, "turtle", "1")
+        run("条数与原文件不一致（原 2 / 产物 1）", check.chk_owl_restrictions, False,
+            f_st, "turtle", f_r2, "turtle", "1")
+        run("原文件没有 restriction 但规格要求 >=1", check.chk_owl_restrictions, False,
+            f_orig, "turtle", f_orig, "turtle", "1")
+
+        print("== AC-29b 边界：L3 语义（推理）/ L4 GUI 必须显式不承诺")
+        ctx_scope = FakeCtx()
+        ctx_scope.case_mod = type("M", (), {"NOT_PROMISED": ["L3 语义（推理）", "L4 GUI"]})
+        ctx_bad = FakeCtx()
+        ctx_bad.case_mod = type("M", (), {"NOT_PROMISED": ["L3 语义（推理）"]})
+        ctx_none = FakeCtx()
+        run("两个边界都声明", check.chk_not_promised, True, "L3 语义（推理）|L4 GUI", ctx=ctx_scope)
+        run("漏了 L4 GUI", check.chk_not_promised, False, "L3 语义（推理）|L4 GUI", ctx=ctx_bad)
+        run("完全没有 NOT_PROMISED", check.chk_not_promised, False, "L3 语义（推理）|L4 GUI", ctx=ctx_none)
+
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
@@ -232,7 +364,7 @@ def main():
     if fails:
         print("P2 判据自证 FAIL：%d 项 —— 新判据不可信，不得上岗。" % fails)
         return 1
-    print("P2 判据自证 OK（39 组）：每条新判据都在合规产物上给绿、在**一处**不合规时给红。")
+    print("P2 判据自证 OK（含 AC-29b 的 L0/L1/L2 判据）：每条新判据都在合规产物上给绿、在**一处**不合规时给红。")
     return 0
 
 
