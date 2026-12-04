@@ -56,7 +56,7 @@ NEW_SET = {"AC-19", "AC-20", "AC-21"}
 # AC-18 与 AC-22..AC-29、AC-31、AC-32 在 brief #354 补齐（覆盖率 04 §三 32 条 / 32 条有用例 / 0 缺口）。
 # 有用例 ≠ 三态绿：入口未上岗的条目（如 owl edit/diff）仍应以 NOT-RUN 现身，不折算 PASS。
 P2_SET = {"AC-18", "AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29",
-          "AC-30", "AC-31", "AC-32"}
+          "AC-29b", "AC-30", "AC-31", "AC-32"}
 GROUP_ORDER = ["P0", "P1", "新增", "P2", "未分组"]
 
 
@@ -2439,6 +2439,271 @@ def chk_owl_counts_equal(ctx, step, rec, cap_a, cap_b, keys_csv=""):
     return True, "%d 项计数逐项相等：%s" % (len(keys), _short({k: a.get(k) for k in keys}, 240))
 
 
+# ═════════ AC-29b「Protégé 基准」判据：L0 可读 / L1 往返保真 / L2 结构等价 ═════════
+#
+# 口径来自 02 §19.3.0 五级（唯一口径，04 §三 AC-29b）：
+#   L0 可读      —— 能读入并解出公理；**读不动的结构必须报确定码并写明缺哪种**
+#   L1 往返保真  —— 读→写→再读，公理集合与 IRI 集合完全一致；产物被第三方的 rdflib
+#                   **零警告**解析，并且与原文件**图同构**（规格要求的「隐式 IRI 补
+#                   Declaration」是唯一允许多出来的东西，一条都不许多、一条都不许少）
+#   L2 结构等价  —— owl:Ontology 头 + 四类声明齐全；restriction 逐条对上 OWL 2 RDF 映射；
+#                   隐式 IRI 自动补 Declaration
+#   **L3 语义（推理）/ L4 GUI 明确不承诺**：本段判据里没有一条推理或界面断言 ——
+#   不许把「AC-29b 绿」读成「Protégé 里语义不丢」或「有图形编辑器」。
+#
+# L0 的三态为什么这样分（04 AC-29b 第 1 条的原话是「必须能读入（或明确报 NOT-RUN 并写明
+# 缺哪种结构，不许崩溃）」）：
+#   · exit=0 但解出 0 条公理            ⇒ FAIL（静默丢：读得动却什么都没解出）
+#   · 崩溃（退出码 3 / panic / 超时）   ⇒ FAIL（崩溃不是「报码」）
+#   · 报确定的码 + 报文**点名**缺哪种结构 ⇒ NOT-RUN（规格自己允许的边界；绝不折算 PASS，
+#                                        也不许被读成「已兼容」）
+#   · 报码但报文没写缺哪种结构          ⇒ FAIL（「报码」不含「说清楚缺什么」时不算明确）
+#   · **基础样本**（只含 02 §19.3 已承诺的基础 RDF/XML 映射）被拒绝 ⇒ FAIL：那不是新结构，
+#     是退化。没有这一条，「永远明确拒绝」就能把 AC-29b 永久钉在 NOT-RUN 上。
+RDF_TYPE = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type"
+RDF_FIRST = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first"
+OWL_NS = "http://www.w3.org/2002/07/owl#"
+OWL_ONTOLOGY = OWL_NS + "Ontology"
+OWL_CLASS = OWL_NS + "Class"
+OWL_RESTRICTION = OWL_NS + "Restriction"
+OWL_NAMED_INDIVIDUAL = OWL_NS + "NamedIndividual"
+OWL_ON_PROPERTY = OWL_NS + "onProperty"
+OWL_ON_CLASS = OWL_NS + "onClass"
+OWL_PROPERTY_KINDS = (OWL_NS + "ObjectProperty", OWL_NS + "DatatypeProperty",
+                      OWL_NS + "AnnotationProperty")
+# OWL 2 RDF 映射里 restriction 的「限定符」：一个 restriction 节点必须恰好命中其中一种
+# （W3C OWL 2 Mapping to RDF Graphs 表 11；两个同时出现就不是合法映射）。
+OWL_RESTRICTION_QUALIFIERS = (
+    OWL_NS + "someValuesFrom", OWL_NS + "allValuesFrom", OWL_NS + "hasValue",
+    OWL_NS + "hasSelf", OWL_NS + "minCardinality", OWL_NS + "maxCardinality",
+    OWL_NS + "cardinality", OWL_NS + "minQualifiedCardinality",
+    OWL_NS + "maxQualifiedCardinality", OWL_NS + "qualifiedCardinality",
+)
+
+
+def _types_of(g, node):
+    """某节点被声明成了哪几种 owl 类型（只读 rdf:type，不猜）。"""
+    from rdflib import URIRef
+    return {str(o) for o in g.objects(node, URIRef(RDF_TYPE))}
+
+
+def chk_l0_readable(ctx, step, rec, structures_csv, allow_refusal="0"):
+    """02 §19.3.0 L0 可读（04 AC-29b 第 1 条）：读入并**解出公理**；读不动必须「报码 + 写明
+    缺哪种结构」。
+
+    `structures_csv` 是**这个样本**用到的高级结构名（如 `Collection,xml:base,nodeID`），
+    用于判「报文有没有说清楚缺什么」——不点名就意味着用户拿不到可行动的信息。
+    `allow_refusal=1` 只给「含 02 §19.3.0 新增结构」的样本用；基础样本拒绝一律 FAIL。
+    """
+    allow = str(allow_refusal).strip().lower() in ("1", "true", "yes")
+    structures = [x.strip() for x in str(structures_csv or "").split(",") if x.strip()]
+    if rec.timed_out:
+        return False, "超时 %ds 无结论 —— 挂死不算「报码并写明缺哪种结构」" % CMD_TIMEOUT
+    blob = ((rec.stdout or "") + "\n" + (rec.stderr or "")).strip()
+    if rec.exit == 0:
+        if rec.envelope is None:
+            return False, "exit=0 但不是信封输出（%s）—— 成功必须给出结构化的 counts" % rec.parse_note
+        n = dig(rec.envelope.get("data") or {}, "counts.axioms")
+        errs = [d.get("code") for d in (rec.envelope.get("diagnostics") or [])
+                if isinstance(d, dict) and d.get("severity") == "error"]
+        if not _is_int(n):
+            return False, "信封里没有 data.counts.axioms —— 「解出几条公理」不可判"
+        if n <= 0:
+            return False, "解出 0 条公理 —— 静默丢（读得动，但公理一条都没解出）"
+        if errs:
+            return False, "exit=0 却带 error 诊断 %s（退出码与诊断自相矛盾）" % errs
+        return True, "L0 可读：解出 %d 条公理（counts=%s）" % (
+            n, _short(dig(rec.envelope.get("data") or {}, "counts"), 220))
+    # ── 非 0 退出：先分清「崩溃」与「明确拒绝」──
+    if rec.exit == 3 or "panicked" in blob.lower() or "stack backtrace" in blob.lower():
+        return False, "崩溃（exit=%s）—— 崩溃不是「报码」，04 AC-29b 第 1 条判 FAIL：%s" % (
+            rec.exit, _short(blob, 220))
+    if rec.envelope is None:
+        return False, "exit=%s 且 stdout 不是信封（%s）—— 既不是明确拒绝，也不是可判定的失败" % (
+            rec.exit, rec.parse_note)
+    ds = [d for d in (rec.envelope.get("diagnostics") or []) if isinstance(d, dict)]
+    codes = [d.get("code") for d in ds]
+    if [c for c in codes if c in CODES_ALWAYS_FORBIDDEN]:
+        return False, "把已知限制报成内部错误 %s（03 §4：已知错误不得伪装成内部错误）" % codes
+    if rec.exit != 1:
+        return False, ("exit=%s —— 03 §2.3 里「有 error 级诊断」是 1；2=用法错误 / 5=安全IO "
+                       "都不是「该结构不支持」的明确拒绝" % rec.exit)
+    if not allow:
+        return False, ("该样本只含 02 §19.3 已承诺的基础映射，必须能读；实际 exit=1 codes=%s：%s"
+                       % (codes, _short(blob, 220)))
+    for d in ds:
+        if d.get("severity") != "error":
+            continue
+        msg = str(d.get("message") or "")
+        hit = [t for t in structures if t.lower() in msg.lower()]
+        if d.get("code") in ctx.spec_codes and hit:
+            raise NotRun("规格允许的明确拒绝（不是崩溃、不是静默丢）：%s 报文点名缺 %r —— "
+                         "04 AC-29b 第 1 条允许记 NOT-RUN；该样本的 L1/L2 因此未触发"
+                         % (d.get("code"), hit[0]))
+    return False, ("读不动但报文没写明缺哪种结构（码=%s，期望点名 %s 之一）：%s"
+                   % (codes, structures, _short([d.get("message") for d in ds], 240)))
+
+
+def chk_rdf_preserves(ctx, step, rec, orig_tpl, orig_fmt, prod_tpl, prod_fmt,
+                      allowed_add_types_csv="", allowed_add_preds_csv=""):
+    """02 §19.3.0 L1 往返保真：产物相对**原文件**一条三元组都不许丢，多出来的只许是
+    规格要求的那几类（隐式 IRI 补 `Declaration`；02 §19.3.1 末尾声明过的 `onto:*` 注解）。
+
+    比的是**图**不是字节（Protégé 保存会重排/重编号空白节点），所以用第三方
+    `rdflib.compare.graph_diff`（空白节点感知）。方向也判：**丢了**就是 L1 断，
+    **多出未声明的三元组**同样红——多出来的东西在 Protégé 里就是凭空多出的公理。
+    """
+    po, pp = ctx.expand(orig_tpl), ctx.expand(prod_tpl)
+    for p in (po, pp):
+        if not os.path.isfile(p):
+            return False, "%s 不存在（前序步骤没产出）" % p
+    go, no = _rdf_load(po, orig_fmt)
+    if go is None:
+        return False, "原文件 rdflib 解析失败：%s" % _short(no.strip().splitlines(), 200)
+    gp, np_ = _rdf_load(pp, prod_fmt)
+    if gp is None:
+        return False, "产物 rdflib 解析失败：%s" % _short(np_.strip().splitlines(), 200)
+    if len(go) == 0 or len(gp) == 0:
+        return False, "有图是空的（原 %d 条 / 产物 %d 条）—— 空对空不算保真" % (len(go), len(gp))
+    from rdflib import URIRef
+    from rdflib.compare import graph_diff, to_isomorphic
+    inboth, lost, added = graph_diff(to_isomorphic(go), to_isomorphic(gp))
+    decl_types = {x.strip() for x in str(allowed_add_types_csv or "").split(",") if x.strip()}
+    decl_preds = {x.strip() for x in str(allowed_add_preds_csv or "").split(",") if x.strip()}
+    if len(lost):
+        return False, ("往返丢了 %d/%d 条三元组（L1 断裂）：%s"
+                       % (len(lost), len(go), _short(_sorted_triples_of(lost), 300)))
+    extra = []
+    for s, p_, o in sorted(added):
+        if str(p_) == RDF_TYPE and str(o) in decl_types:
+            continue          # ← 规格要求的「隐式 IRI 自动补 Declaration」
+        if str(p_) in decl_preds:
+            continue          # ← 02 §19.3.1 结尾声明过的 onto:* 注解
+        extra.append((s, p_, o))
+    if extra:
+        return False, ("产物多出 %d 条未声明的三元组（凭空多出的公理）：%s"
+                       % (len(extra), _short([(str(a), str(b), str(c)) for a, b, c in extra], 300)))
+    return True, ("往返保真：原 %d 条一条不丢（共有 %d 条），多出的 %d 条全部是补的 Declaration/声明注解"
+                  % (len(go), len(inboth), len(added)))
+
+
+def chk_owl_structure(ctx, step, rec, path_tpl, fmt, kinds_csv):
+    """02 §19.3.0 L2 结构等价（02 §19.3.1 第 3/4 条）：`owl:Ontology` 头 + 四类声明齐全 +
+    **隐式 IRI 已补 Declaration**（restriction 里的 `onProperty`/填充类、断言里的谓词与主语）。
+
+    只读 RDF 图，交给第三方 rdflib；不解析我们的导出器文本，也不看 message。
+    """
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在（前序步骤没产出）" % p
+    g, notes = _rdf_load(p, fmt)
+    if g is None:
+        return False, "rdflib 解析失败：%s" % _short(notes.strip().splitlines(), 200)
+    from rdflib import URIRef
+    kinds = [x.strip() for x in str(kinds_csv or "").split(",") if x.strip()]
+    heads = sorted({str(s) for s in g.subjects(URIRef(RDF_TYPE), URIRef(OWL_ONTOLOGY))})
+    if not heads:
+        return False, "没有 owl:Ontology 头（02 §19.3.1 第 3 条）"
+    detail, missing = {}, []
+    for k in kinds:
+        n = len(set(g.subjects(URIRef(RDF_TYPE), URIRef(k))))
+        detail[k.rsplit("#", 1)[-1]] = n
+        if n == 0:
+            missing.append(k.rsplit("#", 1)[-1])
+    if missing:
+        return False, "缺声明 %s（02 §19.3.1 第 4 条；四类声明是 OWL API 建实体表的依据）实际=%s" % (
+            missing, detail)
+    undeclared = []
+    # ① restriction 的 onProperty 目标必须声明成某种属性
+    for r, prop in g.subject_objects(URIRef(OWL_ON_PROPERTY)):
+        if isinstance(prop, URIRef) and not (_types_of(g, prop) & set(OWL_PROPERTY_KINDS)):
+            undeclared.append(("owl:onProperty", str(prop)))
+    # ② 类填充物（someValuesFrom / allValuesFrom / onClass）必须声明成 owl:Class
+    for q in (OWL_NS + "someValuesFrom", OWL_NS + "allValuesFrom", OWL_ON_CLASS):
+        for r, filler in g.subject_objects(URIRef(q)):
+            if isinstance(filler, URIRef) and OWL_CLASS not in _types_of(g, filler):
+                undeclared.append(("owl:" + q.rsplit("#", 1)[-1], str(filler)))
+    # ③ 断言的主语与谓词必须声明（ClassAssertion 的类 / 属性断言的属性 / 个体）
+    declared_classes = {str(s) for s in g.subjects(URIRef(RDF_TYPE), URIRef(OWL_CLASS))}
+    for a, c in g.subject_objects(URIRef(RDF_TYPE)):
+        if (isinstance(a, URIRef) and isinstance(c, URIRef) and str(c) in declared_classes
+                and OWL_NAMED_INDIVIDUAL not in _types_of(g, a)):
+            undeclared.append(("ClassAssertion 主语", str(a)))
+    for s, p_, o in g:
+        if not isinstance(p_, URIRef) or str(p_) == RDF_TYPE:
+            continue
+        if (_types_of(g, p_) & {OWL_NS + "ObjectProperty", OWL_NS + "DatatypeProperty"}):
+            if isinstance(s, URIRef) and OWL_NAMED_INDIVIDUAL not in _types_of(g, s):
+                undeclared.append(("属性断言主语", str(s)))
+    if undeclared:
+        uniq = sorted(set(undeclared))
+        return False, ("%d 处被引用但**未声明**的 IRI（隐式 IRI 必须自动补 Declaration，"
+                       "04 AC-29b 第 2 条）：%s" % (len(uniq), _short(uniq, 300)))
+    return True, ("L2 结构等价：本体头 %s；四类声明 %s；隐式 IRI 全部已声明"
+                  % (_short(heads, 120), detail))
+
+
+def chk_not_promised(ctx, step, rec, required_csv="L3 语义（推理）|L4 GUI"):
+    """02 §19.3.0：L3 语义（推理）/ L4 GUI **明确不承诺**，不在「兼容」的词义里。
+
+    这条判据把「不判什么」变成**可机检字段**（用例模块的 `NOT_PROMISED`）而不是散文里的
+    一句承诺 —— 下一轮的人改用例时，删掉边界会让本步红，而不是让报告悄悄多承诺两级。
+    """
+    mod = getattr(ctx, "case_mod", None)
+    declared = getattr(mod, "NOT_PROMISED", None)
+    want = [x.strip() for x in str(required_csv or "").split("|") if x.strip()]
+    if not want:
+        return False, "判据没要求任何边界项（空对空不算声明）"
+    if not isinstance(declared, (list, tuple, set)) or not list(declared):
+        return False, "用例没有声明 NOT_PROMISED（L3/L4 的边界无处可查）"
+    declared = list(declared)
+    missing = [w for w in want if w not in declared]
+    if missing:
+        return False, "NOT_PROMISED 缺 %s（实际声明 %s）—— 边界没写全" % (missing, declared)
+    return True, ("L3/L4 已显式不承诺：%s —— 按 02 §19.3.0 **不在承诺范围**"
+                  "（本 AC 不判推理、不判 GUI）" % "、".join(declared))
+
+
+def chk_owl_restrictions(ctx, step, rec, path_tpl, fmt, orig_tpl, orig_fmt, min_count="0"):
+    """02 §19.3.0 L2「restriction 逐条对上 OWL 2 RDF 映射」+ 02 §19.3.1 第 5 条。
+
+    两件事：① 产物里的 restriction 节点**逐条**合法（`owl:onProperty` + 恰好一个限定符，
+    不许把谓词压平成字符串参数）；② 条数与**原文件**一致（少一条就是静默丢约束）。
+    """
+    pp, po = ctx.expand(path_tpl), ctx.expand(orig_tpl)
+    for p in (pp, po):
+        if not os.path.isfile(p):
+            return False, "%s 不存在（前序步骤没产出）" % p
+    gp, n1 = _rdf_load(pp, fmt)
+    if gp is None:
+        return False, "产物 rdflib 解析失败：%s" % _short(n1.strip().splitlines(), 200)
+    go, n2 = _rdf_load(po, orig_fmt)
+    if go is None:
+        return False, "原文件 rdflib 解析失败：%s" % _short(n2.strip().splitlines(), 200)
+    from rdflib import URIRef
+    qual = [URIRef(x) for x in OWL_RESTRICTION_QUALIFIERS]
+    bad = []
+    nodes = sorted(set(gp.subjects(URIRef(RDF_TYPE), URIRef(OWL_RESTRICTION))),
+                   key=lambda x: str(x))
+    for r in nodes:
+        props = list(gp.objects(r, URIRef(OWL_ON_PROPERTY)))
+        hits = [str(q) for q in qual if (r, q, None) in gp]
+        if not props:
+            bad.append((str(r), "缺 owl:onProperty"))
+        if len(hits) != 1:
+            bad.append((str(r), "限定符应为恰好 1 个，实际 %s" % (hits or "[]")))
+    if bad:
+        return False, "restriction 结构不合 OWL 2 RDF 映射 %d 处：%s" % (len(bad), _short(bad, 300))
+    n_orig = len(set(go.subjects(URIRef(RDF_TYPE), URIRef(OWL_RESTRICTION))))
+    want = int(str(min_count).strip() or "0")
+    if n_orig < want:
+        return False, "原文件只有 %d 条 restriction，本样本规格要求 >= %d（fixture 不对）" % (n_orig, want)
+    if n_orig != len(nodes):
+        return False, "restriction 条数不一致：原文件 %d 条 / 产物 %d 条（少的是被静默丢掉的约束）" % (
+            n_orig, len(nodes))
+    return True, "restriction %d 条逐条合法，且与原文件条数一致" % len(nodes)
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -2503,6 +2768,12 @@ CHECKS = {
     "rdf_covers": chk_rdf_covers,
     "rdf_iris_valid": chk_rdf_iris_valid,
     "owl_counts_equal": chk_owl_counts_equal,
+    # ── AC-29b Protégé 基准（L0 可读 / L1 往返保真 / L2 结构等价；L3/L4 不承诺）──
+    "l0_readable": chk_l0_readable,
+    "rdf_preserves": chk_rdf_preserves,
+    "owl_structure_complete": chk_owl_structure,
+    "owl_restrictions_match": chk_owl_restrictions,
+    "not_promised": chk_not_promised,
     "sha_differs": chk_sha_differs,
     "text_has": chk_text_has,
     "data_list_text_has": chk_data_list_text_has,
@@ -3049,7 +3320,7 @@ def documented_acs():
             break
         if not in_section:
             continue
-        m = re.match(r"^\|\s*(AC-\d+)\s*\|", line)
+        m = re.match(r"^\|\s*(AC-\d+[a-z]?)\s*\|", line)
         if m:
             acs.append(m.group(1))
     return sorted(set(acs))

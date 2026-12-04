@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- 判据自证用样本（不是 AC-29b 的被测 fixture；被测样本在 tests/fixtures/protege/**）。
+     这是 Protégé 写「交/并/枚举」的**唯一**写法：`rdf:parseType="Collection"`（RDF 列表）。
+     同时是「隐式 IRI」样本：`hasPart` / `Impeller` **只在 restriction 里出现**，
+     文件里没有它们的 `rdf:type owl:ObjectProperty|owl:Class` 声明 ⇒ 导出时必须自动补
+     Declaration（04 AC-29b 第 2 条），否则「导入→导出→再导入」在闭世界下断裂。 -->
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#"
+         xml:base="urn:onto:protege:coll">
+
+  <owl:Ontology rdf:about="urn:onto:protege:coll/ontology">
+    <rdfs:label xml:lang="zh">Protégé 风格样本：Collection 与基数</rdfs:label>
+  </owl:Ontology>
+
+  <owl:Class rdf:about="urn:onto:protege:coll#Device"/>
+  <owl:Class rdf:about="urn:onto:protege:coll#Sensor"/>
+  <owl:Class rdf:about="urn:onto:protege:coll#Pump"/>
+
+  <!-- 交：SensorDevice ≡ Device ⊓ Sensor -->
+  <owl:Class rdf:about="urn:onto:protege:coll#SensorDevice">
+    <owl:equivalentClass>
+      <owl:Class>
+        <owl:intersectionOf rdf:parseType="Collection">
+          <owl:Class rdf:about="urn:onto:protege:coll#Device"/>
+          <owl:Class rdf:about="urn:onto:protege:coll#Sensor"/>
+        </owl:intersectionOf>
+      </owl:Class>
+    </owl:equivalentClass>
+  </owl:Class>
+
+  <!-- 并：Cooled ≡ Pump ⊔ Sensor -->
+  <owl:Class rdf:about="urn:onto:protege:coll#Cooled">
+    <owl:equivalentClass>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <owl:Class rdf:about="urn:onto:protege:coll#Pump"/>
+          <owl:Class rdf:about="urn:onto:protege:coll#Sensor"/>
+        </owl:unionOf>
+      </owl:Class>
+    </owl:equivalentClass>
+  </owl:Class>
+
+  <!-- 枚举：CoolantClass ≡ { :water :glycol } -->
+  <owl:Class rdf:about="urn:onto:protege:coll#CoolantClass">
+    <owl:equivalentClass>
+      <owl:Class>
+        <owl:oneOf rdf:parseType="Collection">
+          <rdf:Description rdf:about="urn:onto:protege:coll#water"/>
+          <rdf:Description rdf:about="urn:onto:protege:coll#glycol"/>
+        </owl:oneOf>
+      </owl:Class>
+    </owl:equivalentClass>
+  </owl:Class>
+
+  <!-- someValuesFrom：hasPart 与 Impeller 只在 restriction 里出现（隐式 IRI） -->
+  <owl:Class rdf:about="urn:onto:protege:coll#PumpAssembly">
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:onto:protege:coll#hasPart"/>
+        <owl:someValuesFrom rdf:resource="urn:onto:protege:coll#Impeller"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:onto:protege:coll#hasPart"/>
+        <owl:minCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:minCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:onto:protege:coll#hasPart"/>
+        <owl:maxCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">4</owl:maxCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:onto:protege:coll#hasImpeller"/>
+        <owl:onClass rdf:resource="urn:onto:protege:coll#Impeller"/>
+        <owl:qualifiedCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">2</owl:qualifiedCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+
+  <owl:ObjectProperty rdf:about="urn:onto:protege:coll#hasPart"/>
+  <owl:ObjectProperty rdf:about="urn:onto:protege:coll#hasImpeller"/>
+
+  <!-- 只被 oneOf 引用的个体：也是隐式 IRI 的一类 -->
+</rdf:RDF>

@@ -1,0 +1,33 @@
+# 判据自证用样本（不是 AC-29b 的被测 fixture；被测样本在 tests/fixtures/protege/**）。
+# Protégé 的 Turtle 导出形态：前缀 + `a owl:Class` + domain/range + 断言。
+@prefix : <urn:onto:protege:pv#> .
+@prefix owl: <http://www.w3.org/2002/07/owl#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd: <http://www.w3.org/2001/XMLSchema#> .
+
+<urn:onto:protege:pv/ontology> a owl:Ontology ;
+    owl:versionIRI <urn:onto:protege:pv/ontology/1.0> ;
+    rdfs:label "Protégé 风格样本：基本结构"@zh .
+
+:Device a owl:Class ;
+    rdfs:label "Device"@en .
+
+:Station a owl:Class .
+
+:MobileDevice a owl:Class ;
+    rdfs:subClassOf :Device .
+
+:attachedTo a owl:ObjectProperty ;
+    rdfs:domain :Device ;
+    rdfs:range :Station .
+
+:serial a owl:DatatypeProperty ;
+    rdfs:domain :Device ;
+    rdfs:range xsd:string .
+
+:d1 a owl:NamedIndividual, :Device ;
+    :serial "SN-1"^^xsd:string ;
+    :attachedTo :s1 .
+
+:s1 a owl:NamedIndividual, :Station .

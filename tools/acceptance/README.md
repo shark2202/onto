@@ -401,6 +401,46 @@ samples/jsonld/ac24-bitemporal.jsonld  AC-24 的双时态样本（带 @version 1
 | `needs_cmd: {name, why}` | AC-18/S2 | 带理由的「命令面缺失」；判定条件与字符串形态一致，只是把「为什么没有入口」写进报告 |
 | `step.track` + `sha_recorded` | AC-31 | 同一文件跨步骤比 sha（事务前 / 编辑后 / 回滚后） |
 
+## AC-29b「Protégé 基准」三级判据（brief #385，02 §19.3.0）
+
+**口径是三级不是五级**：L0 可读 / L1 往返保真 / L2 结构等价是承诺；**L3 语义（推理）/ L4 GUI
+明确不承诺**，不在「兼容」的词义里。所以「AC-29b 绿」只说 L0~L2，**不说**「Protégé 打开后语义不丢」
+（那要 OWL API 无头判定，05 Q-20 仍缺 `hppcrt`）。这条边界做成了机检字段：用例模块的
+`NOT_PROMISED`，被 `not_promised` 断言核对 —— 删掉边界会让用例红，而不是让报告悄悄多承诺两级。
+
+被测样本（判据吃的是**别人写的**文件，04 AC-29b 第 4 条禁止「只测自己导出的文件」）：
+
+| 优先级 | 目录 | 归属 |
+|---|---|---|
+| ① | `tests/fixtures/protege/` | brief #384 / @fixtures（规范位置，5 个 Protégé 风格样本） |
+| ② | `tools/acceptance/samples/protege/` | 本目录（@acceptance 手写，**判据自证**用，同形状 5 份） |
+
+②是兜底不是替代：它在，AC-29b 立刻可判定；①一旦落地自动接管。`FIXTURE_ROOT` 的解析结果**打印在
+每一步的 spec 里**，报告能自证这一轮判的是哪份样本。两份都缺 ⇒ `fixture 缺失` ⇒ **NOT-RUN**。
+
+L0 的三条出路（这是本 AC 最容易被做松的地方，逐个写死）：
+
+| 观测 | 三态 | 理由 |
+|---|---|---|
+| `exit=0` 且 `data.counts.axioms > 0` | PASS | 读入并解出公理 |
+| `exit=0` 但公理数 = 0 / 没有该字段 | **FAIL** | 静默丢：读得动却什么都没解出 |
+| 崩溃（`exit=3` / panic / 超时） | **FAIL** | 崩溃不是「报码」 |
+| `exit=1` + 03 §4 的码 + 报文**点名**缺哪种结构 | **NOT-RUN** | 04 AC-29b 第 1 条自己允许「明确报 NOT-RUN」 |
+| 报码但报文没写缺哪种结构 | **FAIL** | 「报码」不含「说清楚缺什么」时不算明确 |
+| **基础样本**被拒绝 | **FAIL** | 只含 02 §19.3 已承诺的基础映射，拒绝是退化 |
+
+最后一行是防「永远明确拒绝」把 AC-29b 永久钉在 NOT-RUN 上：没有它，NOT-RUN 就是免死金牌。
+
+新增断言（都在 `check.py`，自证在 `selftest/p2checks.py` ㊳，每组喂合规/不合规一对输入）：
+
+| 断言 | 判什么 | 裁判 |
+|---|---|---|
+| `l0_readable` | L0 可读 + 明确拒绝/崩溃/静默丢的三态分流 | 信封字段 + 03 §4 码表 |
+| `rdf_preserves` | L1：产物相对**原文件**一条三元组都不许丢；多出的只许是补的 `Declaration` | `rdflib.compare.graph_diff`（空白节点感知） |
+| `owl_structure_complete` | L2：本体头 + 四类声明 + 隐式 IRI 已补 Declaration | rdflib 读图 |
+| `owl_restrictions_match` | L2：restriction 逐条合法（`onProperty` + 恰一个限定符）且条数与原文件一致 | rdflib 读图 |
+| `not_promised` | L3/L4 边界写在 `NOT_PROMISED` 字段里 | 用例模块字段 |
+
 ## 目录
 
 ```
