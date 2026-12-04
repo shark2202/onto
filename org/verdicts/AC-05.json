@@ -3,7 +3,7 @@
   "verdict": "PASS",
   "title": "证据缺失（红/绿对照）",
   "spec": "01 §七 AC-05；04 §三 AC-05；03 §4；03 §2.3；03 §3.2",
-  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-05/S1 红",
