@@ -90,7 +90,7 @@ bash tools/acceptance/run.sh --case AC-01  # 单条
 
 ## 九、许可与依赖
 
-本项目尚未选择许可证（**未决项，不是已完成项**：对外分发前必须由项目所有者拍板，见 [LICENSE-AUDIT.md](LICENSE-AUDIT.md) §5）。设计上借鉴了 headless 建模工具“小内核 + 声明式语言 + CLI/MCP 同源”的思路，但不复制其代码；依赖选型时需单独核查许可证兼容性，避免把 GPL 代码带入需要宽松许可的分发场景。
+本项目采用 **MIT** 许可证（见 [LICENSE](LICENSE)）。选择理由：依赖 11/11 全是宽松许可、0 copyleft（[LICENSE-AUDIT.md](LICENSE-AUDIT.md)），MIT 与它们全部兼容；且**公开仓库必须先有许可证**——没有 LICENSE 的公开仓库在法律上等同"保留所有权利"，别人连 fork 都不合法。设计上借鉴了 headless 建模工具“小内核 + 声明式语言 + CLI/MCP 同源”的思路，但不复制其代码；依赖选型时需单独核查许可证兼容性，避免把 GPL 代码带入需要宽松许可的分发场景。
 
 依赖现状：11 个传递依赖全部为宽松许可（MIT / Apache-2.0 / Unlicense / Unicode-3.0），**0 个 copyleft**；该结论由打包脚本的许可证门禁执行，不是靠人工阅读：[LICENSE-AUDIT.md](LICENSE-AUDIT.md)。
 
@@ -143,4 +143,4 @@ rm ~/.local/bin/onto                                              # 卸载（无
 
 ### 10.4 性能与体积现状
 
-基准四组（1 万节点/5 万边校验、查询、渲染、10 万节点加载）的实测与**未触发项**见 [BENCH.md](BENCH.md)。当前只有“校验”一条有数据（p50 0.56 s，目标 ≤ 2 s），`query` / `render` 命令面尚不存在，**不记为通过**。
+基准六组的实测与**未触发项**见 [BENCH.md](BENCH.md)。`query`（p50 0.697 s / 目标 0.5 s，**1.39× 未达成**，已归因）与 `render`（p50 0.059 s，PASS 51×）两组已结案；未达成项按 04 §9.2 记录原因与后续，**不静默改目标**。
