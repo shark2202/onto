@@ -98,10 +98,21 @@
 //!
 //! # 已知边界（写出来，不隐藏）
 //!
-//! 读入侧支持的是**本模块与 `rdfxml.rs` 写出的映射**加常见等价写法；下列写法**报诊断**而不是猜：
-//! `rdf:parseType="Literal"` / `"Collection"`、`owl:AllDisjointClasses` / `owl:AllDifferent` /
-//! `owl:NegativePropertyAssertion` 的具体化形式、`owl:hasKey`、属性链上的非本模块结构、
-//! `rdf:ID`（需要 `xml:base` 解析，未实现）、Turtle 的 `BASE` 相对 IRI 解析（只支持绝对 IRI）。
+//! 读入侧支持的是**本模块与 `rdfxml.rs` 写出的映射**加常见等价写法。
+//!
+//! **`02 §19.2` 的 34 个公理变体与 18 个类表达式变体，RDF 映射已 100% 覆盖**
+//! （brief #400 补齐最后 8 个：`ObjectOneOf` / `ObjectHasSelf` / `EquivalentDataProperties` /
+//! `DisjointDataProperties` / `DatatypeDefinition` / `HasKey` / 两种否定断言）。
+//! 下列写法仍然**报诊断**而不是猜（它们不是 OWL 2 结构规范的形态，或不在本实现的子集内）：
+//! `rdf:parseType="Literal"`、`rdf:li` 容器简写、`owl:AllDisjointClasses` / `owl:AllDifferent`
+//! 的 `owl:members` 具体化、属性元素上的 `rdf:ID` 简写、`rdf:parseType` 与
+//! `rdf:resource`/`rdf:nodeID`/`rdf:datatype` 并存（文档非法）、Turtle 的 `BASE` 相对 IRI
+//! 解析（只支持绝对 IRI）。
+//!
+//! 三个"消歧靠声明、不靠猜"的判据（RDF 层本身不区分，读回时必须表态）：
+//! `owl:equivalentProperty` / `owl:propertyDisjointWith` 的**两端都已声明成
+//! `owl:DatatypeProperty`** 才是数据侧，否则走对象侧；`owl:equivalentClass` 的**主语已声明成
+//! `rdfs:Datatype`** 才是 `DatatypeDefinition`；`owl:hasKey` 的 rdf:List 按声明拆成对象/数据两段。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -110,7 +121,8 @@ use onto_core::api::{codes, Diagnostic, OntoError, SourceSpan};
 
 use crate::model::{
     Annotation, AnnotationSubject, AnnotationValue, Annotations, Axiom, AxiomKind, ClassExpression,
-    DataRange, Entity, EntityKind, FacetRestriction, Iri, Literal, Ontology, PropertyExpression,
+    DataPropertyExpression, DataRange, Entity, EntityKind, FacetRestriction, Iri, Literal, Ontology,
+    PropertyExpression,
 };
 
 // ---------------------------------------------------------------------------
@@ -199,6 +211,21 @@ const OWL_QUALIFIED_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#qualified
 const OWL_ANNOTATED_SOURCE: &str = "http://www.w3.org/2002/07/owl#annotatedSource";
 const OWL_ANNOTATED_PROPERTY: &str = "http://www.w3.org/2002/07/owl#annotatedProperty";
 const OWL_ANNOTATED_TARGET: &str = "http://www.w3.org/2002/07/owl#annotatedTarget";
+// 自反限制（OWL 2 RDF 映射表 10）：`_:x rdf:type owl:Restriction ; owl:onProperty p ;
+// owl:hasSelf "true"^^xsd:boolean`。
+const OWL_HAS_SELF: &str = "http://www.w3.org/2002/07/owl#hasSelf";
+// 键公理（表 13）：`CE owl:hasKey ( ope… dpe… )` —— 两个语法位置在同一个 rdf:List 里。
+const OWL_HAS_KEY: &str = "http://www.w3.org/2002/07/owl#hasKey";
+// n 元不相交（表 11/12）：`_:x rdf:type owl:AllDisjointProperties ; owl:members ( … )`。
+const OWL_MEMBERS: &str = "http://www.w3.org/2002/07/owl#members";
+const OWL_ALL_DISJOINT_PROPERTIES: &str = "http://www.w3.org/2002/07/owl#AllDisjointProperties";
+// 否定属性断言（表 16）：`_:x rdf:type owl:NegativePropertyAssertion` + 四条谓词。
+const OWL_NEGATIVE_PROPERTY_ASSERTION: &str =
+    "http://www.w3.org/2002/07/owl#NegativePropertyAssertion";
+const OWL_SOURCE_INDIVIDUAL: &str = "http://www.w3.org/2002/07/owl#sourceIndividual";
+const OWL_ASSERTION_PROPERTY: &str = "http://www.w3.org/2002/07/owl#assertionProperty";
+const OWL_TARGET_INDIVIDUAL: &str = "http://www.w3.org/2002/07/owl#targetIndividual";
+const OWL_TARGET_VALUE: &str = "http://www.w3.org/2002/07/owl#targetValue";
 
 /// 内建注解属性（无需 `Declaration(AnnotationProperty(...))` 也按注解处理）。
 ///
@@ -215,7 +242,7 @@ const BUILTIN_ANNOTATION_PROPERTIES: [&str; 6] = [
 ];
 
 /// `rdf:type` 的宾语里**属于 OWL/RDFS 词表**的那些（不是 `ClassAssertion` 的目标类）。
-pub(crate) const VOCAB_TYPE_OBJECTS: [&str; 18] = [
+pub(crate) const VOCAB_TYPE_OBJECTS: [&str; 20] = [
     OWL_CLASS,
     OWL_RESTRICTION,
     OWL_ONTOLOGY,
@@ -234,10 +261,12 @@ pub(crate) const VOCAB_TYPE_OBJECTS: [&str; 18] = [
     RDFS_DATATYPE,
     "http://www.w3.org/1999/02/22-rdf-syntax-ns#List",
     "http://www.w3.org/2002/07/owl#AllDisjointClasses",
+    OWL_NEGATIVE_PROPERTY_ASSERTION,
+    OWL_ALL_DISJOINT_PROPERTIES,
 ];
 
 /// 结构性谓词：出现在这些谓词上的三元组由 RDF 层解释，**不是**属性断言。
-const STRUCTURAL_PREDICATES: [&str; 22] = [
+const STRUCTURAL_PREDICATES: [&str; 29] = [
     RDF_TYPE,
     RDF_FIRST,
     RDF_REST,
@@ -260,6 +289,13 @@ const STRUCTURAL_PREDICATES: [&str; 22] = [
     OWL_DATATYPE_COMPLEMENT_OF,
     OWL_ONE_OF,
     OWL_IMPORTS,
+    OWL_HAS_SELF,
+    OWL_HAS_KEY,
+    OWL_MEMBERS,
+    OWL_SOURCE_INDIVIDUAL,
+    OWL_ASSERTION_PROPERTY,
+    OWL_TARGET_INDIVIDUAL,
+    OWL_TARGET_VALUE,
 ];
 
 // ---------------------------------------------------------------------------
@@ -563,34 +599,21 @@ pub fn to_graph(onto: &Ontology) -> Result<Graph, Vec<Diagnostic>> {
     Ok(emit.graph)
 }
 
-/// 本轮 model 新增、但 OWL 2 **RDF 映射尚未实现**的公理结构。
+/// 模型层已支持、但 OWL 2 **RDF 映射**尚未实现的结构。
 ///
-/// 返回结构名（写进 `ONTO-EXPORT-001` 的 subject 与 message），`None` 表示可映射。
-/// 存在的意义是把"模型已支持 / RDF 还没支持"这条边界做成**显式诊断**（R3：不静默丢），
-/// 而不是让写出器静默少写一条公理。
+/// 本函数现在只剩 `None` 一个返回值：`02 §19.2` 的 18 个类表达式变体与 34 个公理变体
+/// **全部**有 RDF 映射（brief #400）。保留这个显式匹配而不是直接删掉，是为了让
+/// 下一个新增变体**必编译不过**并强制表态（R3：不静默丢）；一旦某个新变体暂时没有 RDF 映射，
+/// 写进这里就会变成一条 `ONTO-EXPORT-001`，而不是静默少写一条公理。
 fn rdf_unmapped_axiom(kind: &AxiomKind) -> Option<&'static str> {
-    match kind {
-        AxiomKind::EquivalentDataProperties(_) => Some("EquivalentDataProperties"),
-        AxiomKind::DisjointDataProperties(_) => Some("DisjointDataProperties"),
-        AxiomKind::DatatypeDefinition(_, _) => Some("DatatypeDefinition"),
-        AxiomKind::HasKey(_, _, _) => Some("HasKey"),
-        AxiomKind::NegativeObjectPropertyAssertion(_, _, _) => {
-            Some("NegativeObjectPropertyAssertion")
-        }
-        AxiomKind::NegativeDataPropertyAssertion(_, _, _) => {
-            Some("NegativeDataPropertyAssertion")
-        }
-        _ => None,
-    }
+    let _ = kind;
+    None
 }
 
-/// 同上，类表达式侧（`ObjectOneOf` = 类位置的 `owl:oneOf`，`ObjectHasSelf` = `owl:hasSelf`）。
+/// 同上，类表达式侧。
 fn rdf_unmapped_class_expression(ce: &ClassExpression) -> Option<&'static str> {
-    match ce {
-        ClassExpression::ObjectOneOf(_) => Some("ObjectOneOf"),
-        ClassExpression::ObjectHasSelf(_) => Some("ObjectHasSelf"),
-        _ => None,
-    }
+    let _ = ce;
+    None
 }
 
 fn validate_ontology(onto: &Ontology, diags: &mut Vec<Diagnostic>) {
@@ -768,6 +791,9 @@ fn validate_arity(kind: &AxiomKind, diags: &mut Vec<Diagnostic>) {
         AxiomKind::EquivalentObjectProperties(items) | AxiomKind::DisjointObjectProperties(items) => {
             check(items.len(), 2, kind.tag(), diags)
         }
+        AxiomKind::EquivalentDataProperties(items) | AxiomKind::DisjointDataProperties(items) => {
+            check(items.len(), 2, kind.tag(), diags)
+        }
         AxiomKind::SameIndividual(items) | AxiomKind::DifferentIndividuals(items) => {
             check(items.len(), 2, kind.tag(), diags)
         }
@@ -817,6 +843,17 @@ fn validate_ce_arity(ce: &ClassExpression, diags: &mut Vec<Diagnostic>) {
         ClassExpression::ObjectIntersectionOf(items) | ClassExpression::ObjectUnionOf(items) => {
             for item in items {
                 validate_ce_arity(item, diags);
+            }
+        }
+        // 枚举类至少要有一个成员：空 `ObjectOneOf()` 没有 OWL 2 语义（写出来是空 rdf:List，
+        // 任何处理器都读不成类表达式），所以根上就拒，而不是写一份读不回来的图。
+        ClassExpression::ObjectOneOf(individuals) => {
+            if individuals.is_empty() {
+                diags.push(export_error(
+                    ce.key(),
+                    "ObjectOneOf 没有任何成员，OWL 2 不定义空枚举类",
+                    "至少给一个命名个体（R3：不静默改写成 owl:Nothing）",
+                ));
             }
         }
         ClassExpression::ObjectComplementOf(inner) => validate_ce_arity(inner, diags),
@@ -1364,11 +1401,31 @@ impl Emit {
                 Term::Literal(literal.clone()),
                 None,
             ),
-            // 这两个变体的 OWL 2 RDF 映射本轮**没有**实现（@owl-model 只做模型与
-            // Functional Syntax）。`validate_ontology` 会先在写 RDF 之前报
-            // `ONTO-EXPORT-001` 并点名结构，所以走不到这里；保留显式分支而不加 `_`，
-            // 是为了让"以后新增类表达式变体"必编译不过并强制表态（R3：不静默丢）。
-            ClassExpression::ObjectOneOf(_) | ClassExpression::ObjectHasSelf(_) => self.fresh(),
+            // 类位置的 `owl:oneOf`（OWL 2 RDF 映射表 9）：
+            // `_:x rdf:type owl:Class ; owl:oneOf ( <i1> … <in> )`。
+            // Protégé 写成 `rdf:parseType="Collection"`，但那与 rdf:first/rdf:rest 链
+            // 是**同一张图**（L1 判据是图同构不是字节），写全三元组对任何 RDF 处理器更稳。
+            ClassExpression::ObjectOneOf(individuals) => {
+                let node = self.fresh();
+                self.t(node.clone(), RDF_TYPE, Term::Iri(OWL_CLASS.to_string()));
+                let members: Vec<Term> = individuals
+                    .iter()
+                    .map(|individual| Term::Iri(individual.clone()))
+                    .collect();
+                let list = self.list(members);
+                self.t(node.clone(), OWL_ONE_OF, list);
+                node
+            }
+            // 自反限制（表 10）：`owl:onProperty p` + `owl:hasSelf "true"^^xsd:boolean`。
+            // 值**只能**是 `true`：`false` 没有对应结构（OWL 2 不定义 `ObjectHasSelf` 的取反写法）。
+            ClassExpression::ObjectHasSelf(property) => {
+                let property_term = self.pe(property);
+                let value = Term::Literal(Literal::typed(
+                    "true",
+                    format!("{NS_XSD}boolean"),
+                ));
+                self.restriction(property_term, OWL_HAS_SELF, value, None)
+            }
         }
     }
 
@@ -1777,15 +1834,122 @@ impl Emit {
                     Term::Iri(type_iri.to_string()),
                 );
             }
-            // 同上：RDF 映射本轮未实现，`validate_ontology` 已先报 `ONTO-EXPORT-001`
-            // 并点名结构（R3：不静默丢公理；显式分支而不是 `_` 防止将来漏掉）。
-            AxiomKind::EquivalentDataProperties(_)
-            | AxiomKind::DisjointDataProperties(_)
-            | AxiomKind::DatatypeDefinition(_, _)
-            | AxiomKind::HasKey(_, _, _)
-            | AxiomKind::NegativeObjectPropertyAssertion(_, _, _)
-            | AxiomKind::NegativeDataPropertyAssertion(_, _, _) => {}
+            // 等价数据属性（OWL 2 RDF 映射表 12）：与对象侧**同一个谓词**
+            // `owl:equivalentProperty`，星形展开。读写两侧靠声明区分数据/对象（见 `4.9`）。
+            AxiomKind::EquivalentDataProperties(items) => {
+                let mut sorted = items.clone();
+                sorted.sort();
+                if let Some((first, rest)) = sorted.split_first() {
+                    let first = Term::Iri(first.clone());
+                    for item in rest {
+                        self.t(first.clone(), OWL_EQUIVALENT_PROPERTY, Term::Iri(item.clone()));
+                    }
+                }
+            }
+            // 互斥数据属性（表 12）：二元写 `owl:propertyDisjointWith`，
+            // n>2 写 `_:x rdf:type owl:AllDisjointProperties ; owl:members ( … )`
+            // —— 这就是表里的两种写法（写全对边也能读回，但不是表里的形态）。
+            AxiomKind::DisjointDataProperties(items) => {
+                let mut sorted = items.clone();
+                sorted.sort();
+                sorted.dedup();
+                if sorted.len() == 2 {
+                    self.t(
+                        Term::Iri(sorted[0].clone()),
+                        OWL_PROPERTY_DISJOINT_WITH,
+                        Term::Iri(sorted[1].clone()),
+                    );
+                } else if sorted.len() > 2 {
+                    let members: Vec<Term> = sorted
+                        .iter()
+                        .map(|item| Term::Iri(item.clone()))
+                        .collect();
+                    let list = self.list(members);
+                    let node = self.fresh();
+                    self.t(
+                        node.clone(),
+                        RDF_TYPE,
+                        Term::Iri(OWL_ALL_DISJOINT_PROPERTIES.to_string()),
+                    );
+                    self.t(node, OWL_MEMBERS, list);
+                }
+            }
+            // 数据类型定义（表 12 末行）：`DT owl:equivalentClass T(DR)`
+            // —— **不是**写字符串：第二个操作数是完整的 `DataRange`。
+            AxiomKind::DatatypeDefinition(datatype, range) => {
+                let range = self.dr(range);
+                self.t(
+                    Term::Iri(datatype.clone()),
+                    OWL_EQUIVALENT_CLASS,
+                    range,
+                );
+            }
+            // 键公理（表 13）：`CE owl:hasKey ( ope… dpe… )`。
+            // 两个语法位置在 RDF 里是**同一个** rdf:List，顺序按结构规范的 ope→dpe。
+            // 组内顺序**原样保留**（不排序）：`HasKey` 的两个操作数列表在语义上是集合，
+            // 但模型存的是 `Vec`，排序会让 `read(write(m))` 与 `m` 不等（往返不保真）。
+            AxiomKind::HasKey(class, object_properties, data_properties) => {
+                let mut members: Vec<Term> =
+                    Vec::with_capacity(object_properties.len() + data_properties.len());
+                for item in object_properties {
+                    members.push(self.pe(item));
+                }
+                for item in data_properties {
+                    members.push(Term::Iri(item.clone()));
+                }
+                let list = self.list(members);
+                let class = self.ce(class);
+                self.t(class, OWL_HAS_KEY, list);
+            }
+            // 否定对象属性断言（表 16）：`_:x rdf:type owl:NegativePropertyAssertion`
+            // + `owl:sourceIndividual` / `owl:assertionProperty` / `owl:targetIndividual`。
+            AxiomKind::NegativeObjectPropertyAssertion(property, subject, object) => {
+                let assertion = self.negative_assertion_node(property);
+                self.t(
+                    assertion.clone(),
+                    OWL_SOURCE_INDIVIDUAL,
+                    Term::Iri(subject.clone()),
+                );
+                self.t(
+                    assertion,
+                    OWL_TARGET_INDIVIDUAL,
+                    Term::Iri(object.clone()),
+                );
+            }
+            // 否定数据属性断言（表 16）：同上，只把宾语换成 `owl:targetValue` 字面量。
+            AxiomKind::NegativeDataPropertyAssertion(property, subject, literal) => {
+                let assertion = self.negative_assertion_node(&PropertyExpression::ObjectProperty(
+                    property.clone(),
+                ));
+                self.t(
+                    assertion.clone(),
+                    OWL_SOURCE_INDIVIDUAL,
+                    Term::Iri(subject.clone()),
+                );
+                self.t(
+                    assertion,
+                    OWL_TARGET_VALUE,
+                    Term::Literal(literal.clone()),
+                );
+            }
         }
+    }
+
+    /// 否定属性断言的公共头三条：`rdf:type` + `owl:assertionProperty`。
+    ///
+    /// 主语与宾语由调用方补（对象侧 `owl:targetIndividual`、数据侧 `owl:targetValue`）——
+    /// 两者**互斥**，写成两个新节点会让往返多出一条公理。
+    fn negative_assertion_node(&mut self, property: &PropertyExpression) -> Term {
+        let node = self.fresh();
+        self.t(
+            node.clone(),
+            RDF_TYPE,
+            Term::Iri(OWL_NEGATIVE_PROPERTY_ASSERTION.to_string()),
+        );
+        // 数据属性没有逆属性，`pe` 对 `ObjectProperty(dp)` 就是写那个 IRI（`T(DPE)`）。
+        let property = self.pe(property);
+        self.t(node.clone(), OWL_ASSERTION_PROPERTY, property);
+        node
     }
 
     fn characteristic(&mut self, property: &PropertyExpression, type_iri: &str) {
@@ -1984,6 +2148,18 @@ impl<'a> Reader<'a> {
         self.data_properties.contains(iri)
     }
 
+    /// 是不是**已声明**的数据类型（`rdfs:Datatype`）。
+    ///
+    /// 用来区分 `DT owl:equivalentClass T(DR)`（= `DatatypeDefinition`）与
+    /// `C owl:equivalentClass CE`（= `EquivalentClasses`）—— 两者在 RDF 里是**同一个谓词**，
+    /// 声明是图→结构唯一可用的依据（不猜）。
+    fn is_datatype(&self, term: &Term) -> bool {
+        match term.as_iri() {
+            Some(iri) => self.datatypes.contains(iri),
+            None => false,
+        }
+    }
+
     fn looks_like_data_range(&self, term: &Term) -> bool {
         match term {
             Term::Literal(_) => true,
@@ -2078,12 +2254,32 @@ impl<'a> Reader<'a> {
         if let Some(property) = self.object(term, OWL_ON_PROPERTY) {
             return self.restriction_expression(term, &property);
         }
-        if self.has(term, OWL_ONE_OF) {
-            self.fail(
-                "空白节点带 owl:oneOf 出现在类位置：ObjectOneOf 已在结构模型与 Functional Syntax 中支持\
-                 （18 个类表达式变体之一），但 OWL 2 RDF 映射尚未实现（@owl-rdf 的 OWN）",
-            );
-            return None;
+        // 类位置的 `owl:oneOf`（`ObjectOneOf`，OWL 2 RDF 映射表 9）：成员必须是**命名个体**。
+        // 匿名个体不在 §19.2 的结构模型里，按 R3 报码并点名，而不是静默当成新的匿名个体。
+        if let Some(list) = self.object(term, OWL_ONE_OF) {
+            let members = self.read_list(&list)?;
+            self.take_all(term);
+            let mut individuals: Vec<Iri> = Vec::with_capacity(members.len());
+            for member in &members {
+                match member.as_iri() {
+                    Some(iri) => individuals.push(iri.to_string()),
+                    None => {
+                        self.fail(format!(
+                            "ObjectOneOf（类位置的 owl:oneOf）的成员 {} 不是命名个体：匿名个体没有 IRI，\
+                             `02 §19.2` 的结构模型装不下（R3：不静默造新个体）",
+                            member.key()
+                        ));
+                        return None;
+                    }
+                }
+            }
+            if individuals.is_empty() {
+                self.fail(
+                    "ObjectOneOf 的 rdf:List 是空的：OWL 2 不定义空枚举类（R3：不静默改成 owl:Nothing）",
+                );
+                return None;
+            }
+            return Some(ClassExpression::ObjectOneOf(individuals));
         }
         self.fail(format!(
             "空白节点 {} 既不是 owl:Restriction，也没有 owl:intersectionOf/unionOf/complementOf —— 读不成类表达式",
@@ -2128,6 +2324,24 @@ impl<'a> Reader<'a> {
             let property = self.property_expression(property)?;
             let individual = target.as_iri()?.to_string();
             return Some(ClassExpression::ObjectHasValue(property, individual));
+        }
+        // 自反限制（OWL 2 RDF 映射表 10）：`owl:hasSelf` 的值**只能**是 `true`。
+        // 收 `false` 或非布尔字面量就报码（不静默当成 `true`，也不静默丢掉整个限制）。
+        if let Some(target) = self.object(node, OWL_HAS_SELF) {
+            self.take_all(node);
+            let is_true = target
+                .as_literal()
+                .map(|literal| literal.lexical.trim() == "true")
+                .unwrap_or(false);
+            if !is_true {
+                self.fail(format!(
+                    "owl:hasSelf 的值必须是 \"true\"^^xsd:boolean（收到 {}）：OWL 2 不定义取反形态",
+                    target.key()
+                ));
+                return None;
+            }
+            let property = self.property_expression(property)?;
+            return Some(ClassExpression::ObjectHasSelf(property));
         }
         // 基数：`owl:minCardinality`（无填空）与 `owl:minQualifiedCardinality`（带填空）
         // 是**同一个公理的两种写法**，两种都必须读（Protégé 带填空时只写后者）。
@@ -2669,6 +2883,31 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
         {
             continue;
         }
+        // `DatatypeDefinition(DT DR)` 在 RDF 里就是 `DT owl:equivalentClass T(DR)`
+        // （OWL 2 RDF 映射表 12 末行）—— 与 `EquivalentClasses` **共用同一个谓词**，
+        // 靠“主语是不是已声明的 rdfs:Datatype”区分。不是猜：Protégé/OWL API 一定会写那条声明。
+        if reader.is_datatype(subject) {
+            if objects.len() != 1 {
+                reader.fail(format!(
+                    "数据类型 {} 上有 {} 条 owl:equivalentClass：DatatypeDefinition 只接受一个数据范围",
+                    subject.key(),
+                    objects.len()
+                ));
+                continue;
+            }
+            let object = objects[0].clone();
+            let before = reader.consumed.clone();
+            reader.take(subject, OWL_EQUIVALENT_CLASS, &object);
+            let Some(range) = reader.data_range(&object) else { continue };
+            let Some(datatype) = subject.as_iri().map(str::to_string) else { continue };
+            finish(
+                &mut reader,
+                before,
+                &mut records,
+                AxiomKind::DatatypeDefinition(datatype, range),
+            );
+            continue;
+        }
         let before = reader.consumed.clone();
         let mut members: Vec<ClassExpression> = Vec::new();
         let Some(first) = reader.class_expression(subject) else { continue };
@@ -2887,6 +3126,10 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
     }
 
     // 4.9 owl:equivalentProperty（星形）
+    //
+    // `EquivalentObjectProperties` 与 `EquivalentDataProperties` 在 RDF 里是**同一个谓词**
+    // （OWL 2 RDF 映射表 11/12），只能靠声明区分。判据：**所有**端点都是已声明的
+    // `owl:DatatypeProperty` 才是数据侧；否则走对象侧（不猜，也不凭空造 punning）。
     for subject in &subjects {
         let objects: Vec<Term> = reader.objects(subject, OWL_EQUIVALENT_PROPERTY).to_vec();
         if objects.is_empty()
@@ -2898,7 +3141,30 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
         {
             continue;
         }
+        let endpoints: Vec<&Term> = std::iter::once(subject).chain(objects.iter()).collect();
+        let data_side = endpoints.iter().all(|term| match term.as_iri() {
+            Some(iri) => reader.is_data_property(iri),
+            None => false,
+        });
         let before = reader.consumed.clone();
+        if data_side {
+            let mut properties: Vec<Iri> = endpoints
+                .iter()
+                .filter_map(|term| term.as_iri().map(str::to_string))
+                .collect();
+            for object in &objects {
+                reader.take(subject, OWL_EQUIVALENT_PROPERTY, object);
+            }
+            properties.sort();
+            properties.dedup();
+            finish(
+                &mut reader,
+                before,
+                &mut records,
+                AxiomKind::EquivalentDataProperties(properties),
+            );
+            continue;
+        }
         let mut members: Vec<PropertyExpression> = Vec::new();
         if let Some(first) = reader.property_expression(subject) {
             members.push(first);
@@ -2969,16 +3235,25 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                 continue;
             }
             let before = reader.consumed.clone();
+            // `DisjointObjectProperties` 与 `DisjointDataProperties` 共用
+            // `owl:propertyDisjointWith`（OWL 2 RDF 映射表 11/12）：**全组都是已声明的
+            // 数据属性**才是数据侧，否则对象侧（与 4.9 同一口径）。
+            let data_side = all.iter().all(|term| match term.as_iri() {
+                Some(iri) => reader.is_data_property(iri),
+                None => false,
+            });
             let mut members: Vec<PropertyExpression> = Vec::new();
-            if let Some(first) = reader.property_expression(&all[0]) {
-                members.push(first);
-            }
-            for (index, term) in all.iter().enumerate() {
-                if index == 0 {
-                    continue;
+            if !data_side {
+                if let Some(first) = reader.property_expression(&all[0]) {
+                    members.push(first);
                 }
-                if let Some(item) = reader.property_expression(term) {
-                    members.push(item);
+                for (index, term) in all.iter().enumerate() {
+                    if index == 0 {
+                        continue;
+                    }
+                    if let Some(item) = reader.property_expression(term) {
+                        members.push(item);
+                    }
                 }
             }
             for (i, a) in all.iter().enumerate() {
@@ -2986,6 +3261,24 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                     reader.take(a, OWL_PROPERTY_DISJOINT_WITH, b);
                     reader.take(b, OWL_PROPERTY_DISJOINT_WITH, a);
                 }
+            }
+            if data_side {
+                let mut irises: Vec<Iri> = all
+                    .iter()
+                    .filter_map(|term| term.as_iri().map(str::to_string))
+                    .collect();
+                irises.sort();
+                irises.dedup();
+                if irises.len() < 2 {
+                    continue;
+                }
+                finish(
+                    &mut reader,
+                    before,
+                    &mut records,
+                    AxiomKind::DisjointDataProperties(irises),
+                );
+                continue;
             }
             members.sort_by_key(PropertyExpression::key);
             finish(
@@ -3005,6 +3298,30 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
             }
             let before = reader.consumed.clone();
             reader.take(&left, OWL_PROPERTY_DISJOINT_WITH, &right);
+            // 同上：两端都是已声明数据属性 ⇒ `DisjointDataProperties`。
+            let data_side = [&left, &right].iter().all(|term| match term.as_iri() {
+                Some(iri) => reader.is_data_property(iri),
+                None => false,
+            });
+            if data_side {
+                let (Some(a), Some(b)) = (left.as_iri(), right.as_iri()) else {
+                    reader.fail("owl:propertyDisjointWith 的数据侧两端都必须是命名数据属性");
+                    continue;
+                };
+                let mut irises = vec![a.to_string(), b.to_string()];
+                irises.sort();
+                irises.dedup();
+                if irises.len() < 2 {
+                    continue;
+                }
+                finish(
+                    &mut reader,
+                    before,
+                    &mut records,
+                    AxiomKind::DisjointDataProperties(irises),
+                );
+                continue;
+            }
             let (Some(a), Some(b)) = (
                 reader.property_expression(&left),
                 reader.property_expression(&right),
@@ -3017,6 +3334,210 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                 &mut records,
                 AxiomKind::DisjointObjectProperties(vec![a, b]),
             );
+        }
+    }
+
+    // 4.10b n 元不相交属性：`_:x rdf:type owl:AllDisjointProperties ; owl:members ( … )`
+    //       （OWL 2 RDF 映射表 11/12 的 n>2 写法，Protégé 就写这个）
+    for subject in &subjects {
+        if subject.as_iri().is_some() {
+            continue;
+        }
+        // 必须是 `rdf:type owl:AllDisjointProperties` —— 只看“有 owl:members”会把
+        // `owl:AllDisjointClasses` / `owl:AllDifferent` 错读成不相交属性（静默改语义）。
+        let is_all_disjoint_properties = reader
+            .objects(subject, RDF_TYPE)
+            .iter()
+            .any(|term| term.as_iri() == Some(OWL_ALL_DISJOINT_PROPERTIES));
+        if !is_all_disjoint_properties {
+            continue;
+        }
+        let Some(list) = reader.object(subject, OWL_MEMBERS) else {
+            reader.fail(format!(
+                "owl:AllDisjointProperties {} 缺 owl:members（读不成 n 元不相交公理）",
+                subject.key()
+            ));
+            continue;
+        };
+        let Some(entries) = reader.read_list(&list) else { continue };
+        let before = reader.consumed.clone();
+        reader.take(subject, OWL_MEMBERS, &list);
+        reader.take_all(subject);
+        let members: Vec<Term> = entries;
+        let data_side = !members.is_empty()
+            && members.iter().all(|term| match term.as_iri() {
+                Some(iri) => reader.is_data_property(iri),
+                None => false,
+            });
+        if data_side {
+            let mut irises: Vec<Iri> = members
+                .iter()
+                .filter_map(|term| term.as_iri().map(str::to_string))
+                .collect();
+            irises.sort();
+            irises.dedup();
+            if irises.len() < 2 {
+                reader.fail(format!(
+                    "owl:AllDisjointProperties {} 的 owl:members 少于 2 个成员（n 元公理至少 2 个）",
+                    subject.key()
+                ));
+                continue;
+            }
+            finish(
+                &mut reader,
+                before,
+                &mut records,
+                AxiomKind::DisjointDataProperties(irises),
+            );
+        } else {
+            let mut properties: Vec<PropertyExpression> = Vec::new();
+            for term in &members {
+                if let Some(item) = reader.property_expression(term) {
+                    properties.push(item);
+                }
+            }
+            if properties.len() < 2 {
+                reader.fail(format!(
+                    "owl:AllDisjointProperties {} 的 owl:members 少于 2 个成员（n 元公理至少 2 个）",
+                    subject.key()
+                ));
+                continue;
+            }
+            properties.sort_by_key(PropertyExpression::key);
+            finish(
+                &mut reader,
+                before,
+                &mut records,
+                AxiomKind::DisjointObjectProperties(properties),
+            );
+        }
+    }
+
+    // 4.10c 键公理：`CE owl:hasKey ( ope… dpe… )`（OWL 2 RDF 映射表 13）
+    //
+    // 两个语法位置在 RDF 里是**同一个** rdf:List：按**声明**分到对象侧/数据侧
+    // （已声明 `owl:DatatypeProperty` 的进数据侧，其余进对象侧 —— 不猜）。
+    for subject in &subjects {
+        let lists: Vec<Term> = reader.objects(subject, OWL_HAS_KEY).to_vec();
+        for list in lists {
+            if reader
+                .consumed
+                .contains(&(subject.key(), OWL_HAS_KEY.to_string(), list.key()))
+            {
+                continue;
+            }
+            let before = reader.consumed.clone();
+            reader.take(subject, OWL_HAS_KEY, &list);
+            let Some(entries) = reader.read_list(&list) else { continue };
+            let Some(class) = reader.class_expression(subject) else { continue };
+            let mut object_properties: Vec<PropertyExpression> = Vec::new();
+            let mut data_properties: Vec<DataPropertyExpression> = Vec::new();
+            for term in &entries {
+                match term.as_iri() {
+                    Some(iri) if reader.is_data_property(iri) => {
+                        data_properties.push(iri.to_string());
+                    }
+                    _ => {
+                        if let Some(item) = reader.property_expression(term) {
+                            object_properties.push(item);
+                        }
+                    }
+                }
+            }
+            finish(
+                &mut reader,
+                before,
+                &mut records,
+                AxiomKind::HasKey(class, object_properties, data_properties),
+            );
+        }
+    }
+
+    // 4.10d 否定属性断言（OWL 2 RDF 映射表 16）：
+    //       `_:x rdf:type owl:NegativePropertyAssertion` +
+    //       `owl:sourceIndividual` / `owl:assertionProperty` / (
+    //       `owl:targetIndividual` **或** `owl:targetValue`）。
+    for subject in &subjects {
+        if subject.as_iri().is_some() {
+            continue;
+        }
+        let is_negative = reader
+            .objects(subject, RDF_TYPE)
+            .iter()
+            .any(|term| term.as_iri() == Some(OWL_NEGATIVE_PROPERTY_ASSERTION));
+        if !is_negative {
+            continue;
+        }
+        let source = reader.object(subject, OWL_SOURCE_INDIVIDUAL);
+        let property = reader.object(subject, OWL_ASSERTION_PROPERTY);
+        let target_individual = reader.object(subject, OWL_TARGET_INDIVIDUAL);
+        let target_value = reader.object(subject, OWL_TARGET_VALUE);
+        let before = reader.consumed.clone();
+        reader.take_all(subject);
+        let (Some(source), Some(property)) = (source, property) else {
+            reader.fail(format!(
+                "否定断言节点 {} 缺 owl:sourceIndividual 或 owl:assertionProperty（读不成否定断言）",
+                subject.key()
+            ));
+            continue;
+        };
+        let Some(source_iri) = source.as_iri().map(str::to_string) else {
+            reader.fail(format!(
+                "否定断言的 owl:sourceIndividual {} 不是命名个体（结构模型只装命名个体）",
+                source.key()
+            ));
+            continue;
+        };
+        match (target_individual, target_value) {
+            (Some(_), Some(_)) => {
+                reader.fail(format!(
+                    "否定断言节点 {} 同时带 owl:targetIndividual 与 owl:targetValue（两者互斥：前者是对象断言，后者是数据断言）",
+                    subject.key()
+                ));
+            }
+            (Some(target), None) => {
+                let Some(target_iri) = target.as_iri().map(str::to_string) else {
+                    reader.fail(format!(
+                        "NegativeObjectPropertyAssertion 的 owl:targetIndividual {} 不是命名个体",
+                        target.key()
+                    ));
+                    continue;
+                };
+                let Some(property) = reader.property_expression(&property) else { continue };
+                finish(
+                    &mut reader,
+                    before,
+                    &mut records,
+                    AxiomKind::NegativeObjectPropertyAssertion(property, source_iri, target_iri),
+                );
+            }
+            (None, Some(literal)) => {
+                let Some(literal) = literal.as_literal().cloned() else {
+                    reader.fail(format!(
+                        "NegativeDataPropertyAssertion 的 owl:targetValue {} 不是字面量",
+                        literal.key()
+                    ));
+                    continue;
+                };
+                let Some(property) = property.as_iri().map(str::to_string) else {
+                    reader.fail(
+                        "NegativeDataPropertyAssertion 的 owl:assertionProperty 必须是命名数据属性",
+                    );
+                    continue;
+                };
+                finish(
+                    &mut reader,
+                    before,
+                    &mut records,
+                    AxiomKind::NegativeDataPropertyAssertion(property, source_iri, literal),
+                );
+            }
+            (None, None) => {
+                reader.fail(format!(
+                    "否定断言节点 {} 既没有 owl:targetIndividual 也没有 owl:targetValue（读不成任何否定断言）",
+                    subject.key()
+                ));
+            }
         }
     }
 
@@ -4631,11 +5152,11 @@ Ontology(<urn:onto:ac25/ontology>
         syntax::read_functional(ofn, "ac25-roundtrip.ofn").expect("AC-25 样本必须可读")
     }
 
-    /// 覆盖 28 种**可映射到 RDF** 的公理 + 6 种数据范围 + 公理级注解的模型。
+    /// 覆盖 **34 种全部公理**（brief #400 把最后 6 种的 RDF 映射补齐）+ 18 个类表达式变体
+    /// + 6 种数据范围 + 公理级注解的模型。
     ///
-    /// 模型现在有 34 种公理（本轮 @owl-model 补了 6 种），其余 6 种的 OWL 2 RDF 映射
-    /// 尚未实现，由 `unmapped_axiom_variants_are_reported_not_dropped` 按"显式报码并点名"
-    /// 覆盖——不是漏掉。
+    /// 这里不再有“可映射 / 不可映射”的分野：`02 §19.2` 的 34 个公理变体**每一个**都有
+    /// OWL 2 RDF 映射，全部走往返。
     fn rich_model() -> Ontology {
         let mut onto = Ontology::new(iri("ontology"));
         onto.version_iri = Some(iri("ontology/1.0"));
@@ -4787,6 +5308,41 @@ Ontology(<urn:onto:ac25/ontology>
         push(
             &mut onto,
             AxiomKind::FunctionalDataProperty(iri("serial")),
+        );
+        // —— 本轮新增的 6 种公理（brief #400 把 RDF 映射补齐）——
+        // 两边都是**已声明的数据属性**才会读回 `Equivalent/DisjointDataProperties`（否则对象侧）。
+        push(
+            &mut onto,
+            AxiomKind::EquivalentDataProperties(vec![iri("serial"), iri("voltage")]),
+        );
+        push(
+            &mut onto,
+            AxiomKind::DisjointDataProperties(vec![iri("serial"), iri("voltage")]),
+        );
+        // `DatatypeDefinition(DT DR)` ⇒ `DT owl:equivalentClass T(DR)`（DT 已声明 `rdfs:Datatype`）。
+        push(
+            &mut onto,
+            AxiomKind::DatatypeDefinition(
+                iri("CustomType"),
+                DataRange::Datatype(format!("{NS_XSD}string")),
+            ),
+        );
+        // 两个操作数列表在 RDF 里是**同一个** rdf:List；读回时按声明分回两侧。
+        push(
+            &mut onto,
+            AxiomKind::HasKey(ce("Device"), vec![pe("attachedTo")], vec![iri("serial")]),
+        );
+        push(
+            &mut onto,
+            AxiomKind::NegativeObjectPropertyAssertion(pe("feeds"), iri("g1"), iri("d1")),
+        );
+        push(
+            &mut onto,
+            AxiomKind::NegativeDataPropertyAssertion(
+                iri("voltage"),
+                iri("g1"),
+                Literal::typed("230", format!("{NS_XSD}integer")),
+            ),
         );
 
         // —— 断言 ——
@@ -4974,8 +5530,7 @@ Ontology(<urn:onto:ac25/ontology>
         assert_eq!(
             comptime_axiom_count(),
             onto.axioms.len(),
-            "富模型必须覆盖 28 种**可映射**公理里的全部 28 条以上（改测试时要同步；\
-             另 6 种不可映射的由拒绝用例覆盖）"
+            "富模型必须覆盖全部 34 种公理（改测试时要同步）"
         );
     }
 
@@ -4987,10 +5542,9 @@ Ontology(<urn:onto:ac25/ontology>
     #[test]
     fn all_class_expression_variants_roundtrip() {
         let thing = ce("Thing");
-        // 本轮 @owl-model 把类表达式补到 18 个变体（+`ObjectOneOf` / `ObjectHasSelf`），
-        // 但这两个的 **OWL 2 RDF 映射** 还没实现（见 `rdf_unmapped_class_expression`）。
-        // 所以本用例按"全覆盖 = 可映射的逐个往返 + 不可映射的逐个报码"来判，
-        // 而不是把 18 悄悄缩成 16（那会把门禁改松，缺陷 #29 的同一类错误）。
+        // 计数纪律（缺陷 #29）：18 = 枚举变体个数，不是关键字出现次数。
+        // brief #400 把 `ObjectOneOf` / `ObjectHasSelf` 的 RDF 映射补齐后，**18 个变体全部**往返，
+        // 没有“不可映射”的尾巴。
         let mut variants: Vec<ClassExpression> = vec![
             ce("Atomic"),
             ClassExpression::ObjectIntersectionOf(vec![ce("A"), ce("B")]),
@@ -5014,6 +5568,10 @@ Ontology(<urn:onto:ac25/ontology>
                 filler: Some(Box::new(ce("A"))),
             },
             ClassExpression::ObjectHasValue(pe("p"), iri("d1")),
+            // 类位置的 `owl:oneOf`（`rdf:parseType="Collection"` 或 rdf:first/rest 链）。
+            ClassExpression::ObjectOneOf(vec![iri("d1"), iri("d2")]),
+            // `owl:hasSelf "true"^^xsd:boolean`。
+            ClassExpression::ObjectHasSelf(pe("p")),
             ClassExpression::DataSomeValuesFrom(
                 iri("dp"),
                 DataRange::Datatype(format!("{NS_XSD}integer")),
@@ -5039,14 +5597,10 @@ Ontology(<urn:onto:ac25/ontology>
             },
             ClassExpression::DataHasValue(iri("dp"), Literal::plain("40")),
         ];
-        let unmapped: Vec<ClassExpression> = vec![
-            ClassExpression::ObjectOneOf(vec![iri("d1"), iri("d2")]),
-            ClassExpression::ObjectHasSelf(pe("p")),
-        ];
-        // 计数纪律：18 = 可往返 16 + 明确拒绝 2，一个都不能少（数枚举变体，不数关键字）。
         assert_eq!(
-            variants.len() + unmapped.len(),
-            crate::model::CLASS_EXPRESSION_VARIANT_COUNT
+            variants.len(),
+            crate::model::CLASS_EXPRESSION_VARIANT_COUNT,
+            "18 个类表达式变体必须逐个覆盖（数枚举变体，不数关键字）"
         );
         variants.sort_by_key(ClassExpression::key);
 
@@ -5069,6 +5623,10 @@ Ontology(<urn:onto:ac25/ontology>
         onto.axioms.push(Axiom::new(AxiomKind::Declaration(
             Entity::NamedIndividual(iri("d1")),
         )));
+        // `ObjectOneOf` 的第二个成员也要显式声明，否则读侧会按位置补一条 Declaration。
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+            Entity::NamedIndividual(iri("d2")),
+        )));
         for variant in &variants {
             onto.axioms
                 .push(Axiom::new(AxiomKind::SubClassOf(variant.clone(), thing.clone())));
@@ -5076,67 +5634,82 @@ Ontology(<urn:onto:ac25/ontology>
         let onto = canonical(&onto);
         let text = write_turtle_string(&onto).expect("可写出");
         let back = read_turtle(&text, "ce.ttl").expect("可读回");
-        assert_same_ontology(&onto, &back, "16 个可映射的类表达式变体往返");
+        assert_same_ontology(&onto, &back, "18 个类表达式变体往返");
         assert_eq!(back, onto);
-
-        // 另外 2 个变体必须**显式报码并点名**，不许静默少写（R3）。
-        for variant in &unmapped {
-            let mut single = Ontology::new(iri("ontology"));
-            single.axioms.push(Axiom::new(AxiomKind::SubClassOf(
-                variant.clone(),
-                thing.clone(),
-            )));
-            let err = write_turtle_string(&single)
-                .expect_err("RDF 映射未实现的类表达式必须报码，不许静默丢");
-            let named = variant.key();
-            assert!(
-                err.iter().any(|d| d.code == codes::EXPORT_001
-                    && d.message.contains(variant_tag(&named))),
-                "必须点名缺哪种结构（{named}）：{err:?}"
-            );
-        }
-    }
-
-    /// 从 `ClassExpression::key()` 里取结构名（`ObjectOneOf(<a> <b>)` → `ObjectOneOf`）。
-    fn variant_tag(key: &str) -> &str {
-        key.split('(').next().unwrap_or(key)
     }
 
     #[test]
-    fn unmapped_axiom_variants_are_reported_not_dropped() {
-        // 计数纪律（缺陷 #29）：34 种公理 = 28 种可映射（`rich_model` 逐种覆盖）
-        // + 6 种 RDF 映射尚未实现（本用例逐个验证"报码并点名"）。一个都不能少。
+    fn all_34_axiom_kinds_roundtrip_through_rdf() {
+        // 计数纪律（缺陷 #29）：数**枚举变体**，不 grep 关键字（注释会命中）。
+        // brief #400 把最后 6 种的 RDF 映射补齐后：34 种公理 = `rich_model` 逐种往返。
         let mut tags: Vec<&str> = rich_model().axioms.iter().map(Axiom::tag).collect();
         tags.sort_unstable();
         tags.dedup();
-        assert_eq!(tags.len(), 28, "富模型必须逐种覆盖 28 种可映射公理：{tags:?}");
+        assert_eq!(
+            tags.len(),
+            crate::model::AXIOM_KIND_COUNT,
+            "富模型必须逐种覆盖全部 {} 种公理变体，实际 {tags:?}",
+            crate::model::AXIOM_KIND_COUNT
+        );
 
-        let unmapped: Vec<AxiomKind> = vec![
+        // 本轮新增的 6 种各自单独往返（不只“它们同时在富模型里”）。
+        let new_kinds: Vec<AxiomKind> = vec![
             AxiomKind::EquivalentDataProperties(vec![iri("dp1"), iri("dp2")]),
             AxiomKind::DisjointDataProperties(vec![iri("dp1"), iri("dp2")]),
             AxiomKind::DatatypeDefinition(
                 iri("Code"),
                 DataRange::Datatype(format!("{NS_XSD}string")),
             ),
-            AxiomKind::HasKey(ce("Atomic"), Vec::new(), Vec::new()),
+            AxiomKind::HasKey(ce("Atomic"), vec![pe("p")], vec![iri("dp")]),
             AxiomKind::NegativeObjectPropertyAssertion(pe("p"), iri("d1"), iri("d2")),
             AxiomKind::NegativeDataPropertyAssertion(iri("dp"), iri("d1"), Literal::plain("1")),
         ];
-        assert_eq!(
-            tags.len() + unmapped.len(),
-            crate::model::AXIOM_KIND_COUNT,
-            "可映射 + 不可映射必须等于公理变体总数"
-        );
-        for kind in unmapped {
+        assert_eq!(new_kinds.len(), 6, "brief #400 要求 8 个新变体中的这 6 个公理");
+        for kind in new_kinds {
             let tag = kind.tag();
             let mut onto = Ontology::new(iri("ontology"));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::ObjectProperty(iri(
+                    "p",
+                )))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::DataProperty(iri(
+                    "dp",
+                )))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::DataProperty(iri(
+                    "dp1",
+                )))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::DataProperty(iri(
+                    "dp2",
+                )))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::Class(iri("Atomic")))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::NamedIndividual(iri(
+                    "d1",
+                )))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::NamedIndividual(iri(
+                    "d2",
+                )))));
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::Datatype(iri(
+                    "Code",
+                )))));
             onto.axioms.push(Axiom::new(kind));
-            let err = write_turtle_string(&onto)
-                .expect_err("RDF 映射未实现的公理必须报码，不许静默丢");
-            assert!(
-                err.iter()
-                    .any(|d| d.code == codes::EXPORT_001 && d.subject.as_deref() == Some(tag)),
-                "必须点名 {tag}：{err:?}"
+            let onto = canonical(&onto);
+            let text = write_turtle_string(&onto)
+                .unwrap_or_else(|err| panic!("{tag} 必须能写成 RDF：{err:?}"));
+            let back = read_turtle(&text, "one.ttl")
+                .unwrap_or_else(|err| panic!("{tag} 必须能读回来：{err:?}"));
+            assert_eq!(back, onto, "{tag} 往返必须逐字段相等");
+            // R4：两次序列化逐字节相同
+            assert_eq!(
+                write_turtle_string(&onto).expect("可写出"),
+                text,
+                "{tag}：两次序列化必须逐字节相同"
             );
         }
     }
