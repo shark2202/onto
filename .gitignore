@@ -1,2 +1,4 @@
 target/
 org/*.lockdir
+# 验收器每次运行重新生成的证据产物（run.sh 可复现；账本与叙述仍入库）
+org/verdicts/
