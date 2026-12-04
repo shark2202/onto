@@ -3,7 +3,7 @@
   "verdict": "NOT-RUN",
   "title": "JSON-LD 回读同构",
   "spec": "01 §七 AC-07；04 §三 AC-07；04 §3.2 同构判定；03 §2.2 export；缺 import 入口见 03 §2.1",
-  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-07/S1 导出",
@@ -20,12 +20,12 @@
         {
           "what": "file_exists({work}/a.jsonld)",
           "ok": true,
-          "detail": "/Users/mac/本体论/onto-wt/acceptance/target/acceptance/ac-07/work/a.jsonld 存在且非空"
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-07/work/a.jsonld 存在且非空"
         },
         {
           "what": "file_json({work}/a.jsonld)",
           "ok": true,
-          "detail": "/Users/mac/本体论/onto-wt/acceptance/target/acceptance/ac-07/work/a.jsonld 是可解析 JSON"
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-07/work/a.jsonld 是可解析 JSON"
         },
         {
           "what": "all_codes_known()",

@@ -1,31 +1,31 @@
 {
   "ac": "AC-05",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "证据缺失（红/绿对照）",
   "spec": "01 §七 AC-05；04 §三 AC-05；03 §4；03 §2.3；03 §3.2",
-  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-05/S1 红",
       "cmd": "onto --root target/acceptance/ac-05 lint --json work/missing-evidence.onto",
-      "exit": 0,
-      "status": "FAIL",
+      "exit": 1,
+      "status": "PASS",
       "spec": "lint --json 于 verified 但无 @evidence 的断言：exit=1、ONTO-EVID-001、subject 非空、span 落到断言声明行（裁决 18）",
       "evidence": [
         {
           "what": "exit",
-          "ok": false,
-          "detail": "exit=0（期望 1）"
+          "ok": true,
+          "detail": "exit=1（期望 1）"
         },
         {
           "what": "code_present(ONTO-EVID-001)",
-          "ok": false,
-          "detail": "未出现 ONTO-EVID-001（实际 codes=['ONTO-LINT-008', 'ONTO-LINT-008']）"
+          "ok": true,
+          "detail": "出现 ONTO-EVID-001"
         },
         {
           "what": "all_codes_known()",
           "ok": true,
-          "detail": "2 条诊断全部在 03 §4 码表内"
+          "detail": "3 条诊断全部在 03 §4 码表内"
         },
         {
           "what": "no_internal()",
@@ -34,18 +34,18 @@
         },
         {
           "what": "diag_field(ONTO-EVID-001, severity, eq:error)",
-          "ok": false,
-          "detail": "诊断 ONTO-EVID-001 未出现，无法检查 severity"
+          "ok": true,
+          "detail": "ONTO-EVID-001.severity = 'error'（期望 'error'）"
         },
         {
           "what": "diag_field(ONTO-EVID-001, subject, str_nonempty)",
-          "ok": false,
-          "detail": "诊断 ONTO-EVID-001 未出现，无法检查 subject"
+          "ok": true,
+          "detail": "ONTO-EVID-001.subject = 'pv:Station/ST-001'"
         },
         {
           "what": "span_line_at_decl(ONTO-EVID-001, assert)",
-          "ok": false,
-          "detail": "诊断 ONTO-EVID-001 未出现"
+          "ok": true,
+          "detail": "span.line=19 指向 'assert A1: Station.code = \"ST-001\" @status(\"verified\")'（要求该行含 'assert'）"
         }
       ]
     },

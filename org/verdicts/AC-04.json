@@ -1,15 +1,15 @@
 {
   "ac": "AC-04",
-  "verdict": "FAIL",
+  "verdict": "PASS",
   "title": "非法环与环路径",
   "spec": "01 §七 AC-04；04 §三 AC-04；04 §9.1 确定性；03 §2.3 退出码；03 §3.2 机读尾缀",
-  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-04/S1",
       "cmd": "onto --root target/acceptance/ac-04 validate --json work/cycle.onto",
       "exit": 1,
-      "status": "FAIL",
+      "status": "PASS",
       "spec": "validate --json 于 part_of 成环：exit=1、ONTO-CYCLE-001、message 的机读尾缀给出闭合环路径、重复运行 diagnostics 序列一致",
       "evidence": [
         {
@@ -39,8 +39,8 @@
         },
         {
           "what": "cycle_path_closed(ONTO-CYCLE-001)",
-          "ok": false,
-          "detail": "message 缺 03 §3.2 机读尾缀 ' | path=<id> -> ... -> <id>'（不解析自由文本）: '关系 pv:part_of 声明为无环，但出现环 pv:Device/INV-001 -> pv:Device/INV-002 -> pv:Device/INV-003 -> pv:Device/INV-001'"
+          "ok": true,
+          "detail": "尾缀环路径 4 段，首尾闭合: 'pv:Device/INV-001 -> pv:Device/INV-002 -> pv:Device/INV-003 -> pv:Device/INV-001'"
         },
         {
           "what": "diagnostics_stable()",
