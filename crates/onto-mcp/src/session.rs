@@ -588,10 +588,11 @@ impl Session {
     }
 
     // -----------------------------------------------------------------------
-    // OWL 2 五工具（03 §5、02 §19.7 双入口）
+    // OWL 2 七工具（03 §5、02 §19.7 双入口）
     // -----------------------------------------------------------------------
     //
-    // 五个都是一次「读文件 → 调库函数 → 拼信封」，**没有会话状态**（不写快照、不碰事务）。
+    // 七个都是一次「读文件 → 调库函数 → 拼信封」，**没有会话状态**（不写快照、不碰事务，
+    // `owl_edit` 也只在给了 `out` 时写它自己声明的那个文件）。
     // 实现在 `src/owl.rs`：那里只有库函数调用，没有一行结构检查（04 AC-30 同源）。
 
     /// `owl_import`：读入 OWL 2 本体并给出公理计数。
@@ -617,6 +618,16 @@ impl Session {
     /// `owl_render`：类层次 / 属性矩阵只读视图。
     pub fn owl_render(&mut self, args: &Value) -> Envelope {
         crate::owl::render(&self.sandbox, args)
+    }
+
+    /// `owl_edit`：公理级编辑原语（幂等，02 §19.8、04 AC-31）。
+    pub fn owl_edit(&mut self, args: &Value) -> Envelope {
+        crate::owl::edit_axioms(&self.sandbox, args)
+    }
+
+    /// `owl_diff`：两份本体的语义 diff（公理级，04 AC-32）。
+    pub fn owl_diff(&mut self, args: &Value) -> Envelope {
+        crate::owl::diff_ontologies(&self.sandbox, args)
     }
 
     // -----------------------------------------------------------------------

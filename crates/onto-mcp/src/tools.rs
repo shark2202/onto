@@ -1,9 +1,9 @@
-//! 十个工具的 JSON Schema 与**schema 预算**（03 §5、02 第十三节、02 §19.7、AC-12）。
+//! 十二个工具的 JSON Schema 与**schema 预算**（03 §5、02 第十三节、02 §19.7、AC-12）。
 //!
-//! 工具面 = 属性图五工具（`eval`/`inspect`/`tx`/`query`/`export`）+ OWL 2 五工具
-//! （`owl_import`/`owl_export`/`owl_check`/`owl_profile`/`owl_render`，03 §5 的
-//! 「OWL 2 五工具」表）。**没有推理工具**（NG-01）：`owl_reason`/`classify`/`consistency`
-//! 不存在，也不得被加进来。
+//! 工具面 = 属性图五工具（`eval`/`inspect`/`tx`/`query`/`export`）+ OWL 2 七工具
+//! （`owl_import`/`owl_export`/`owl_check`/`owl_profile`/`owl_render`/`owl_edit`/`owl_diff`，
+//! 03 §5 的「OWL 2 七工具」表）＝ 5 + 7 = **12**。**没有推理工具**（NG-01）：
+//! `owl_reason`/`classify`/`consistency` 不存在，也不得被加进来。
 //!
 //! 预算判据（AC-12）：「工具 schema 总量不超过 1500 tokens」。token 数是分词器相关的量，
 //! 为了让判据**可复跑、不随分词器版本漂移**，本模块把它定义成一条确定性的估算式：
@@ -22,7 +22,7 @@
 use serde_json::{json, Value};
 
 /// 工具名（顺序固定：与 03 §5 的小节顺序一致，改序就改文档）。
-pub const NAMES: [&str; 10] = [
+pub const NAMES: [&str; 12] = [
     "eval",
     "inspect",
     "tx",
@@ -33,6 +33,8 @@ pub const NAMES: [&str; 10] = [
     "owl_check",
     "owl_profile",
     "owl_render",
+    "owl_edit",
+    "owl_diff",
 ];
 
 /// AC-12 的预算上限（tokens）。
@@ -43,7 +45,7 @@ pub fn tools_json() -> Value {
     json!([
         {
             "name": "eval",
-            "description": "Parse and validate an onto model, write the snapshot, return model_id and diagnostics.",
+            "description": "Parse, validate, snapshot; model_id.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -51,22 +53,22 @@ pub fn tools_json() -> Value {
                     "files": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Model paths relative to --root."
+                        "description": "Paths under --root."
                     },
-                    "strict": { "type": "boolean", "description": "Escalate warnings to errors." },
-                    "out": { "type": "string", "description": "Snapshot path; default .onto/snapshot.json." }
+                    "strict": { "type": "boolean", "description": "Warn as error." },
+                    "out": { "type": "string", "description": "Default .onto/snapshot.json." }
                 },
                 "additionalProperties": false
             }
         },
         {
             "name": "inspect",
-            "description": "Counts (types/entities/relations/assertions) and optional check diagnostics for a snapshot.",
+            "description": "Snapshot counts, optional check diagnostics.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model_id": { "type": "string", "description": "model_id returned by eval." },
-                    "lint": { "type": "boolean", "description": "Also run the check pipeline." }
+                    "model_id": { "type": "string", "description": "From eval." },
+                    "lint": { "type": "boolean", "description": "Also run check." }
                 },
                 "required": ["model_id"],
                 "additionalProperties": false
@@ -74,12 +76,12 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "tx",
-            "description": "Session transaction on .onto/snapshot.json: begin, commit or rollback. Uncommitted transactions roll back on exit.",
+            "description": "Transaction on .onto/snapshot.json.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "action": { "type": "string", "enum": ["begin", "commit", "rollback"] },
-                    "tx_id": { "type": "string", "description": "Transaction label; default tx-0001." }
+                    "tx_id": { "type": "string", "description": "Default tx-0001." }
                 },
                 "required": ["action"],
                 "additionalProperties": false
@@ -87,14 +89,14 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "query",
-            "description": "Path query over relations, e.g. Station -> Device -> Alarm. Rows are sorted by stable id.",
+            "description": "Path query, e.g. Station -> Device -> Alarm.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model_id": { "type": "string", "description": "model_id returned by eval." },
-                    "query": { "type": "string", "description": "Segment path; a segment may pin a key: Station[ST1]." },
+                    "model_id": { "type": "string", "description": "From eval." },
+                    "query": { "type": "string", "description": "Segment path; may pin Station[ST1]." },
                     "format": { "type": "string", "enum": ["json", "jsonl", "table"], "description": "Default json." },
-                    "limit": { "type": "integer", "description": "Row cap; exceeding it reports ONTO-LIMIT-001 instead of truncating." }
+                    "limit": { "type": "integer", "description": "Over cap: ONTO-LIMIT-001." }
                 },
                 "required": ["model_id", "query"],
                 "additionalProperties": false
@@ -102,11 +104,11 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "export",
-            "description": "Export a snapshot to a file under --root; returns path, bytes and sha256.",
+            "description": "Export a snapshot; path, bytes, sha256.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "model_id": { "type": "string", "description": "model_id returned by eval." },
+                    "model_id": { "type": "string", "description": "From eval." },
                     "format": { "type": "string", "enum": ["jsonld"] },
                     "path": { "type": "string", "description": "Output path relative to --root." }
                 },
@@ -116,11 +118,11 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_import",
-            "description": "Read an OWL 2 Functional Syntax file; returns axiom counts.",
+            "description": "Read an OWL 2 Functional file; counts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Ontology path under --root." },
+                    "path": { "type": "string", "description": "Path under --root." },
                     "format": { "type": "string", "enum": ["functional"] }
                 },
                 "required": ["path"],
@@ -129,11 +131,11 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_export",
-            "description": "Write the ontology as Functional Syntax; returns bytes and sha256.",
+            "description": "Write ontology as Functional Syntax.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Ontology path under --root." },
+                    "path": { "type": "string", "description": "Path under --root." },
                     "format": { "type": "string", "enum": ["functional"] },
                     "out": { "type": "string" }
                 },
@@ -143,11 +145,11 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_check",
-            "description": "DL structural checks (5 kinds). Violations are errors; no reasoning.",
+            "description": "DL structural checks (5 kinds); violations error.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Ontology path under --root." }
+                    "path": { "type": "string", "description": "Path under --root." }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -155,11 +157,11 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_profile",
-            "description": "OWL 2 profile by syntax fragment only (EL/QL/RL/DL/Full); no entailment.",
+            "description": "Profile by syntax fragment; no entailment.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "path": { "type": "string", "description": "Ontology path under --root." }
+                    "path": { "type": "string", "description": "Path under --root." }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -167,15 +169,51 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_render",
-            "description": "Render a read-only OWL view to SVG; returns bytes and sha256.",
+            "description": "Render a view to SVG; returns sha256.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "view": { "type": "string", "enum": ["class-hierarchy", "property-matrix"] },
-                    "path": { "type": "string", "description": "Ontology path under --root." },
+                    "path": { "type": "string", "description": "Path under --root." },
                     "out": { "type": "string" }
                 },
                 "required": ["view", "path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "owl_edit",
+            "description": "Edit axioms; changed (idempotent).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Path under --root." },
+                    "add": { "type": "array", "items": { "type": "string" }, "description": "Axioms to add." },
+                    "remove": { "type": "array", "items": { "type": "string" }, "description": "Axioms to remove." },
+                    "rename": {
+                        "type": "object",
+                        "properties": {
+                            "old": { "type": "string" },
+                            "new": { "type": "string" }
+                        },
+                        "required": ["old", "new"]
+                    },
+                    "out": { "type": "string", "description": "Omit to write nothing." }
+                },
+                "required": ["path"],
+                "additionalProperties": false
+            }
+        },
+        {
+            "name": "owl_diff",
+            "description": "Semantic diff: {added, removed}.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "base": { "type": "string", "description": "Base path under --root." },
+                    "ours": { "type": "string", "description": "Ours path under --root." }
+                },
+                "required": ["base", "ours"],
                 "additionalProperties": false
             }
         }
@@ -227,9 +265,9 @@ mod tests {
         println!("schema_tokens={count} (budget={SCHEMA_TOKEN_BUDGET})");
     }
 
-    /// 十个工具一个不多一个不少，且都带 inputSchema；**不许有推理工具**（NG-01）。
+    /// 十二个工具一个不多一个不少，且都带 inputSchema；**不许有推理工具**（NG-01）。
     #[test]
-    fn 恰好十个工具且各有_input_schema_且不含推理工具() {
+    fn 恰好十二个工具且各有_input_schema_且不含推理工具() {
         let tools = tools_json();
         let array = tools.as_array().expect("tools 是数组");
         assert_eq!(array.len(), NAMES.len());
@@ -247,13 +285,15 @@ mod tests {
         for forbidden in ["owl_reason", "classify", "consistency"] {
             assert!(!text.contains(forbidden), "不许提供推理工具 `{forbidden}`（NG-01）");
         }
-        // 五个 OWL 工具必须在（02 §19.7 双入口）。
+        // 七个 OWL 工具必须在（03 §5、02 §19.7 双入口）。
         for expected in [
             "owl_import",
             "owl_export",
             "owl_check",
             "owl_profile",
             "owl_render",
+            "owl_edit",
+            "owl_diff",
         ] {
             assert!(text.contains(expected), "缺 OWL 工具 `{expected}`");
         }
