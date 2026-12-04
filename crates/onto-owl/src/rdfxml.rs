@@ -48,9 +48,26 @@
 //!
 //! 支持：类型化节点元素 / `rdf:Description`、`rdf:about` / `rdf:nodeID` / `rdf:ID`（需 `xml:base`）、
 //! 属性写法（property attributes）、`rdf:resource` / `rdf:nodeID` / `rdf:datatype` / `xml:lang`、
-//! 嵌套节点元素、`rdf:parseType="Resource"`、名字空间作用域与实体引用。
-//! **不支持**（报 `ONTO-REF-001`）：`rdf:parseType="Literal"` / `"Collection"`、
-//! `rdf:li` 容器简写、属性元素上的 `rdf:ID` 重ification 简写。
+//! 嵌套节点元素、`rdf:parseType="Resource"`、**`rdf:parseType="Collection"`**、
+//! **`xml:base`（根元素与任意元素，含相对基址）**、名字空间作用域与实体引用。
+//!
+//! `rdf:parseType="Collection"` 落成 `rdf:first` / `rdf:rest` / `rdf:nil` 链 —— 与 Turtle 的
+//! `( … )` 是**同一份**三元组。这是 Protégé 写 `owl:intersectionOf` / `owl:unionOf` / `owl:oneOf`
+//! 的唯一写法；`owl:intersectionOf` / `owl:unionOf` / 数据侧的 `owl:oneOf` 因此都能读
+//! （类位置的 `owl:oneOf` 即 `ObjectOneOf` 不在 02 §19.2 的 16 个类表达式变体内，按 R3 报
+//! `ONTO-REF-001` 并点名）。
+//!
+//! **不支持**（报确定码并在 message 里点名缺的结构）：
+//! `rdf:parseType="Literal"`、`rdf:li` 容器简写、属性元素上的 `rdf:ID` 具体化简写、
+//! `rdf:parseType="Collection"` 与属性写法并存、`rdf:parseType` 与 `rdf:resource`/`rdf:nodeID`/`rdf:datatype`
+//! 并存（后者是文档非法，不是"后者覆盖前者"）。
+//!
+//! 写出侧把 RDF 集合写成**嵌套节点元素**（`rdf:first`/`rdf:rest` 的普通三元组），不写
+//! `rdf:parseType="Collection"`：两种写法是同一张图（L1 判据是图同构，不是字节相同），
+//! 而写全三元组对"任何 RDF 处理器都能读"更稳。
+//!
+//! 隐式 IRI 的 `Declaration` 由 [`crate::turtle::from_graph`] 统一补（本模块与 Turtle 共用同一张图，
+//! 不各写一套）。
 //!
 //! ```
 //! use onto_owl::model::{Axiom, AxiomKind, ClassExpression, Entity, Ontology};
@@ -89,6 +106,10 @@ const RDF_RESOURCE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#resource"
 const RDF_DATATYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#datatype";
 const RDF_PARSE_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#parseType";
 const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
+// RDF 集合的三件套（`rdf:parseType="Collection"` 落成的就是这份三元组形状）。
+const RDF_FIRST: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#first";
+const RDF_REST: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#rest";
+const RDF_NIL: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#nil";
 
 fn diag(code: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::error(code, message)
@@ -918,7 +939,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// 简化基址解析（与 Turtle 侧同口径；不做 RFC 3986 的完整相对引用解析）。
+    /// 简化基址解析（与 Turtle 侧同口径；不做 RFC 3986 的完整相对引用解析，
+    /// 只做 RDF/XML 实际会遇到的两类：**片段引用**与**路径引用**）。
+    ///
+    /// 片段引用（`#Pump`）必须**替换**基址的片段而不是拼在后面：
+    /// `xml:base="http://e.org/p#"` + `rdf:about="#Pump"` 的正确答案是
+    /// `http://e.org/p#Pump`，不是 `http://e.org/p##Pump`。
     fn resolve_iri(&mut self, iri: &str) -> Option<String> {
         if iri.contains(':') {
             return Some(iri.to_string());
@@ -929,13 +955,22 @@ impl<'a> Reader<'a> {
             ));
             return None;
         };
+        if iri.is_empty() {
+            return Some(base);
+        }
+        if let Some(fragment) = iri.strip_prefix('#') {
+            let cut = base.find('#').unwrap_or(base.len());
+            return Some(format!("{}#{fragment}", &base[..cut]));
+        }
         if base.ends_with('#') || base.ends_with('/') {
-            Some(format!("{base}{iri}"))
-        } else if let Some(index) = base.rfind('/') {
-            Some(format!("{}{iri}", &base[..=index]))
-        } else {
-            self.error(format!("基址 `{base}` 无法解析相对 IRI `{iri}`"));
-            None
+            return Some(format!("{base}{iri}"));
+        }
+        match base.rfind('/') {
+            Some(index) => Some(format!("{}{iri}", &base[..=index])),
+            None => {
+                self.error(format!("基址 `{base}` 无法解析相对 IRI `{iri}`"));
+                None
+            }
         }
     }
 
@@ -945,6 +980,58 @@ impl<'a> Reader<'a> {
             predicate: predicate.to_string(),
             object,
         });
+    }
+
+    /// 第一遍：先把 `xml:base` / `xml:lang` 落到当前作用域上。
+    ///
+    /// 必须**先扫完再解释 RDF 属性**：`<C rdf:about="#A" xml:base="…">` 与
+    /// `<C xml:base="…" rdf:about="#A">` 是同一个元素、同一份文档，属性书写顺序
+    /// 不得改变语义（R4）——否则基址生效与否取决于作者把 `xml:base` 写在前面还是后面。
+    fn apply_xml_attrs(&mut self, attrs: &[(String, String)]) -> Option<()> {
+        for (key, value) in attrs {
+            match key.as_str() {
+                "xml:lang" => self.lang = Some(value.clone()),
+                "xml:base" => self.set_base(value)?,
+                _ => {}
+            }
+        }
+        Some(())
+    }
+
+    /// `xml:base` 可以是相对引用（相对**当前**基址解析，XML Base §4）；
+    /// `xml:base=""` 表示"就用当前基址"（XML Base §3.1）。
+    fn set_base(&mut self, value: &str) -> Option<()> {
+        if value.is_empty() {
+            return Some(());
+        }
+        let resolved = self.resolve_iri(value)?;
+        self.base = Some(resolved);
+        Some(())
+    }
+
+    /// 把一个节点元素列表落成 RDF 集合（`rdf:first` / `rdf:rest` 链，空集合是 `rdf:nil`）。
+    ///
+    /// 这是 `rdf:parseType="Collection"` 的产物形状（RDF/XML §7.2.5
+    /// `parseTypeCollectionPropertyElt`）；与 Turtle 的 `( … )`、以及 [`crate::turtle`]
+    /// 的 `Emit::list` 是**同一份**三元组，不是第二套映射。
+    fn build_list(&mut self, items: Vec<Term>) -> Term {
+        if items.is_empty() {
+            return Term::Iri(RDF_NIL.to_string());
+        }
+        let total = items.len();
+        let head = self.fresh_bnode();
+        let mut cursor = head.clone();
+        for (index, item) in items.into_iter().enumerate() {
+            self.triple(cursor.clone(), RDF_FIRST, item);
+            if index + 1 == total {
+                self.triple(cursor.clone(), RDF_REST, Term::Iri(RDF_NIL.to_string()));
+            } else {
+                let next = self.fresh_bnode();
+                self.triple(cursor, RDF_REST, next.clone());
+                cursor = next;
+            }
+        }
+        head
     }
 
     fn read_document(&mut self) -> Option<()> {
@@ -961,12 +1048,16 @@ impl<'a> Reader<'a> {
                         return None;
                     }
                 }
-                Some(XmlEvent::Start { name, empty, .. }) => {
+                Some(XmlEvent::Start { name, attrs, empty }) => {
                     let iri = self.expand(&name)?;
                     if iri != RDF_RDF {
                         self.error(format!("根元素必须是 `rdf:RDF`，读到 `{name}`"));
                         return None;
                     }
+                    // 根元素上的 `xml:base` / `xml:lang` 是文档级默认值（RDF/XML §7.2.8 + XML Base）。
+                    // 不读它，`rdf:about="#Pump"` 这类相对引用就全部落不了地 ——
+                    // 而 Protégé 的 RDF/XML 几乎总是把 `xml:base` 写在根元素上。
+                    self.apply_xml_attrs(&attrs)?;
                     if empty {
                         self.pop_scope();
                         return Some(());
@@ -1013,13 +1104,9 @@ impl<'a> Reader<'a> {
         let saved_lang = self.lang.clone();
         let saved_base = self.base.clone();
 
+        self.apply_xml_attrs(attrs)?;
         for (key, value) in attrs {
-            if key == "xml:lang" {
-                self.lang = Some(value.clone());
-                continue;
-            }
-            if key == "xml:base" {
-                self.base = Some(value.clone());
+            if key == "xml:lang" || key == "xml:base" {
                 continue;
             }
             if key == "xmlns" || key.starts_with("xmlns:") {
@@ -1037,8 +1124,9 @@ impl<'a> Reader<'a> {
                     None => return None,
                 },
                 RDF_PARSE_TYPE => {
+                    // RDF/XML 只在**属性元素**上定义 `rdf:parseType`，节点元素上没有这条生产式。
                     self.unsupported(format!(
-                        "节点元素上的 `rdf:parseType=\"{value}\"` 不在本实现的子集内"
+                        "节点元素 `{name}` 上的 `rdf:parseType=\"{value}\"` 不是合法的 RDF/XML（`rdf:parseType` 只能写在属性元素上）"
                     ));
                     return None;
                 }
@@ -1125,13 +1213,9 @@ impl<'a> Reader<'a> {
         let saved_lang = self.lang.clone();
         let saved_base = self.base.clone();
 
+        self.apply_xml_attrs(attrs)?;
         for (key, value) in attrs {
-            if key == "xml:lang" {
-                self.lang = Some(value.clone());
-                continue;
-            }
-            if key == "xml:base" {
-                self.base = Some(value.clone());
+            if key == "xml:lang" || key == "xml:base" {
                 continue;
             }
             if key == "xmlns" || key.starts_with("xmlns:") {
@@ -1160,9 +1244,17 @@ impl<'a> Reader<'a> {
         }
 
         if let Some(kind) = parse_type {
+            // RDF/XML 的生产式里 `rdf:parseType` 与 `rdf:resource` / `rdf:nodeID` /
+            // `rdf:datatype` 是**互斥**的（§7.2.5 的 propertyElt 各分支）。同时出现不是
+            // "后者覆盖前者"，而是文档非法 —— 报码，不静默丢掉其中一个（R3）。
+            if resource.is_some() || node_id.is_some() || datatype.is_some() {
+                self.error(format!(
+                    "属性元素 `{name}` 同时给了 `rdf:parseType=\"{kind}\"` 与 rdf:resource/rdf:nodeID/rdf:datatype —— RDF/XML 里这三者互斥"
+                ));
+                return None;
+            }
             match kind.as_str() {
-                "Resource" => {
-                    let object = self.fresh_bnode();
+                "Resource" => {                    let object = self.fresh_bnode();
                     self.triple(subject.clone(), &predicate, object.clone());
                     for (attribute, value) in property_attributes {
                         let lang = self.lang.clone();
@@ -1207,9 +1299,55 @@ impl<'a> Reader<'a> {
                     self.base = saved_base;
                     return Some(());
                 }
+                "Collection" => {
+                    // RDF/XML §7.2.5 `parseTypeCollectionPropertyElt`：内容是**节点元素列表**，
+                    // 落成 RDF 集合（`rdf:first` / `rdf:rest` / `rdf:nil`）。
+                    // 这是 Protégé 写 `owl:intersectionOf` / `owl:unionOf` / `owl:oneOf` 的唯一写法。
+                    if !property_attributes.is_empty() {
+                        // `parseType="Collection"` 同时带属性写法：这条生产式里属性写法的归属
+                        // 有争议（列表头 vs 列表项），宁可不猜，报码并点名缺哪种结构（R3）。
+                        self.unsupported(format!(
+                            "属性元素 `{name}` 同时带了 `rdf:parseType=\"Collection\"` 与属性写法（propertyAttr）—— 本实现不支持这条组合，缺的是「属性写法归属于哪个节点」的归属规则"
+                        ));
+                        return None;
+                    }
+                    let mut items: Vec<Term> = Vec::new();
+                    if !empty {
+                        loop {
+                            match self.next() {
+                                None => {
+                                    self.error("`rdf:parseType=\"Collection\"` 未闭合");
+                                    return None;
+                                }
+                                Some(XmlEvent::Text(text)) => {
+                                    if !text.trim().is_empty() {
+                                        self.error(format!(
+                                            "`rdf:parseType=\"Collection\"` 里只允许节点元素（非空白文本 `{}` 不合法）",
+                                            text.trim()
+                                        ));
+                                        return None;
+                                    }
+                                }
+                                Some(XmlEvent::End { .. }) => break,
+                                Some(XmlEvent::Start {
+                                    name: child,
+                                    attrs: child_attrs,
+                                    empty: child_empty,
+                                }) => {
+                                    items.push(self.node_element(&child, &child_attrs, child_empty)?);
+                                }
+                            }
+                        }
+                    }
+                    let head = self.build_list(items);
+                    self.triple(subject.clone(), &predicate, head);
+                    self.lang = saved_lang;
+                    self.base = saved_base;
+                    return Some(());
+                }
                 other => {
                     self.unsupported(format!(
-                        "`rdf:parseType=\"{other}\"` 不在本实现的子集内（只支持 Resource）"
+                        "`rdf:parseType=\"{other}\"` 不在本实现的子集内（本实现只支持 Resource / Collection）"
                     ));
                     return None;
                 }
@@ -1827,6 +1965,14 @@ Ontology(<urn:onto:ac25/ontology>
     #[test]
     fn xml_literal_and_iri_escaping_survives() {
         let mut onto = Ontology::new(iri("ontology"));
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+            Entity::NamedIndividual(iri("i")),
+        )));
+        for name in ["dp", "dp2"] {
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+                Entity::DataProperty(iri(name)),
+            )));
+        }
         onto.axioms.push(Axiom::new(AxiomKind::DataPropertyAssertion(
             iri("dp"),
             iri("i"),
@@ -1858,19 +2004,458 @@ Ontology(<urn:onto:ac25/ontology>
         assert!(error[0].message.contains("owl:Ontology"), "诊断必须点名本体头");
     }
 
+    // ── Protégé 兼容（02 §19.3.0 的 L0/L1/L2；brief #383）──────────────
+    //
+    // 判据纪律：**样本按 Protégé 的输出格式手写**，不用 `write_rdfxml_string` 生成 ——
+    // 自己导出的文件只能证明"自洽"，不能证明"兼容"（04 AC-29b 第 4 条）。
+
+    /// Protégé 写 `owl:intersectionOf` / `owl:unionOf` / `owl:oneOf` 的**唯一**写法是
+    /// `rdf:parseType="Collection"`。本用例逐条对上 OWL 2 RDF 映射。
     #[test]
-    fn unsupported_parse_type_is_reported_not_guessed() {
-        let xml = r#"<?xml version="1.0"?>
+    fn protege_collections_are_read_through_rdf_lists() {
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#"
+         xml:base="urn:proto:prot#">
+  <owl:Ontology rdf:about="urn:proto:prot"/>
+  <owl:Class rdf:about="#Pump">
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:intersectionOf rdf:parseType="Collection">
+          <owl:Class rdf:about="#Device"/>
+          <owl:Restriction>
+            <owl:onProperty rdf:resource="#hasPart"/>
+            <owl:someValuesFrom rdf:resource="#Impeller"/>
+          </owl:Restriction>
+        </owl:intersectionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <owl:Class rdf:about="#Device"/>
+          <owl:Class rdf:about="#Consumable"/>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:ObjectProperty rdf:about="#hasPart"/>
+  <owl:Class rdf:about="#Device"/>
+  <owl:Class rdf:about="#Impeller"/>
+  <owl:Class rdf:about="#Consumable"/>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(xml, "prot.owl").expect("Protégé 的 Collection 写法必须读得动");
+        let base = "urn:proto:prot#";
+        let mut expected = vec![
+            format!("SubClassOf({base}Pump ObjectIntersectionOf({base}Device ObjectSomeValuesFrom({base}hasPart {base}Impeller)))"),
+            format!("SubClassOf({base}Pump ObjectUnionOf({base}Device {base}Consumable))"),
+            format!("Declaration(Class({base}Consumable))"),
+            format!("Declaration(Class({base}Device))"),
+            format!("Declaration(Class({base}Impeller))"),
+            format!("Declaration(Class({base}Pump))"),
+            format!("Declaration(ObjectProperty({base}hasPart))"),
+        ];
+        expected.sort();
+        assert_eq!(
+            axiom_set_key(&onto),
+            expected,
+            "Collection 必须解成 intersectionOf / unionOf 的 n 元公理"
+        );
+
+        // 能红 ①：把列表项换一个，公理必须跟着变（谓词/列表不许写死）。
+        let mutated = xml.replace("#Consumable", "#Rotor");
+        assert_ne!(mutated, xml, "改写必须真的发生了");
+        let back = read_rdfxml(&mutated, "mutated.owl").expect("改坏后仍可解析");
+        assert!(
+            axiom_set_key(&back)
+                .iter()
+                .any(|key| key.contains(&format!("{base}Rotor"))),
+            "列表项换成 #Rotor 后必须出现在 unionOf 里"
+        );
+        assert!(
+            !axiom_set_key(&back)
+                .iter()
+                .any(|key| key.contains(&format!("{base}Consumable"))),
+            "旧列表项必须消失（不许两份都在）"
+        );
+
+        // 能红 ②：**空** Collection 是合法 RDF（落成 `rdf:nil`），必须解成空 n 元操作数
+        //         而不是崩溃或静默丢。这里只断言"能读"且不炸 —— 空并集在结构上是合法的。
+        let empty = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:proto:empty"/>
+  <owl:Class rdf:about="urn:proto:empty#A">
+    <owl:equivalentClass>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection"/>
+      </owl:Class>
+    </owl:equivalentClass>
+  </owl:Class>
+</rdf:RDF>
+"##;
+        let empty_onto = read_rdfxml(empty, "empty.owl").expect("空 Collection 是合法 RDF");
+        assert!(
+            axiom_set_key(&empty_onto)
+                .iter()
+                .any(|key| key.contains("ObjectUnionOf()")),
+            "空 Collection 必须落成空操作数列表：{:?}",
+            axiom_set_key(&empty_onto)
+        );
+    }
+
+    /// Protégé 带填空的基数只写**限定基数**谓词（`owl:minQualifiedCardinality` + `owl:onClass`）。
+    /// 这是 OWL 2 RDF 映射表 10 的写法，也是 04 AC-29b 的 L2「restriction 逐条对上」。
+    #[test]
+    fn qualified_cardinality_written_by_protege_is_read() {
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#">
+  <owl:Ontology rdf:about="urn:proto:card"/>
+  <owl:Class rdf:about="urn:proto:card#Device">
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:proto:card#hasPart"/>
+        <owl:minQualifiedCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:minQualifiedCardinality>
+        <owl:onClass rdf:resource="urn:proto:card#Impeller"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:proto:card#hasPart"/>
+        <owl:maxQualifiedCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">4</owl:maxQualifiedCardinality>
+        <owl:onClass rdf:resource="urn:proto:card#Impeller"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:proto:card#serial"/>
+        <owl:qualifiedCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">2</owl:qualifiedCardinality>
+        <owl:onDataRange rdf:resource="http://www.w3.org/2001/XMLSchema#string"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:ObjectProperty rdf:about="urn:proto:card#hasPart"/>
+  <owl:DatatypeProperty rdf:about="urn:proto:card#serial"/>
+  <owl:Class rdf:about="urn:proto:card#Impeller"/>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(xml, "card.owl").expect("限定基数必须读得动");
+        let keys = axiom_set_key(&onto);
+        let base = "urn:proto:card#";
+        assert!(
+            keys.contains(&format!(
+                "SubClassOf({base}Device ObjectMinCardinality(1 {base}hasPart {base}Impeller))"
+            )),
+            "minQualifiedCardinality + onClass 必须读成带填空的 ObjectMinCardinality：{keys:?}"
+        );
+        assert!(
+            keys.contains(&format!(
+                "SubClassOf({base}Device ObjectMaxCardinality(4 {base}hasPart {base}Impeller))"
+            )),
+            "maxQualifiedCardinality 必须读成 ObjectMaxCardinality：{keys:?}"
+        );
+        assert!(
+            keys.contains(&format!(
+                "SubClassOf({base}Device DataExactCardinality(2 {base}serial http://www.w3.org/2001/XMLSchema#string))"
+            )),
+            "qualifiedCardinality + onDataRange 必须读成 DataExactCardinality：{keys:?}"
+        );
+
+        // 能红：把 min 改成 max，读回必须跟着翻（谓词不许写死成一种）。
+        let flipped = xml.replace("minQualifiedCardinality", "maxQualifiedCardinality");
+        assert_ne!(flipped, xml);
+        let back = read_rdfxml(&flipped, "flipped.owl").expect("改后仍可解析");
+        assert!(
+            !axiom_set_key(&back)
+                .iter()
+                .any(|key| key.contains("ObjectMinCardinality")),
+            "min 被改成 max 后不许还读成 min：{:?}",
+            axiom_set_key(&back)
+        );
+
+        // L1：写出必须用**限定**形态（W3C 表 10），再读回来逐字段相同。
+        let text = write_rdfxml_string(&onto).expect("可写出");
+        assert!(
+            text.contains("owl:minQualifiedCardinality") && text.contains("owl:onClass"),
+            "带填空的基数必须写成限定基数 + owl:onClass：\n{text}"
+        );
+        let roundtrip = read_rdfxml(&text, "card-roundtrip.owl").expect("可读回");
+        assert_eq!(roundtrip, onto, "限定基数往返必须逐字段相同");
+    }
+
+    /// 只在 restriction/表达式里出现的 IRI 必须**自动补 `Declaration`**，
+    /// 否则"导入 → 导出 → 再导入"在闭世界（02 §19.3）下断裂。
+    #[test]
+    fn implicit_iris_used_only_in_restrictions_get_declared() {
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:proto:implicit"/>
+  <owl:Class rdf:about="urn:proto:implicit#Pump">
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:proto:implicit#hasPart"/>
+        <owl:someValuesFrom rdf:resource="urn:proto:implicit#Impeller"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(xml, "implicit.owl").expect("可读入");
+        let keys = axiom_set_key(&onto);
+        // 能红：去掉自动补声明，下面两条就红。
+        assert!(
+            keys.contains(&"Declaration(ObjectProperty(urn:proto:implicit#hasPart))".to_string()),
+            "restriction 里出现的对象属性必须自动声明：{keys:?}"
+        );
+        assert!(
+            keys.contains(&"Declaration(Class(urn:proto:implicit#Impeller))".to_string()),
+            "restriction 里出现的类必须自动声明：{keys:?}"
+        );
+        // 内建词表（xsd/rdfs/owl/rdf）不补声明 —— 那不是缺失的实体。
+        assert!(
+            !keys.iter().any(|key| key.contains("XMLSchema#string")
+                && key.starts_with("Declaration")),
+            "内建数据类型不许补声明：{keys:?}"
+        );
+
+        // L1：写回 Functional 再读，公理集合必须**完全一致**（闭世界闭合）。
+        let functional = crate::turtle::write_turtle_string(&onto).expect("可写出");
+        let back = crate::turtle::read_turtle(&functional, "implicit.ttl").expect("可读回");
+        assert_eq!(
+            axiom_set_key(&back),
+            keys,
+            "补完声明后必须闭世界闭合（读→写→再读公理集合一致）"
+        );
+        assert_eq!(back, onto, "往返必须逐字段相同");
+    }
+
+    /// `xml:base` 在**根元素**上时（Protégé 的默认写法），相对 IRI 必须解析成绝对 IRI；
+    /// 且 `xml:base` 以 `#` 结尾时片段引用**替换**片段，不许拼出 `##`。
+    #[test]
+    fn xml_base_on_the_root_element_resolves_relative_iris() {
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xml:base="urn:proto:base#">
+  <owl:Ontology rdf:about="urn:proto:base"/>
+  <owl:Class rdf:about="#Pump"/>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(xml, "base.owl").expect("根元素上的 xml:base 必须生效");
+        let keys = axiom_set_key(&onto);
+        assert!(
+            keys.contains(&"Declaration(Class(urn:proto:base#Pump))".to_string()),
+            "`#Pump` 必须解析成 `urn:proto:base#Pump`：{keys:?}"
+        );
+        // 能红：把片段引用拼在基址后面（`##Pump`）就会红在这一条。
+        assert!(
+            !keys.iter().any(|key| key.contains("##")),
+            "片段引用必须替换片段，不许拼出 `##`：{keys:?}"
+        );
+
+        // 能红：删掉根元素的 `xml:base`，相对 IRI 必须报 PARSE-001 并点名 xml:base。
+        let without_base = xml.replace("         xml:base=\"urn:proto:base#\">", ">");
+        assert_ne!(without_base, xml, "改写必须真的发生了");
+        let error = read_rdfxml(&without_base, "nobase.owl")
+            .expect_err("没有 xml:base 的相对 IRI 必须报错，不许猜基址");
+        assert_eq!(error[0].code, codes::PARSE_001, "诊断码：{:?}", error);
+        assert!(
+            error[0].message.contains("xml:base"),
+            "诊断必须点名缺 xml:base：{}",
+            error[0].message
+        );
+    }
+
+    /// 嵌套 `xml:base` 必须**相对外层基址**解析（XML Base §4）；
+    /// 且属性的书写顺序不得改变语义（R4：同输入同输出）。
+    #[test]
+    fn nested_xml_base_resolves_against_the_enclosing_base() {
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xml:base="urn:proto:nested#">
+  <owl:Ontology rdf:about="urn:proto:nested"/>
+  <owl:Class xml:base="sub/" rdf:about="Inner"/>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(xml, "nested.owl").expect("嵌套 xml:base 必须可解析");
+        let keys = axiom_set_key(&onto);
+        assert!(
+            keys.contains(&"Declaration(Class(urn:proto:nested#sub/Inner))".to_string()),
+            "嵌套 `xml:base=\"sub/\"` 必须相对外层基址解析：{keys:?}"
+        );
+
+        // 属性顺序换一下：模型必须**逐字段相同**（不许"看作者把 xml:base 写在哪"）。
+        let reordered = xml.replace(
+            "  <owl:Class xml:base=\"sub/\" rdf:about=\"Inner\"/>",
+            "  <owl:Class rdf:about=\"Inner\" xml:base=\"sub/\"/>",
+        );
+        assert_ne!(reordered, xml, "改写必须真的发生了");
+        let other = read_rdfxml(&reordered, "nested.owl").expect("换序后仍可解析");
+        assert_eq!(other, onto, "属性书写顺序不得改变语义（R4）");
+    }
+
+    /// `rdf:nodeID`：同一个空白节点可以被**多处引用**（包括先引用后定义），
+    /// 读回来必须是同一个节点（不是各展开一份）。
+    #[test]
+    fn rdf_node_id_blank_nodes_are_shared_between_references() {
+        let xml = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:proto:bnode"/>
+  <owl:Class rdf:about="urn:proto:bnode#A">
+    <rdfs:subClassOf rdf:nodeID="r1"/>
+  </owl:Class>
+  <owl:Class rdf:about="urn:proto:bnode#B">
+    <rdfs:subClassOf rdf:nodeID="r1"/>
+  </owl:Class>
+  <owl:Restriction rdf:nodeID="r1">
+    <owl:onProperty rdf:resource="urn:proto:bnode#p"/>
+    <owl:someValuesFrom rdf:resource="urn:proto:bnode#C"/>
+  </owl:Restriction>
+  <owl:ObjectProperty rdf:about="urn:proto:bnode#p"/>
+  <owl:Class rdf:about="urn:proto:bnode#C"/>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(xml, "bnode.owl").expect("rdf:nodeID 必须可解析");
+        let keys = axiom_set_key(&onto);
+        // "同一个节点"的可判定形式：两条 subClassOf 的宾语是**同一个**空白节点，
+        // 所以它的 onProperty/someValuesFrom 只出现一次（若各展开一份，图上就是两份）。
+        let restrictions = keys
+            .iter()
+            .filter(|key| key.contains("ObjectSomeValuesFrom(urn:proto:bnode#p urn:proto:bnode#C)"))
+            .count();
+        assert_eq!(
+            restrictions, 2,
+            "两条 subClassOf 必须各自指向同一个 restriction：{keys:?}"
+        );
+        // 若 `rdf:nodeID` 没被共享（第二条引用变成"没有属性的空白节点"），
+        // 上面那次读取就会报 REF_001；能走到这里就说明共享成立。
+        // 能红：把第三条引用指向一个**从未定义**的 nodeID，必须报 REF_001 并点名，
+        //       不许把它静默丢成空节点。
+        let dangling = xml.replace(
+            "  <owl:Class rdf:about=\"urn:proto:bnode#B\">\n    <rdfs:subClassOf rdf:nodeID=\"r1\"/>",
+            "  <owl:Class rdf:about=\"urn:proto:bnode#B\">\n    <rdfs:subClassOf rdf:nodeID=\"missing\"/>",
+        );
+        assert_ne!(dangling, xml, "改写必须真的发生了");
+        let error = read_rdfxml(&dangling, "dangling.owl")
+            .expect_err("指向未定义 nodeID 的空白节点必须报错");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error.iter().any(|d| d.message.contains("missing")),
+            "诊断必须点名那个空白节点：{:?}",
+            error.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+        );
+    }
+
+    /// R3：读不动的结构必须报**确定码**并**点名缺哪种结构**，不许崩溃、不许静默丢。
+    #[test]
+    fn unsupported_structures_report_a_code_naming_the_missing_structure() {
+        // (a) `rdf:parseType="Literal"`：XML 字面量不在子集内。
+        let literal = r##"<?xml version="1.0"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
          xmlns:owl="http://www.w3.org/2002/07/owl#">
   <owl:Ontology rdf:about="urn:test:ontology"/>
   <rdf:Description rdf:about="urn:test:A">
-    <rdf:value rdf:parseType="Collection"><rdf:Description rdf:about="urn:test:B"/></rdf:value>
+    <rdf:value rdf:parseType="Literal">&lt;b&gt;x&lt;/b&gt;</rdf:value>
   </rdf:Description>
 </rdf:RDF>
-"#;
-        let error = read_rdfxml(xml, "collection.owl").expect_err("parseType=Collection 必须报错");
+"##;
+        let error = read_rdfxml(literal, "literal.owl").expect_err("parseType=Literal 必须报错");
         assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error[0].message.contains("Literal"),
+            "诊断必须点名 parseType=\"Literal\"：{}",
+            error[0].message
+        );
+
+        // (b) `rdf:parseType="Collection"` + 属性写法（propertyAttr）：这条组合不猜
+        //     （点名缺的是"属性写法归属于哪个节点"的归属规则）。
+        let collection_attrs = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <rdf:Description rdf:about="urn:test:A">
+    <rdf:value rdf:parseType="Collection" rdfs:label="列表"><rdf:Description rdf:about="urn:test:B"/></rdf:value>
+  </rdf:Description>
+</rdf:RDF>
+"##;
+        let error =
+            read_rdfxml(collection_attrs, "coll-attrs.owl").expect_err("Collection + 属性必须报错");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error[0].message.contains("Collection") && error[0].message.contains("属性写法"),
+            "诊断必须点名 Collection + 属性写法：{}",
+            error[0].message
+        );
+
+        // (b2) `rdf:parseType` 与 `rdf:nodeID` 互斥：同时出现是文档非法，不许静默丢 nodeID。
+        let parse_type_and_node = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <rdf:Description rdf:about="urn:test:A">
+    <rdf:value rdf:parseType="Resource" rdf:nodeID="n1"/>
+  </rdf:Description>
+</rdf:RDF>
+"##;
+        let error = read_rdfxml(parse_type_and_node, "parse-node.owl")
+            .expect_err("parseType 与 rdf:nodeID 互斥，必须报错");
+        assert_eq!(error[0].code, codes::PARSE_001, "诊断码：{:?}", error);
+        assert!(
+            error[0].message.contains("rdf:parseType") && error[0].message.contains("互斥"),
+            "诊断必须点名互斥：{}",
+            error[0].message
+        );
+
+        // (c) `rdf:parseType="Collection"` 里的非空白文本：RDF/XML 只允许节点元素。
+        let collection_text = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <rdf:Description rdf:about="urn:test:A">
+    <rdf:value rdf:parseType="Collection">裸文本</rdf:value>
+  </rdf:Description>
+</rdf:RDF>
+"##;
+        let error =
+            read_rdfxml(collection_text, "coll-text.owl").expect_err("Collection 里的裸文本必须报错");
+        assert_eq!(error[0].code, codes::PARSE_001, "诊断码：{:?}", error);
+
+        // (d) 类位置的 `owl:oneOf`（`ObjectOneOf`）不在 02 §19.2 的 16 个类表达式变体内 ——
+        //     必须报 REF_001 并**点名** ObjectOneOf，而不是静默丢成一个空类。
+        let one_of = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <owl:Class rdf:about="urn:test:A">
+    <owl:equivalentClass>
+      <rdf:Description>
+        <owl:oneOf rdf:parseType="Collection"><rdf:Description rdf:about="urn:test:x"/></owl:oneOf>
+      </rdf:Description>
+    </owl:equivalentClass>
+  </owl:Class>
+</rdf:RDF>
+"##;
+        let error = read_rdfxml(one_of, "oneof.owl").expect_err("类位置的 owl:oneOf 必须报错");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error
+                .iter()
+                .any(|d| d.message.contains("ObjectOneOf") || d.message.contains("oneOf")),
+            "诊断必须点名 ObjectOneOf：{:?}",
+            error.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+        );
     }
 
     // ── 第三方判定：rdflib 零警告 + 图同构（04 AC-25 / AC-29 的判据面）──────
@@ -1946,6 +2531,133 @@ print("OK", len(graphs[0]), len(graphs[1]), warnings, len(iris), len(bad),
             "两种序列化的三元组数必须相同：{stdout}"
         );
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// **Protégé 亲手写的** RDF/XML（绝对 IRI 版）与"我们写回的产物"必须图同构。
+    ///
+    /// 这一条是 04 AC-29b 第 4 条的正解：**禁止只测自己导出的文件**。上面那条
+    /// （`rdflib_parses_rdfxml_and_turtle_as_the_same_graph`）比的是"我们写出的两份产物"，
+    /// 只能证明自洽；这里比的是"Protégé 的原件"与"我们的产物"，才叫兼容。
+    ///
+    /// 为什么样本用**绝对 IRI** 而不是 `xml:base`：rdflib 7.6 的 RDF/XML 解析器**不实现
+    /// `xml:base`**（实测：根元素 `xml:base="urn:base:test#"` + `rdf:about="#A"` ⇒ `URIRef('#A')`，
+    /// 相对引用被解析到文档 URI 上）。所以带 `xml:base` 的样本**不可能**被 rdflib 判成同构，
+    /// 那是裁判的缺陷、不是产品的缺陷。`xml:base` 的 L1 用公理集合/IRI 集合判（见上面的用例）。
+    #[test]
+    fn rdflib_confirms_the_protege_written_sample_roundtrips_to_the_same_graph() {
+        let original = r##"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:xsd="http://www.w3.org/2001/XMLSchema#">
+  <owl:Ontology rdf:about="urn:proto:abs">
+    <rdfs:label xml:lang="en">Protégé 绝对 IRI 样本</rdfs:label>
+    <owl:imports rdf:resource="urn:proto:abs#imported"/>
+  </owl:Ontology>
+  <owl:Class rdf:about="urn:proto:abs#Pump">
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:intersectionOf rdf:parseType="Collection">
+          <owl:Class rdf:about="urn:proto:abs#Device"/>
+          <owl:Restriction>
+            <owl:onProperty rdf:resource="urn:proto:abs#hasPart"/>
+            <owl:someValuesFrom rdf:resource="urn:proto:abs#Impeller"/>
+          </owl:Restriction>
+        </owl:intersectionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+    <rdfs:subClassOf>
+      <owl:Class>
+        <owl:unionOf rdf:parseType="Collection">
+          <owl:Class rdf:about="urn:proto:abs#Device"/>
+          <owl:Class rdf:about="urn:proto:abs#Consumable"/>
+        </owl:unionOf>
+      </owl:Class>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:Class rdf:about="urn:proto:abs#Device">
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:proto:abs#hasPart"/>
+        <owl:minQualifiedCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">1</owl:minQualifiedCardinality>
+        <owl:onClass rdf:resource="urn:proto:abs#Impeller"/>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+  <owl:ObjectProperty rdf:about="urn:proto:abs#hasPart"/>
+  <owl:DatatypeProperty rdf:about="urn:proto:abs#serial"/>
+  <owl:Class rdf:about="urn:proto:abs#Impeller"/>
+  <owl:Class rdf:about="urn:proto:abs#Consumable"/>
+  <owl:NamedIndividual rdf:about="urn:proto:abs#p1"/>
+  <owl:Class rdf:about="urn:proto:abs#Grade">
+    <rdfs:subClassOf>
+      <owl:Restriction>
+        <owl:onProperty rdf:resource="urn:proto:abs#serial"/>
+        <owl:maxCardinality rdf:datatype="http://www.w3.org/2001/XMLSchema#nonNegativeInteger">2</owl:maxCardinality>
+      </owl:Restriction>
+    </rdfs:subClassOf>
+  </owl:Class>
+</rdf:RDF>
+"##;
+        let onto = read_rdfxml(original, "protege.owl").expect("Protégé 样本必须读得动");
+        let written = write_rdfxml_string(&onto).expect("可写出");
+
+        // 先做产品侧 L1：读→写→再读，公理集合与模型都完全一致。
+        let back = read_rdfxml(&written, "roundtrip.owl").expect("产物必须可读回");
+        assert_eq!(axiom_set_key(&back), axiom_set_key(&onto), "公理集合必须一致");
+        assert_eq!(back, onto, "模型必须逐字段相同");
+
+        let dir = std::env::temp_dir().join(format!("onto-protege-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("建临时目录");
+        let original_path = dir.join("original.owl");
+        let written_path = dir.join("written.owl");
+        std::fs::write(&original_path, original).expect("写原件");
+        std::fs::write(&written_path, &written).expect("写产物");
+
+        let script = r#"
+import io, contextlib, sys, warnings
+from rdflib import Graph
+from rdflib.compare import isomorphic
+
+graphs = []
+notes = 0
+for path in (sys.argv[1], sys.argv[2]):
+    graph = Graph()
+    buffer = io.StringIO()
+    with warnings.catch_warnings(record=True) as caught, \
+         contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+        warnings.simplefilter("always")
+        graph.parse(path, format="xml")
+    notes += len(caught) + len([l for l in buffer.getvalue().splitlines() if l.strip()])
+    graphs.append(graph)
+print("OK", len(graphs[0]), len(graphs[1]), notes,
+      "iso" if isomorphic(graphs[0], graphs[1]) else "notiso")
+"#;
+        let output = Command::new("python3")
+            .arg("-c")
+            .arg(script)
+            .arg(&original_path)
+            .arg(&written_path)
+            .output()
+            .expect("需要 python3 才能跑第三方 RDF 判定（rdflib）");
+        let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        assert!(
+            stdout.starts_with("OK"),
+            "rdflib 判定失败（需要 python3 + rdflib 7.x）：stdout={stdout} stderr={stderr}"
+        );
+        let fields: Vec<&str> = stdout.split_whitespace().collect();
+        assert_eq!(fields.len(), 5, "判定输出字段数不对：{stdout}");
+        assert_eq!(fields[3], "0", "rdflib 必须零警告：{stdout}");
+        assert_eq!(
+            fields[4], "iso",
+            "Protégé 原件与我们写回的产物必须图同构：{stdout}"
+        );
+        assert_eq!(
+            fields[1], fields[2],
+            "两边三元组数必须相同（读/写都不许丢结构）：{stdout}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

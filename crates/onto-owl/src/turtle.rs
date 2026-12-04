@@ -39,9 +39,13 @@
 //! | `SubObjectPropertyOf(ObjectPropertyChain(p…n) sup)` | `_:x rdf:type owl:ObjectProperty` + `_:x owl:propertyChainAxiom (…)` + `_:x rdfs:subPropertyOf T(sup)` |
 //! | `InverseObjectProperties(p q)` | `T(p) owl:inverseOf T(q)` |
 //! | `ObjectSomeValuesFrom(p CE)` | `_:x rdf:type owl:Restriction` + `_:x owl:onProperty T(p)` + `_:x owl:someValuesFrom T(CE)` |
-//! | `ObjectMinCardinality(n p [CE])` | `_:x owl:minCardinality "n"^^xsd:nonNegativeInteger`（+ 可选 `_:x owl:onClass T(CE)`；**省略填空不补 `owl:Thing`**） |
-//! | `ObjectExactCardinality` | `owl:cardinality`（不是 `owl:qualifiedCardinality`：后者只用于 DL 的 `ObjectExactCardinality` 带填空形态的旧写法） |
-//! | `DataMinCardinality(n dp [DR])` | `owl:minCardinality` + 可选 `owl:onDataRange T(DR)` |
+//! | `ObjectMinCardinality(n p [CE])` | 带填空：`_:x owl:minQualifiedCardinality "n"^^xsd:nonNegativeInteger` + `_:x owl:onClass T(CE)`；不带填空：`_:x owl:minCardinality …`（**省略填空不补 `owl:Thing`**） |
+//! | `ObjectExactCardinality(n p [CE])` | 带填空：`owl:qualifiedCardinality` + `owl:onClass`；不带填空：`owl:cardinality`（OWL 2 RDF 映射表 10） |
+//! | `DataMinCardinality(n dp [DR])` | 带填空：`owl:minQualifiedCardinality` + `owl:onDataRange T(DR)`；不带填空：`owl:minCardinality` |
+//!
+//! 基数两套谓词**读时都接受**（`owl:minCardinality` 与 `owl:minQualifiedCardinality` 是同一个
+//! 公理的两种写法）：Protégé/OWL API 带填空时只写限定那一支，不带填空时只写非限定那一支，
+//! 所以只认一套就不可能既读 Protégé 的文件又保住自己的往返（brief #383）。
 //! | `ObjectInverseOf(p)` | `_:x owl:inverseOf p` |
 //! | `DatatypeRestriction(dt f v…)` | `_:x rdf:type rdfs:Datatype` + `_:x owl:onDatatype dt` + `_:x owl:withRestrictions ( _:f… )`，每个 `_:f` 是 `facet value` 一条 |
 //! | 公理级 `Annotation(ap v)` | `_:a rdf:type owl:Axiom` + `owl:annotatedSource/Property/Target` + `_:a ap v`（该公理的**每条**三元组各具体化一次） |
@@ -54,6 +58,15 @@
 //! `DataPropertyDomain` / `DataPropertyRange` / `FunctionalDataProperty`），其余走对象侧。
 //! 没有声明时按"填充物像不像数据范围"判断（`rdfs:Datatype` / `xsd:` / 已声明的 `Datatype`）。
 //! **这条消歧规则是明文写下来的**，因为它是"图 → 结构"这一步唯一的启发式。
+//!
+//! # 隐式 IRI 自动补 `Declaration`（读侧）
+//!
+//! RDF 图里"位置"决定实体种类，但 RDF 没有 `Declaration` 概念：`Declaration(Class(:C))` 就是
+//! `:C rdf:type owl:Class` 一条三元组。只在 restriction/表达式/断言里出现的 IRI 若不自带
+//! 这条三元组，读回来的模型就缺 `Declaration`，于是"导入 → 导出 → 再导入"在闭世界
+//! （02 §19.3）下断裂。因此 [`from_graph`] 会按位置补声明，规则与三个"不猜"的边界见
+//! [`add_implicit_declarations`] 的文档。补出来的声明是**确定的**（排序后追加），两次读取
+//! 同一份输入得到同一个模型（R4）。
 //!
 //! # 确定性（R4）
 //!
@@ -97,7 +110,7 @@ use onto_core::api::{codes, Diagnostic, OntoError, SourceSpan};
 
 use crate::model::{
     Annotation, AnnotationSubject, AnnotationValue, Annotations, Axiom, AxiomKind, ClassExpression,
-    DataRange, Entity, FacetRestriction, Iri, Literal, Ontology, PropertyExpression,
+    DataRange, Entity, EntityKind, FacetRestriction, Iri, Literal, Ontology, PropertyExpression,
 };
 
 // ---------------------------------------------------------------------------
@@ -179,6 +192,10 @@ const OWL_HAS_VALUE: &str = "http://www.w3.org/2002/07/owl#hasValue";
 const OWL_MIN_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#minCardinality";
 const OWL_MAX_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#maxCardinality";
 const OWL_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#cardinality";
+// 限定基数（Protégé 带填空的基数的**唯一**写法，OWL 2 RDF 映射表 10）。
+const OWL_MIN_QUALIFIED_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#minQualifiedCardinality";
+const OWL_MAX_QUALIFIED_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#maxQualifiedCardinality";
+const OWL_QUALIFIED_CARDINALITY: &str = "http://www.w3.org/2002/07/owl#qualifiedCardinality";
 const OWL_ANNOTATED_SOURCE: &str = "http://www.w3.org/2002/07/owl#annotatedSource";
 const OWL_ANNOTATED_PROPERTY: &str = "http://www.w3.org/2002/07/owl#annotatedProperty";
 const OWL_ANNOTATED_TARGET: &str = "http://www.w3.org/2002/07/owl#annotatedTarget";
@@ -1027,6 +1044,25 @@ pub(crate) fn walk_kind_iris(kind: &AxiomKind, f: &mut impl FnMut(&str, &str)) {
     }
 }
 
+/// 基数谓词的**限定**形态（带填空时用；OWL 2 RDF 映射表 10）。
+fn qualified_cardinality(predicate: &str) -> &str {
+    match predicate {
+        OWL_MIN_CARDINALITY => OWL_MIN_QUALIFIED_CARDINALITY,
+        OWL_MAX_CARDINALITY => OWL_MAX_QUALIFIED_CARDINALITY,
+        _ => OWL_QUALIFIED_CARDINALITY,
+    }
+}
+
+/// 把限定/非限定基数谓词归一成非限定那一支（判"是 min / max / exact"只看这个）。
+fn unqualified_cardinality(predicate: &str) -> &str {
+    match predicate {
+        OWL_MIN_QUALIFIED_CARDINALITY => OWL_MIN_CARDINALITY,
+        OWL_MAX_QUALIFIED_CARDINALITY => OWL_MAX_CARDINALITY,
+        OWL_QUALIFIED_CARDINALITY => OWL_CARDINALITY,
+        other => other,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // 模型 → 图：发射器
 // ---------------------------------------------------------------------------
@@ -1263,7 +1299,16 @@ impl Emit {
             format!("{NS_XSD}nonNegativeInteger"),
         ));
         let property_term = self.pe(property);
-        let extra = if object_side {
+        // 带填空的基数写成**限定基数**（`owl:minQualifiedCardinality` + `owl:onClass`），
+        // 不带填空才写成 `owl:minCardinality` —— 这正是 OWL 2 RDF 映射表 10 的写法，
+        // 也是 Protégé/OWL API 写基数的唯一方式（02 §19.3.1 第 5 条、04 AC-29b 的 L2）。
+        let qualified = object_side && filler.is_some();
+        let predicate = if qualified {
+            qualified_cardinality(predicate)
+        } else {
+            predicate
+        };
+        let extra = if qualified {
             filler.map(|filler| (OWL_ON_CLASS, self.ce(filler)))
         } else {
             None
@@ -1282,7 +1327,17 @@ impl Emit {
             n.to_string(),
             format!("{NS_XSD}nonNegativeInteger"),
         ));
-        let extra = filler.map(|range| (OWL_ON_DATA_RANGE, self.dr(range)));
+        let qualified = filler.is_some();
+        let predicate = if qualified {
+            qualified_cardinality(predicate)
+        } else {
+            predicate
+        };
+        let extra = if qualified {
+            filler.map(|range| (OWL_ON_DATA_RANGE, self.dr(range)))
+        } else {
+            None
+        };
         self.restriction(Term::Iri(property.to_string()), predicate, count, extra)
     }
 
@@ -1953,20 +2008,27 @@ impl<'a> Reader<'a> {
             let individual = target.as_iri()?.to_string();
             return Some(ClassExpression::ObjectHasValue(property, individual));
         }
+        // 基数：`owl:minCardinality`（无填空）与 `owl:minQualifiedCardinality`（带填空）
+        // 是**同一个公理的两种写法**，两种都必须读（Protégé 带填空时只写后者）。
         for (predicate, object_side) in [
             (OWL_MIN_CARDINALITY, true),
             (OWL_MAX_CARDINALITY, true),
             (OWL_CARDINALITY, true),
+            (OWL_MIN_QUALIFIED_CARDINALITY, true),
+            (OWL_MAX_QUALIFIED_CARDINALITY, true),
+            (OWL_QUALIFIED_CARDINALITY, true),
         ] {
             if let Some(target) = self.object(node, predicate) {
                 let n = count(self, &target)?;
                 let on_class = self.object(node, OWL_ON_CLASS);
                 let on_data_range = self.object(node, OWL_ON_DATA_RANGE);
                 self.take_all(node);
+                // 限定与非限定在这里归一：判"是 min / max / exact"用 unqualified 那一支。
+                let base = unqualified_cardinality(predicate);
                 if let Some(range) = on_data_range {
                     let range = self.data_range(&range)?;
                     let property = property.as_iri()?.to_string();
-                    return Some(match predicate {
+                    return Some(match base {
                         OWL_MIN_CARDINALITY => ClassExpression::DataMinCardinality {
                             n,
                             property,
@@ -1996,7 +2058,7 @@ impl<'a> Reader<'a> {
                     if let Some(iri) = property.as_iri() {
                         if self.is_data_property(iri) {
                             let property = iri.to_string();
-                            return Some(match predicate {
+                            return Some(match base {
                                 OWL_MIN_CARDINALITY => ClassExpression::DataMinCardinality {
                                     n,
                                     property,
@@ -2017,7 +2079,7 @@ impl<'a> Reader<'a> {
                     }
                 }
                 let property = self.property_expression(property)?;
-                return Some(match predicate {
+                return Some(match base {
                     OWL_MIN_CARDINALITY => ClassExpression::ObjectMinCardinality {
                         n,
                         property,
@@ -3185,8 +3247,300 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
         return Err(reader.diags);
     }
 
+    // ── 7. 隐式 IRI 自动补 `Declaration` ─────────────────────────────────
+    add_implicit_declarations(&mut ontology);
+
     ontology.canonicalize();
     Ok(ontology)
+}
+
+// ---------------------------------------------------------------------------
+// 隐式声明（L2：闭世界下 "导入 → 导出 → 再导入" 必须自洽）
+// ---------------------------------------------------------------------------
+
+/// 内建词表：`rdf:` / `rdfs:` / `owl:` / `xsd:`。OWL 2 不要求声明内建实体。
+fn is_builtin_vocabulary(iri: &str) -> bool {
+    [NS_OWL, NS_RDF, NS_RDFS, NS_XSD]
+        .iter()
+        .any(|prefix| iri.starts_with(prefix))
+}
+
+/// 隐式声明：RDF 图里"**位置**"决定实体种类，但 RDF 没有 `Declaration` 概念 ——
+/// 只在表达式/断言里出现的 IRI 若不自带 `rdf:type owl:Class` 之类的三元组，读回来的
+/// 模型就缺 `Declaration`，于是"导入 → 导出 → 再导入"在闭世界下断裂
+/// （导出侧报 `ONTO-REF-001: IRI 被引用但未声明`）。
+///
+/// 本函数按**位置**给这些 IRI 补 `Declaration`（位置 → 种类由 OWL 2 结构映射定，不是猜）：
+///
+/// | 位置 | 补的声明 |
+/// |---|---|
+/// | 类表达式里的 `Atomic` / `DisjointUnion` 的被定义类 | `Class` |
+/// | 对象属性表达式（含 `ObjectInverseOf(p)` 的 `p`） | `ObjectProperty` |
+/// | 数据属性表达式 | `DataProperty` |
+/// | 个体位置（断言、`hasValue`、`same/different`） | `NamedIndividual` |
+/// | 数据范围里的命名类型、字面量的 `datatype` | `Datatype` |
+/// | `AnnotationAssertion` 的注解属性位 | `AnnotationProperty` |
+///
+/// 三条保守规则（**不猜**，R3）：
+/// 1. **内建词表**不补 —— OWL 2 不要求声明内建实体；
+/// 2. 该 IRI 已经有**任意种类**的 `Declaration` 就不再补 —— 幂等，且不会把已声明的
+///    `Class` 又补成 `NamedIndividual`（那是凭空造 punning）；
+/// 3. **种类歧义**的位置一个都不补：注解**主语**与注解的 **IRI 值**只知道"这是个 IRI"，
+///    补错种类就是造 punning。这类图导出 Functional 时仍会报 `ONTO-REF-001` 并点名 IRI
+///    （显式诊断，不是静默丢）。Protégé 会给这些 IRI 写 `rdf:type`，所以真实文件里不缺。
+fn add_implicit_declarations(ontology: &mut Ontology) {
+    let mut declared: BTreeSet<String> = BTreeSet::new();
+    for axiom in &ontology.axioms {
+        if let AxiomKind::Declaration(entity) = &axiom.kind {
+            declared.insert(entity.iri().to_string());
+        }
+    }
+
+    // IRI → 它被用到的全部种类。用 `BTreeMap` 保证遍历顺序确定（R4）。
+    let mut usages: BTreeMap<String, BTreeSet<EntityKind>> = BTreeMap::new();
+    for axiom in &ontology.axioms {
+        collect_implicit_usage(&axiom.kind, &mut usages);
+        for annotation in &axiom.annotations {
+            collect_annotation_usage(annotation, &mut usages);
+        }
+    }
+    for annotation in &ontology.annotations {
+        collect_annotation_usage(annotation, &mut usages);
+    }
+
+    let mut added: Vec<Entity> = Vec::new();
+    for (iri, mut kinds) in usages {
+        if declared.contains(&iri) || is_builtin_vocabulary(&iri) {
+            continue;
+        }
+        // 同一个 IRI 既是对象/数据属性又是注解属性时，"注解属性"是**最弱**的证据
+        // （OWL 2 DL 允许 ObjectProperty/AnnotationProperty punning，但补声明不该主动造 punning）。
+        // 丢掉最弱的那一类，剩下的种类是源文件里别处明确用过的。
+        if kinds.len() > 1 {
+            kinds.remove(&EntityKind::AnnotationProperty);
+        }
+        for kind in kinds {
+            added.push(entity_of(kind, iri.clone()));
+        }
+    }
+
+    added.sort();
+    added.dedup();
+    for entity in added {
+        ontology.axioms.push(Axiom::new(AxiomKind::Declaration(entity)));
+    }
+}
+
+fn entity_of(kind: EntityKind, iri: String) -> Entity {
+    match kind {
+        EntityKind::Class => Entity::Class(iri),
+        EntityKind::ObjectProperty => Entity::ObjectProperty(iri),
+        EntityKind::DataProperty => Entity::DataProperty(iri),
+        EntityKind::AnnotationProperty => Entity::AnnotationProperty(iri),
+        EntityKind::NamedIndividual => Entity::NamedIndividual(iri),
+        EntityKind::Datatype => Entity::Datatype(iri),
+    }
+}
+
+fn note_usage(usages: &mut BTreeMap<String, BTreeSet<EntityKind>>, kind: EntityKind, iri: &str) {
+    usages.entry(iri.to_string()).or_default().insert(kind);
+}
+
+fn collect_ce_usage(expression: &ClassExpression, usages: &mut BTreeMap<String, BTreeSet<EntityKind>>) {
+    match expression {
+        ClassExpression::Atomic(iri) => note_usage(usages, EntityKind::Class, iri),
+        ClassExpression::ObjectIntersectionOf(items) | ClassExpression::ObjectUnionOf(items) => {
+            for item in items {
+                collect_ce_usage(item, usages);
+            }
+        }
+        ClassExpression::ObjectComplementOf(inner) => collect_ce_usage(inner, usages),
+        ClassExpression::ObjectSomeValuesFrom(property, filler)
+        | ClassExpression::ObjectAllValuesFrom(property, filler) => {
+            collect_pe_usage(property, usages);
+            collect_ce_usage(filler, usages);
+        }
+        ClassExpression::ObjectMinCardinality { property, filler, .. }
+        | ClassExpression::ObjectMaxCardinality { property, filler, .. }
+        | ClassExpression::ObjectExactCardinality { property, filler, .. } => {
+            collect_pe_usage(property, usages);
+            if let Some(inner) = filler {
+                collect_ce_usage(inner, usages);
+            }
+        }
+        ClassExpression::ObjectHasValue(property, individual) => {
+            collect_pe_usage(property, usages);
+            note_usage(usages, EntityKind::NamedIndividual, individual);
+        }
+        ClassExpression::DataSomeValuesFrom(property, range)
+        | ClassExpression::DataAllValuesFrom(property, range) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            collect_dr_usage(range, usages);
+        }
+        ClassExpression::DataMinCardinality { property, filler, .. }
+        | ClassExpression::DataMaxCardinality { property, filler, .. }
+        | ClassExpression::DataExactCardinality { property, filler, .. } => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            if let Some(range) = filler {
+                collect_dr_usage(range, usages);
+            }
+        }
+        ClassExpression::DataHasValue(property, literal) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            collect_literal_usage(literal, usages);
+        }
+    }
+}
+
+fn collect_pe_usage(
+    property: &PropertyExpression,
+    usages: &mut BTreeMap<String, BTreeSet<EntityKind>>,
+) {
+    // `ObjectInverseOf(p)` 在 RDF 里是 `_:x owl:inverseOf p` —— 没有 `rdf:type`，
+    // 所以不补声明就会往返断裂。补的是 `ObjectProperty`（"逆"本身没有自己的种类）。
+    note_usage(usages, EntityKind::ObjectProperty, property.iri());
+}
+
+fn collect_dr_usage(range: &DataRange, usages: &mut BTreeMap<String, BTreeSet<EntityKind>>) {
+    match range {
+        DataRange::Datatype(iri) => note_usage(usages, EntityKind::Datatype, iri),
+        DataRange::DataIntersectionOf(items) | DataRange::DataUnionOf(items) => {
+            for item in items {
+                collect_dr_usage(item, usages);
+            }
+        }
+        DataRange::DataComplementOf(inner) => collect_dr_usage(inner, usages),
+        DataRange::DataOneOf(literals) => {
+            for literal in literals {
+                collect_literal_usage(literal, usages);
+            }
+        }
+        DataRange::DatatypeRestriction {
+            datatype,
+            restrictions,
+        } => {
+            note_usage(usages, EntityKind::Datatype, datatype);
+            for restriction in restrictions {
+                collect_literal_usage(&restriction.value, usages);
+            }
+        }
+    }
+}
+
+fn collect_literal_usage(
+    literal: &Literal,
+    usages: &mut BTreeMap<String, BTreeSet<EntityKind>>,
+) {
+    if let Some(datatype) = &literal.datatype {
+        note_usage(usages, EntityKind::Datatype, datatype);
+    }
+}
+
+fn collect_annotation_usage(
+    annotation: &Annotation,
+    usages: &mut BTreeMap<String, BTreeSet<EntityKind>>,
+) {
+    note_usage(usages, EntityKind::AnnotationProperty, &annotation.property);
+    // 注解的 IRI 值（`rdfs:seeAlso <…>`）与注解主语：只知道"这是个 IRI"，种类歧义 ⇒ 不补。
+    if let AnnotationValue::Literal(literal) = &annotation.value {
+        collect_literal_usage(literal, usages);
+    }
+    for nested in &annotation.annotations {
+        collect_annotation_usage(nested, usages);
+    }
+}
+
+fn collect_implicit_usage(
+    kind: &AxiomKind,
+    usages: &mut BTreeMap<String, BTreeSet<EntityKind>>,
+) {
+    match kind {
+        AxiomKind::SubClassOf(sub, sup) => {
+            collect_ce_usage(sub, usages);
+            collect_ce_usage(sup, usages);
+        }
+        AxiomKind::EquivalentClasses(items) | AxiomKind::DisjointClasses(items) => {
+            for item in items {
+                collect_ce_usage(item, usages);
+            }
+        }
+        AxiomKind::DisjointUnion(defined, items) => {
+            note_usage(usages, EntityKind::Class, defined);
+            for item in items {
+                collect_ce_usage(item, usages);
+            }
+        }
+        AxiomKind::SubObjectPropertyOf(chain, sup) => {
+            for item in chain {
+                collect_pe_usage(item, usages);
+            }
+            collect_pe_usage(sup, usages);
+        }
+        AxiomKind::EquivalentObjectProperties(items) | AxiomKind::DisjointObjectProperties(items) => {
+            for item in items {
+                collect_pe_usage(item, usages);
+            }
+        }
+        AxiomKind::InverseObjectProperties(left, right) => {
+            collect_pe_usage(left, usages);
+            collect_pe_usage(right, usages);
+        }
+        AxiomKind::ObjectPropertyDomain(property, class)
+        | AxiomKind::ObjectPropertyRange(property, class) => {
+            collect_pe_usage(property, usages);
+            collect_ce_usage(class, usages);
+        }
+        AxiomKind::FunctionalObjectProperty(property)
+        | AxiomKind::InverseFunctionalObjectProperty(property)
+        | AxiomKind::ReflexiveObjectProperty(property)
+        | AxiomKind::IrreflexiveObjectProperty(property)
+        | AxiomKind::SymmetricObjectProperty(property)
+        | AxiomKind::AsymmetricObjectProperty(property)
+        | AxiomKind::TransitiveObjectProperty(property) => collect_pe_usage(property, usages),
+        AxiomKind::SubDataPropertyOf(sub, sup) => {
+            note_usage(usages, EntityKind::DataProperty, sub);
+            note_usage(usages, EntityKind::DataProperty, sup);
+        }
+        AxiomKind::DataPropertyDomain(property, class) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            collect_ce_usage(class, usages);
+        }
+        AxiomKind::DataPropertyRange(property, range) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            collect_dr_usage(range, usages);
+        }
+        AxiomKind::FunctionalDataProperty(property) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+        }
+        AxiomKind::ClassAssertion(class, individual) => {
+            collect_ce_usage(class, usages);
+            note_usage(usages, EntityKind::NamedIndividual, individual);
+        }
+        AxiomKind::ObjectPropertyAssertion(property, subject, object) => {
+            collect_pe_usage(property, usages);
+            note_usage(usages, EntityKind::NamedIndividual, subject);
+            note_usage(usages, EntityKind::NamedIndividual, object);
+        }
+        AxiomKind::DataPropertyAssertion(property, subject, literal) => {
+            note_usage(usages, EntityKind::DataProperty, property);
+            note_usage(usages, EntityKind::NamedIndividual, subject);
+            collect_literal_usage(literal, usages);
+        }
+        AxiomKind::SameIndividual(items) | AxiomKind::DifferentIndividuals(items) => {
+            for item in items {
+                note_usage(usages, EntityKind::NamedIndividual, item);
+            }
+        }
+        AxiomKind::AnnotationAssertion(property, _subject, value) => {
+            // 注解属性位无歧义（OWL 2 结构映射：`AnnotationAssertion(ap …)` 里 `ap` 是注解属性）。
+            note_usage(usages, EntityKind::AnnotationProperty, property);
+            // 注解主语与注解的 IRI 值是**种类歧义**的位置 ⇒ 不补（见本函数第 3 条规则）。
+            if let AnnotationValue::Literal(literal) = value {
+                collect_literal_usage(literal, usages);
+            }
+        }
+        AxiomKind::Declaration(_) => {}
+    }
 }
 
 /// 收一条公理：记录它消费了哪些三元组（公理级注解按三元组回贴）。
@@ -4157,6 +4511,12 @@ Ontology(<urn:onto:ac25/ontology>
             &mut onto,
             AxiomKind::Declaration(Entity::AnnotationProperty(iri("note"))),
         );
+        // 本体级注解上用的注解属性（见上面的 `onto.annotations`）：Protégé 同样会写
+        // `rdf:type owl:AnnotationProperty`，样本也必须写，否则读侧要按位置补。
+        push(
+            &mut onto,
+            AxiomKind::Declaration(Entity::AnnotationProperty(iri("label"))),
+        );
         push(
             &mut onto,
             AxiomKind::Declaration(Entity::NamedIndividual(iri("d1"))),
@@ -4526,6 +4886,17 @@ Ontology(<urn:onto:ac25/ontology>
         onto.axioms.push(Axiom::new(AxiomKind::Declaration(Entity::ObjectProperty(
             iri("p"),
         ))));
+        // 样本必须**闭世界完整**（每条用到的 IRI 都有显式 Declaration）—— Protégé 存出来的
+        // 文件就是这个形态。只声明属性而不声明类/个体，读侧会按位置补 `Declaration`
+        // （见 `add_implicit_declarations`），`read(write(m))` 就比 `m` 多几条声明。
+        for name in ["Atomic", "A", "B", "Thing"] {
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(Entity::Class(
+                iri(name),
+            ))));
+        }
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+            Entity::NamedIndividual(iri("d1")),
+        )));
         for variant in &variants {
             onto.axioms
                 .push(Axiom::new(AxiomKind::SubClassOf(variant.clone(), thing.clone())));
@@ -4566,6 +4937,10 @@ Ontology(<urn:onto:ac25/ontology>
                     iri(&format!("dp{index}")),
                 ))));
         }
+        // 自定义数据类型也必须显式声明（`rdf:datatype` 那个位置在 RDF 里没有 `rdf:type` 可写）。
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(Entity::Datatype(
+            iri("CustomType"),
+        ))));
         for (index, range) in ranges.iter().enumerate() {
             onto.axioms.push(Axiom::new(AxiomKind::DataPropertyRange(
                 iri(&format!("dp{index}")),
@@ -4583,6 +4958,15 @@ Ontology(<urn:onto:ac25/ontology>
         // OWL 2 映射：ObjectPropertyAssertion(ObjectInverseOf(p) a b) 写成 `b p a`。
         // 读回来是 ObjectPropertyAssertion(p b a) —— 两者语义相同（RDF 没有"逆属性断言"）。
         let mut onto = Ontology::new(iri("ontology"));
+        onto.axioms
+            .push(Axiom::new(AxiomKind::Declaration(Entity::ObjectProperty(
+                iri("p"),
+            ))));
+        for name in ["d1", "g1"] {
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+                Entity::NamedIndividual(iri(name)),
+            )));
+        }
         onto.axioms.push(Axiom::new(AxiomKind::ObjectPropertyAssertion(
             PropertyExpression::ObjectInverseOf(iri("p")),
             iri("d1"),
@@ -4594,14 +4978,24 @@ Ontology(<urn:onto:ac25/ontology>
             "逆断言必须落成 `g1 p d1`：\n{text}"
         );
         let back = read_turtle(&text, "inv.ttl").expect("可读回");
-        assert_eq!(
-            axiom_set_key(&back),
-            vec![format!(
+        // 断言集合必须**恰好**是"三条声明 + 一条正向断言"，一条不多一条不少：
+        // 多出 `ObjectPropertyAssertion(p d1 g1)` 就是没互换（逆没规范化），
+        // 多出别的公理就是 RDF 层凭空造了东西。
+        let mut expected = vec![
+            format!("Declaration(NamedIndividual({}))", iri("d1")),
+            format!("Declaration(NamedIndividual({}))", iri("g1")),
+            format!("Declaration(ObjectProperty({}))", iri("p")),
+            format!(
                 "ObjectPropertyAssertion({} {} {})",
                 iri("p"),
                 iri("g1"),
                 iri("d1")
-            )],
+            ),
+        ];
+        expected.sort();
+        assert_eq!(
+            axiom_set_key(&back),
+            expected,
             "逆断言读回后必须是正向形态（主宾互换）"
         );
     }
@@ -4798,7 +5192,14 @@ _:b a owl:AllDisjointClasses ;
             Literal::plain("emoji 🚀"),
         ];
         let mut onto = Ontology::new(iri("ontology"));
+        onto.axioms.push(Axiom::new(AxiomKind::Declaration(
+            Entity::NamedIndividual(iri("d1")),
+        )));
         for (index, literal) in tricky.iter().enumerate() {
+            onto.axioms
+                .push(Axiom::new(AxiomKind::Declaration(Entity::DataProperty(
+                    iri(&format!("dp{index}")),
+                ))));
             onto.axioms.push(Axiom::new(AxiomKind::DataPropertyAssertion(
                 iri(&format!("dp{index}")),
                 iri("d1"),
