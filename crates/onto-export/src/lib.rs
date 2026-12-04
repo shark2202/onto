@@ -9,6 +9,7 @@
 //! 不声明就编译不到，已在看板登记该越界（brief #187 的 OWN 不含本文件）。
 
 pub mod jsonld;
+pub mod jsonschema;
 pub mod shacl;
 pub mod sql;
 
