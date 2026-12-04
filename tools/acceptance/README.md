@@ -1,0 +1,71 @@
+# tools/acceptance —— 独立验收检查器（@acceptance）
+
+**判据从规格写，不从实现写。** 本目录只读 `01-需求.md` / `03-接口与命令.md` / `04-验收与测试.md`，
+**不读 `crates/**` 的实现源码**，也不 import 任何 crate 的测试 —— 只调 CLI（`onto`）与读文件哈希。
+读了实现就会照着实现写判据，假绿就是这么来的。
+
+## 复跑
+
+```bash
+bash tools/acceptance/run.sh                # P0 八条 AC 全跑
+bash tools/acceptance/run.sh --case AC-01   # 只跑一条
+bash tools/acceptance/run.sh --json         # 机器可读
+bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门槛）
+```
+
+依赖只有 `bash` + `python3`（stdlib，无第三方包）。二进制查找顺序：
+`$ONTO_BIN` → `PATH` 里的 `onto` → `target/release/onto` → `target/debug/onto`。
+
+## 三态判定（NOT-RUN 绝不折算 PASS）
+
+| 状态 | 含义 | 判据 |
+|---|---|---|
+| `PASS` | 命令跑到了，退出码/诊断码/字段全部符合规格 | 全部断言 ok |
+| `FAIL` | 命令跑到了，但输出与规格不符 | 任一断言红（含超时、输出非 JSON、出现表外码） |
+| `NOT-RUN` | **未观测到结论**，不是"没问题" | 见下 |
+
+`NOT-RUN` 的条件写死在 `check.py`，只有四种：
+
+1. `ontology` 二进制不存在（`ONTO_BIN` 未设置、PATH 无 `onto`、`target/{debug,release}/onto` 均缺失）；
+2. 该用例的前置 fixture 缺失（`tests/fixtures/**` 属 @fixtures，不归检查器）；
+3. 命令面不支持（`exit=2` 且 stderr 明说 unknown/unrecognized subcommand）—— 本轮 `onto-cli` 未上岗；
+4. 判据需要规格里**没有**的命令入口（如 AC-07 需要「JSON-LD → 图」回读入口，03 §2.1 命令表无此命令）。
+
+**"无法判定"一律记 `NOT-RUN`，不记 `PASS`**；`NOT-RUN` 也不记 `FAIL` —— 否则"没测到"就被伪装成"测过了"。
+
+### 检查器自身退出码
+
+| 退出码 | 含义 |
+|---|---|
+| 0 | 八条 AC 全部 `PASS` |
+| 1 | 存在至少一条 `FAIL` |
+| 3 | 无 `FAIL`，但存在 `NOT-RUN`（**不得当作通过**） |
+| 4 | SELFTEST-ONLY：喂的是测试替身，结果一律不可作为项目证据，且不写 verdict |
+
+报告末尾**必须同时**打印 `PASS` / `FAIL` / `NOT-RUN` 三个计数（04 §十一 第 5 条）。
+
+## 目录
+
+```
+tools/acceptance/
+  run.sh                    入口（bash → check.py）
+  check.py                  引擎：命令执行、信封解析、三态聚合、报告、verdict 落盘
+  cases/ac01.py … ac15.py   P0 八条 AC，每条一个用例脚本（声明式 STEPS）
+  selftest/                 测试替身 + 自证变红脚本（不是被测实现）
+  org-verdicts 输出         → ../../org/verdicts/AC-xx.json
+```
+
+每条用例的 `STEPS[*]` 显式包含：前置 `fixtures` 路径、要执行的 `argv`、期望 `exit` 规则、
+期望出现/不出现的诊断码（`code_present` / `code_absent`）、以及结构性判定（`span.file/line/column`、
+`subject`、`hint`、环路径闭合、基数要求、跨命令码一致、sha256 不变、无临时文件）。
+
+## 关键判据口径（写给将来接手的人）
+
+- **退出码只认 03 §2.3 的语义。** `AC-01` 的 `exit: nonzero` 不是"非 0 就行"：
+  `2`（用法错误）`3`（内部错误）`4`（冲突）`5`（安全 IO）都会被判红 —— 只有 `1` 表示"有 error 级诊断"。
+- **码表运行时从 03 §四 解析**，不手抄。解析到 0 条直接退出（空表会把任何码都判成已知码，是假绿）。
+- **AC-15 的"未知错误不伪装"** 实现为：任何 `diagnostics[].code` 必须在 03 §四 表内，且不得是
+  `ONTO-INTERNAL-001`；"码表与实现一致"用 `onto spec --json`（03 §八：机读准绳）交叉。
+- **AC-07 不为凑 PASS 而替换判据**：导出两次字节一致是 AC-09 的确定性，不是同构；同构必须回读比对。
+- 所有命令在 fixture 的**临时副本**上跑（`tempfile.mkdtemp`），不改 `tests/fixtures/**`；
+  `ACCEPTANCE_KEEP_WORK=1` 可保留现场。

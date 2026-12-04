@@ -1,0 +1,24 @@
+{
+  "ac": "AC-04",
+  "verdict": "NOT-RUN",
+  "title": "非法环与环路径",
+  "spec": "01 §七 AC-04；04 §三 AC-04；04 §9.1 确定性；03 §2.3",
+  "binary": null,
+  "steps": [
+    {
+      "id": "AC-04/S1",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "validate --json 于 part_of 成环：exit=1、ONTO-CYCLE-001、message 给出闭合环路径、重复运行 diagnostics 序列一致",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

@@ -1,0 +1,740 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""onto 独立验收检查器（引擎）。
+
+判据来源：只读 03-接口与命令.md / 04-验收与测试.md / 01-需求.md。
+本文件不读 crates/** 的实现源码 —— 判据从规格写，不从实现写。
+
+三态：PASS / FAIL / NOT-RUN。NOT-RUN 绝不折算 PASS。
+检查器自身退出码：
+  0 = 八条 AC 全部 PASS
+  1 = 存在至少一条 FAIL
+  3 = 无 FAIL 但存在 NOT-RUN（不得当作通过）
+  4 = SELFTEST-ONLY 运行（喂的是测试替身，结果一律不可作为项目证据，且不写 verdict 文件）
+"""
+
+import json
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import traceback
+
+REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+CASES_DIR = os.path.join(REPO, "tools", "acceptance", "cases")
+VERDICTS_DIR = os.path.join(REPO, "org", "verdicts")
+SPEC_03 = os.path.join(REPO, "03-接口与命令.md")
+SPEC_04 = os.path.join(REPO, "04-验收与测试.md")
+CMD_TIMEOUT = 60
+
+PASS, FAIL, NOTRUN = "PASS", "FAIL", "NOT-RUN"
+
+
+# ─────────────────────────── 基础工具 ───────────────────────────
+
+class NotRun(Exception):
+    """该步未观测到结论（缺二进制 / 缺 fixture / 命令不支持）。"""
+
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def load_spec_codes():
+    """从 03 §四 解析诊断码表。解析不到任何码 = 硬错误（不能拿空表当"全部允许"）。"""
+    try:
+        text = open(SPEC_03, encoding="utf-8").read()
+    except OSError as e:
+        raise SystemExit("check: 读不到规格 %s: %s" % (SPEC_03, e))
+    codes = sorted(set(re.findall(r"^\|\s*`(ONTO-[A-Z]+-\d{3})`\s*\|", text, re.M)))
+    if not codes:
+        raise SystemExit("check: 03 §四 诊断码表解析为 0 条 —— 规格格式变了，拒绝继续（空表会把任何码都判成已知码）")
+    return codes
+
+
+CODES_ALWAYS_FORBIDDEN = {"ONTO-INTERNAL-001"}  # 03 §4: 未预期错误；已知错误不得伪装成它
+
+
+def diag_codes(env):
+    ds = env.get("diagnostics") if isinstance(env, dict) else None
+    if not isinstance(ds, list):
+        return []
+    out = []
+    for d in ds:
+        if isinstance(d, dict) and isinstance(d.get("code"), str):
+            out.append(d["code"])
+    return out
+
+
+def diag_by_code(env, code):
+    for d in (env.get("diagnostics") or []):
+        if isinstance(d, dict) and d.get("code") == code:
+            return d
+    return None
+
+
+def dig(obj, path):
+    cur = obj
+    for part in path.split("."):
+        if isinstance(cur, dict) and part in cur:
+            cur = cur[part]
+        else:
+            return None
+    return cur
+
+
+UNSUPPORTED_PAT = re.compile(
+    r"(unrecogni[sz]ed (subcommand|command|argument)|unknown (sub-)?command|"
+    r"invalid subcommand|no such command|不支持的命令)",
+    re.I,
+)
+
+
+def looks_unsupported(rec):
+    """03 §2.3 退出码 2 = 用法错误。命令面缺失（本轮 onto-cli 未上岗）判 NOT-RUN，不判 FAIL。"""
+    blob = (rec.stdout or "") + "\n" + (rec.stderr or "")
+    return rec.exit == 2 and rec.envelope is None and bool(UNSUPPORTED_PAT.search(blob))
+
+
+def parse_envelope(stdout):
+    """03 §1.2：--json 只输出一个 JSON 对象。脏输出不崩，归类为解析失败。"""
+    s = (stdout or "").strip()
+    if not s:
+        return None, "stdout 为空"
+    try:
+        obj = json.loads(s)
+        return (obj, None) if isinstance(obj, dict) else (None, "stdout JSON 不是对象")
+    except ValueError:
+        pass
+    lines = [l for l in s.splitlines() if l.strip()]
+    for cand in ([lines[-1]] if lines else []) + ([lines[0]] if lines else []):
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj, "stdout 非单个 JSON 对象（取了一行），违反 03 §1.2"
+        except ValueError:
+            continue
+    return None, "stdout 不是可解析的 JSON（03 §1.2 违反）"
+
+
+class Rec(object):
+    def __init__(self, argv, cwd, exit_code, stdout, stderr, timed_out=False):
+        self.argv = argv
+        self.cwd = cwd
+        self.exit = exit_code
+        self.stdout = stdout
+        self.stderr = stderr
+        self.timed_out = timed_out
+        self.envelope, self.parse_note = parse_envelope(stdout)
+
+    def cmd_str(self):
+        return "onto " + " ".join(self.argv)
+
+
+def run_cmd(binary, argv, cwd, extra_env=None):
+    env = dict(os.environ)
+    env.setdefault("NO_COLOR", "1")
+    if extra_env:
+        env.update(extra_env)
+    try:
+        p = subprocess.run([binary] + argv, cwd=cwd, capture_output=True,
+                           text=True, timeout=CMD_TIMEOUT, env=env)
+        return Rec(argv, cwd, p.returncode, p.stdout, p.stderr)
+    except subprocess.TimeoutExpired as e:
+        return Rec(argv, cwd, None, (e.stdout or ""), (e.stderr or ""), timed_out=True)
+
+
+# ─────────────────────────── 断言注册表 ───────────────────────────
+
+def chk_code_present(ctx, step, rec, code):
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    codes = diag_codes(rec.envelope)
+    if code in codes:
+        return True, "出现 %s" % code
+    return False, "未出现 %s（实际 codes=%s）" % (code, codes or "[]")
+
+
+def chk_code_absent(ctx, step, rec, code):
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    codes = diag_codes(rec.envelope)
+    if code in codes:
+        return False, "出现了必须不出现的 %s" % code
+    return True, "未出现 %s" % code
+
+
+def chk_all_codes_known(ctx, step, rec):
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    codes = diag_codes(rec.envelope)
+    unknown = [c for c in codes if c not in ctx.spec_codes]
+    if unknown:
+        return False, "出现 03 §4 之外/未登记的码: %s" % unknown
+    return True, "%d 条诊断全部在 03 §4 码表内" % len(codes)
+
+
+def chk_no_internal(ctx, step, rec):
+    codes = diag_codes(rec.envelope or {})
+    bad = [c for c in codes if c in CODES_ALWAYS_FORBIDDEN]
+    if bad:
+        return False, "已知错误伪装成内部错误: %s（04 AC-15 第三句）" % bad
+    return True, "无 ONTO-INTERNAL-001"
+
+
+def chk_diag_field(ctx, step, rec, code, path, pred):
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    d = diag_by_code(rec.envelope, code)
+    if d is None:
+        return False, "诊断 %s 未出现，无法检查 %s" % (code, path)
+    val = dig(d, path)
+    if pred == "str_nonempty":
+        ok = isinstance(val, str) and val.strip() != ""
+        return ok, "%s.%s = %r%s" % (code, path, val, "" if ok else "（应为非空字符串）")
+    if pred == "int_pos":
+        ok = isinstance(val, int) and not isinstance(val, bool) and val > 0
+        return ok, "%s.%s = %r%s" % (code, path, val, "" if ok else "（应为 >0 整数）")
+    if pred == "list_nonempty":
+        ok = isinstance(val, list) and len(val) > 0
+        return ok, "%s.%s 长度=%s%s" % (code, path, len(val) if isinstance(val, list) else val,
+                                        "" if ok else "（应为非空数组）")
+    if pred.startswith("eq:"):
+        want = pred[3:]
+        ok = val == want
+        return ok, "%s.%s = %r（期望 %r）" % (code, path, val, want)
+    if pred.startswith("contains:"):
+        needle = pred[len("contains:"):]
+        ok = isinstance(val, str) and needle in val
+        return ok, "%s.%s 含 %r → %s" % (code, path, needle, "是" if ok else "否（实际 %r）" % val)
+    return False, "未知断言 %r" % pred
+
+
+def chk_diag_count_at_least(ctx, step, rec, n):
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    ds = rec.envelope.get("diagnostics")
+    if not isinstance(ds, list):
+        return False, "信封缺 diagnostics 数组（03 §3.1）"
+    return len(ds) >= n, "diagnostics 条数=%d（要求 >=%d）" % (len(ds), n)
+
+
+def chk_cycle_path_closed(ctx, step, rec, code):
+    """04 AC-04：输出完整环路径，顺序稳定。仅认 message 里的 A -> B -> ... -> A 闭合链。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    d = diag_by_code(rec.envelope, code)
+    if d is None:
+        return False, "诊断 %s 未出现，无环路径可查" % code
+    msg = d.get("message") or ""
+    parts = [p.strip() for p in re.split(r"\s*(?:->|→)\s*", msg)]
+    if len(parts) < 3:
+        return False, "message 未给出环路径（仅 %d 段）: %r" % (len(parts), msg)
+    closed = parts[0] == parts[-1]
+    return closed, "环路径 %d 段，首尾%s: %r" % (len(parts), "闭合" if closed else "不闭合", msg)
+
+
+def chk_cardinality_stated(ctx, step, rec, code):
+    """04 AC-03：列出冲突实例与基数要求。基数要求 = 诊断文本里出现 n..m / n..* 形式。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    d = diag_by_code(rec.envelope, code)
+    if d is None:
+        return False, "诊断 %s 未出现" % code
+    blob = json.dumps(d, ensure_ascii=False)
+    m = re.search(r"\d+\s*\.\.\s*(?:\d+|\*)", blob)
+    if not m:
+        return False, "诊断未写明基数要求（未找到 n..m 形式）: %s" % blob
+    return True, "基数要求出现: %r" % m.group(0)
+
+
+def chk_subject_contains(ctx, step, rec, code, needle):
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    d = diag_by_code(rec.envelope, code)
+    if d is None:
+        return False, "诊断 %s 未出现" % code
+    subj = d.get("subject")
+    ok = isinstance(subj, str) and needle in subj
+    return ok, "%s.subject = %r（要求指向源实体，含 %r）" % (code, subj, needle)
+
+
+def chk_codes_subset_of(ctx, step, rec, allowed):
+    codes = diag_codes(rec.envelope or {})
+    extra = [c for c in codes if c not in allowed]
+    if extra:
+        return False, "出现未预期的码 %s（允许集=%s）" % (extra, list(allowed))
+    return True, "codes ⊆ 允许集: %s" % (codes or "[]")
+
+
+def chk_any_code_in(ctx, step, rec, codes):
+    got = diag_codes(rec.envelope or {})
+    hit = [c for c in got if c in codes]
+    return bool(hit), "命中 %s（期望至少一个来自 %s；实际 %s）" % (hit, list(codes), got)
+
+
+def chk_diagnostics_stable(ctx, step, rec):
+    """04 AC-04「顺序稳定」/§9.1：同输入两次 diagnostics 序列一致（顺序敏感）。"""
+    step2 = dict(step)
+    step2.pop("rerun_for_determinism", None)
+    rec2 = execute_step(ctx, step2, rerun=True)
+    if rec2.timed_out:
+        return False, "第二次运行超时"
+    if rec2.envelope is None:
+        return False, "第二次运行输出不可解析：%s" % rec2.parse_note
+    a = json.dumps((rec.envelope or {}).get("diagnostics"), ensure_ascii=False, sort_keys=True)
+    b = json.dumps((rec2.envelope or {}).get("diagnostics"), ensure_ascii=False, sort_keys=True)
+    if a != b:
+        return False, "两次运行 diagnostics 不一致（顺序或内容漂移）"
+    return True, "两次运行 diagnostics 字节一致"
+
+
+def chk_file_exists(ctx, step, rec, path_tpl):
+    p = ctx.expand(path_tpl)
+    ok = os.path.isfile(p) and os.path.getsize(p) > 0
+    return ok, "%s %s" % (p, "存在且非空" if ok else "不存在或为空")
+
+
+def chk_file_json(ctx, step, rec, path_tpl):
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    try:
+        json.load(open(p, encoding="utf-8"))
+        return True, "%s 是可解析 JSON" % p
+    except Exception as e:
+        return False, "%s 不是可解析 JSON: %s" % (p, e)
+
+
+def chk_sha_recorded(ctx, step, rec, key):
+    p = ctx.expand(step.get("track", ""))
+    if not os.path.isfile(p):
+        return False, "待跟踪文件不存在: %s" % p
+    if key == "baseline":
+        ctx.sha[key] = sha256_file(p)
+        return True, "基线快照 sha256=%s…" % ctx.sha[key][:16]
+    base = ctx.sha.get("baseline")
+    if base is None:
+        return False, "没有基线哈希（前序步骤未记录）"
+    now = sha256_file(p)
+    ok = now == base
+    return ok, "快照 sha256 %s（基线 %s…）" % ("一致 " + now[:16] + "…" if ok else "变了 " + now[:16] + "…", base[:16])
+
+
+def chk_no_temp_files(ctx, step, rec):
+    junk = []
+    for root, _dirs, files in os.walk(ctx.work):
+        for f in files:
+            if f.endswith((".tmp", ".lock", ".partial", "~")) or f.startswith(".~"):
+                junk.append(os.path.join(root, f))
+    return (not junk), ("无临时/锁文件残留" if not junk else "残留: %s" % junk)
+
+
+def chk_spec_contains_codes(ctx, step, rec):
+    """03 §8：onto spec --json 是语言与诊断码的机读准绳。"""
+    if rec.envelope is None:
+        return False, "spec 输出不可解析：%s" % rec.parse_note
+    blob = json.dumps(rec.envelope, ensure_ascii=False)
+    listed = set(re.findall(r"ONTO-[A-Z]+-\d{3}", blob))
+    missing = [c for c in ctx.emitted_codes if c not in listed]
+    if missing:
+        return False, "onto spec 未列出实现实际报出的码: %s" % missing
+    return True, "spec 列出实现实际报出的 %d 个码" % len(set(ctx.emitted_codes))
+
+
+CHECKS = {
+    "code_present": chk_code_present,
+    "code_absent": chk_code_absent,
+    "all_codes_known": chk_all_codes_known,
+    "no_internal": chk_no_internal,
+    "diag_field": chk_diag_field,
+    "diag_count_at_least": chk_diag_count_at_least,
+    "cycle_path_closed": chk_cycle_path_closed,
+    "cardinality_stated": chk_cardinality_stated,
+    "subject_contains": chk_subject_contains,
+    "codes_subset_of": chk_codes_subset_of,
+    "any_code_in": chk_any_code_in,
+    "diagnostics_stable": chk_diagnostics_stable,
+    "file_exists": chk_file_exists,
+    "file_json": chk_file_json,
+    "sha_recorded": chk_sha_recorded,
+    "no_temp_files": chk_no_temp_files,
+    "spec_contains_codes": chk_spec_contains_codes,
+}
+
+
+# ─────────────────────────── 上下文与引擎 ───────────────────────────
+
+class Ctx(object):
+    def __init__(self, binary, spec_codes, selftest):
+        self.binary = binary
+        self.spec_codes = spec_codes
+        self.selftest = selftest
+        self.work = None
+        self.captures = {}
+        self.sha = {}
+        self.emitted_codes = []
+        self.records = []
+
+    def expand(self, s):
+        if not isinstance(s, str):
+            return s
+        out = s.replace("{work}", self.work or "").replace("{repo}", REPO)
+        for k, v in self.captures.items():
+            out = out.replace("{%s}" % k, v)
+        return out
+
+
+def resolve_argv(ctx, step):
+    argv = []
+    for item in step.get("argv", []):
+        if isinstance(item, dict):
+            if ctx.captures.get(item.get("pair_if")):
+                argv.extend([ctx.expand(x) for x in item.get("then", [])])
+            else:
+                argv.extend([ctx.expand(x) for x in item.get("else", [])])
+            continue
+        v = ctx.expand(item)
+        if v == "":
+            continue
+        argv.append(v)
+    return argv
+
+
+def execute_step(ctx, step, rerun=False):
+    if not ctx.binary:
+        raise NotRun("ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）")
+    for fx in step.get("fixtures", []):
+        p = os.path.join(REPO, fx)
+        if not os.path.isfile(p):
+            raise NotRun("fixture 缺失: %s（tests/fixtures/** 属 @fixtures，不归检查器）" % fx)
+    if step.get("needs_cmd") and not ctx.cmd_available(step["needs_cmd"]):
+        raise NotRun("命令面不支持：%s（03 §2.1 未见入口）" % step["needs_cmd"])
+    argv = resolve_argv(ctx, step)
+    cwd = ctx.work if step.get("cwd") == "work" else os.path.join(REPO, step.get("cwd") or ".")
+    rec = run_cmd(ctx.binary, argv, cwd)
+    if looks_unsupported(rec):
+        raise NotRun("命令不支持：onto %s 返回用法错误（exit=2）" % " ".join(argv))
+    if not rerun:
+        ctx.records.append(rec)
+        ctx.emitted_codes.extend(diag_codes(rec.envelope or {}))
+    return rec
+
+
+def check_exit(step, rec):
+    rule = step.get("exit", "eq:1")
+    if rec.timed_out:
+        return False, "超时 %ds 无结论（既不是『通过』，也不是『没跑』）" % CMD_TIMEOUT
+    if rule == "any":
+        return True, "exit=%s（本步规格不约束退出码）" % rec.exit
+    if rule.startswith("eq:"):
+        want = int(rule[3:])
+        return rec.exit == want, "exit=%s（期望 %s）" % (rec.exit, want)
+    if rule == "nonzero":
+        if rec.exit == 0:
+            return False, "exit=0（期望非 0）"
+        if rec.exit in (2, 4, 5):
+            return False, ("exit=%s —— 语义不符：03 §2.3 中 2=用法错误/4=版本冲突/5=安全IO，"
+                           "本条是 error 级诊断，应为 1" % rec.exit)
+        if rec.exit == 3:
+            return False, "exit=3（内部错误，不是可判定的校验失败）"
+        return True, "exit=%s（非 0 且属于校验失败语义）" % rec.exit
+    return False, "未知 exit 规则 %r" % rule
+
+
+def run_case(mod, ctx):
+    ac = mod.AC
+    result = {"ac": ac, "title": getattr(mod, "TITLE", ""), "spec": getattr(mod, "SPEC", ""),
+              "fixtures": [], "steps": [], "verdict": PASS}
+    ctx.work = tempfile.mkdtemp(prefix="ac-%s-" % ac.lower())
+    verdicts = []
+    try:
+        for step in mod.STEPS:
+            sres = {"id": step["id"], "spec": step.get("spec", ""), "cmd": None,
+                    "exit": None, "status": PASS, "items": []}
+            try:
+                for fx in step.get("fixtures", []):
+                    sres["fixtures"] = step.get("fixtures", [])
+                    if not os.path.isfile(os.path.join(REPO, fx)):
+                        raise NotRun("fixture 缺失: %s" % fx)
+                for src in step.get("stage", []):
+                    dst = os.path.join(ctx.work, os.path.basename(src))
+                    shutil.copy(os.path.join(REPO, src), dst)
+                rec = execute_step(ctx, step)
+                sres["cmd"] = rec.cmd_str()
+                sres["exit"] = rec.exit
+                ok, detail = check_exit(step, rec)
+                sres["items"].append({"what": "exit", "ok": ok, "detail": detail})
+                for chk in step.get("checks", []):
+                    name, args = chk[0], chk[1:]
+                    fn = CHECKS.get(name)
+                    if fn is None:
+                        sres["items"].append({"what": name, "ok": False, "detail": "未知断言 %r" % name})
+                        continue
+                    try:
+                        ok, detail = fn(ctx, step, rec, *args)
+                    except NotRun:
+                        raise
+                    except Exception as e:  # 脏输入不崩：归类为失败
+                        ok, detail = False, "断言异常（输入不合法？）: %s: %s" % (type(e).__name__, e)
+                    sres["items"].append({"what": "%s(%s)" % (name, ", ".join(map(str, args))),
+                                          "ok": ok, "detail": detail})
+                for cap, paths in (step.get("capture") or {}).items():
+                    val = None
+                    for p in paths:
+                        val = dig(rec.envelope or {}, p)
+                        if isinstance(val, str) and val:
+                            break
+                        val = None
+                    if val:
+                        ctx.captures[cap] = val
+                if any(not i["ok"] for i in sres["items"]):
+                    sres["status"] = FAIL
+            except NotRun as e:
+                sres["status"] = NOTRUN
+                sres["items"].append({"what": "run", "ok": False, "detail": str(e)})
+            verdicts.append(sres["status"])
+            result["steps"].append(sres)
+    finally:
+        if not os.environ.get("ACCEPTANCE_KEEP_WORK"):
+            shutil.rmtree(ctx.work, ignore_errors=True)
+    if FAIL in verdicts:
+        result["verdict"] = FAIL
+    elif NOTRUN in verdicts:
+        result["verdict"] = NOTRUN
+    return result
+
+
+# ─────────────────────────── 二进制与命令面探测 ───────────────────────────
+
+STUB_MARKER = "ONTO-TEST-DOUBLE"
+
+
+def find_binary():
+    cands = []
+    if os.environ.get("ONTO_BIN"):
+        cands.append(os.environ["ONTO_BIN"])
+    w = shutil.which("onto")
+    if w:
+        cands.append(w)
+    for rel in ("target/release/onto", "target/debug/onto"):
+        cands.append(os.path.join(REPO, rel))
+    for c in cands:
+        if c and os.path.isfile(c) and os.access(c, os.X_OK):
+            return os.path.abspath(c)
+    return None
+
+
+def probe_selftest(binary):
+    """喂的是测试替身就必须自曝身分：替身结果永不写成项目证据。"""
+    if not binary:
+        return False
+    try:
+        p = subprocess.run([binary, "--version"], capture_output=True, text=True, timeout=20)
+        return STUB_MARKER in ((p.stdout or "") + (p.stderr or ""))
+    except Exception:
+        return False
+
+
+def probe_commands(binary):
+    """只用于探测命令面是否存在（不用于判定语义）。"""
+    avail = set()
+    if not binary:
+        return avail
+    try:
+        p = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=20)
+        blob = (p.stdout or "") + (p.stderr or "")
+        for m in re.findall(r"\b(eval|validate|lint|query|diff|merge|export|render|tx|mcp|spec|init|import)\b", blob):
+            avail.add(m)
+    except Exception:
+        pass
+    return avail
+
+
+Ctx.cmd_available = lambda self, name: name in (self.available_cmds or set())
+
+
+# ─────────────────────────── 报告 ───────────────────────────
+
+def load_cases(only=None):
+    mods = []
+    if not os.path.isdir(CASES_DIR):
+        raise SystemExit("check: 用例目录不存在: %s" % CASES_DIR)
+    sys.path.insert(0, CASES_DIR)
+    for fn in sorted(os.listdir(CASES_DIR)):
+        if not fn.endswith(".py") or fn.startswith("_"):
+            continue
+        mod = __import__(fn[:-3])
+        if only and mod.AC not in only:
+            continue
+        mods.append(mod)
+    return mods
+
+
+def apply_mutation(mods, mut):
+    """自证变红用：把某条 AC 的判据改错，检查器必须报 FAIL。"""
+    if not mut:
+        return None
+    m = re.match(r"^(AC-\d+):(\w+)=(.*)$", mut)
+    if not m:
+        raise SystemExit("--mutate 格式应为 'AC-01:exit=eq:0' 或 'AC-01:codes_present=ONTO-NOPE-999'")
+    ac, key, val = m.group(1), m.group(2), m.group(3)
+    hit = 0
+    for mod in mods:
+        if mod.AC != ac:
+            continue
+        for step in mod.STEPS:
+            if key == "exit":
+                step["exit"] = val
+                hit += 1
+            elif key in ("codes_present", "codes_absent"):
+                step.setdefault("checks", [])
+                for i, chk in enumerate(step["checks"]):
+                    if chk[0] == "code_present" and key == "codes_present":
+                        step["checks"][i] = ("code_present", val)
+                        hit += 1
+                for i, chk in enumerate(step["checks"]):
+                    if chk[0] == "code_absent" and key == "codes_absent":
+                        step["checks"][i] = ("code_absent", val)
+                        hit += 1
+            else:
+                raise SystemExit("--mutate 不支持的字段: %s" % key)
+    if hit == 0:
+        raise SystemExit("--mutate %s 未命中任何判据（拒绝空变更假装自证）" % mut)
+    return "%s → %s 的判据被改为 %r（%d 处）" % (ac, key, val, hit)
+
+
+def main(argv):
+    only, mut, json_out, force_no_binary = set(), None, False, False
+    args = argv[1:]
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--case":
+            i += 1
+            only.add(args[i])
+        elif a == "--mutate":
+            i += 1
+            mut = args[i]
+        elif a == "--json":
+            json_out = True
+        elif a == "--no-binary":
+            # 仅自测用：证明「二进制缺失 ⇒ NOT-RUN」不会被折算成 PASS
+            force_no_binary = True
+        elif a in ("-h", "--help"):
+            print(__doc__)
+            print("用法: bash tools/acceptance/run.sh [--case AC-01 ...] [--mutate 'AC-01:exit=eq:0'] [--json]")
+            return 0
+        else:
+            raise SystemExit("未知参数: %s" % a)
+        i += 1
+
+    spec_codes = load_spec_codes()
+    binary = None if force_no_binary else find_binary()
+    selftest = probe_selftest(binary)
+    ctx = Ctx(binary, spec_codes, selftest)
+    ctx.available_cmds = probe_commands(binary)
+    mods = load_cases(only)
+    if not mods:
+        raise SystemExit("check: 没有匹配的用例（--case %s）" % ",".join(sorted(only)))
+    mutation_note = apply_mutation(mods, mut)
+
+    results = []
+    for mod in mods:
+        ctx.captures, ctx.sha, ctx.work, ctx.emitted_codes = {}, {}, None, []
+        try:
+            results.append(run_case(mod, ctx))
+        except Exception:
+            results.append({"ac": mod.AC, "title": getattr(mod, "TITLE", ""),
+                            "spec": getattr(mod, "SPEC", ""), "steps": [],
+                            "verdict": FAIL,
+                            "steps_err": traceback.format_exc()})
+
+    counts = {PASS: 0, FAIL: 0, NOTRUN: 0}
+    for r in results:
+        counts[r["verdict"]] += 1
+
+    if json_out:
+        print(json.dumps({"binary": binary, "selftest": selftest, "mutation": mutation_note,
+                          "counts": {PASS: counts[PASS], FAIL: counts[FAIL], "NOT-RUN": counts[NOTRUN]},
+                          "results": [{"ac": r["ac"], "verdict": r["verdict"], "steps": r["steps"]}
+                                      for r in results]},
+                         ensure_ascii=False, indent=2))
+    else:
+        print_report(ctx, results, counts, mutation_note)
+
+    if not selftest:
+        write_verdicts(results, binary)
+    else:
+        print("\n[SELFTEST-ONLY] 本次喂的是测试替身（%s）：上面的 PASS/FAIL 只用于证明判据会红/会绿，"
+              "\n                  一律不可作为项目证据，verdict 文件未写入。" % STUB_MARKER)
+
+    if counts[FAIL]:
+        return 1
+    if counts[NOTRUN]:
+        return 4 if selftest else 3
+    return 4 if selftest else 0
+
+
+def print_report(ctx, results, counts, mutation_note):
+    print("onto 独立验收检查器 · repo=%s" % REPO)
+    print("binary : %s" % (ctx.binary or "（缺失 —— 本轮 onto-cli 未上岗）"))
+    print("命令面 : %s" % (", ".join(sorted(ctx.available_cmds)) or "（探测不到 --help）"))
+    print("码表   : %d 条，解析自 03-接口与命令.md §四" % len(ctx.spec_codes))
+    if mutation_note:
+        print("突变   : %s" % mutation_note)
+    print("")
+    for r in results:
+        print("── %s %s %s" % (r["ac"], r.get("title", ""), "─" * max(4, 46 - len(r["ac"]) - len(r.get("title", "")))))
+        if r.get("spec"):
+            print("   判据出处: %s" % r["spec"])
+        if r.get("steps_err"):
+            print("   引擎异常（判 FAIL，不掩盖）:\n%s" % r["steps_err"])
+        for s in r["steps"]:
+            print("   [%s] %s" % (s["status"], s["id"]))
+            if s.get("cmd"):
+                print("      cmd : %s" % s["cmd"])
+                print("      exit: %s" % s["exit"])
+            if s.get("spec"):
+                print("      spec: %s" % s["spec"])
+            for it in s["items"]:
+                mark = "ok  " if it["ok"] else ("--  " if s["status"] == NOTRUN else "红  ")
+                print("      %s %s: %s" % (mark, it["what"], it["detail"]))
+        print("   => %s" % r["verdict"])
+        print("")
+    print("── 汇总 " + "─" * 40)
+    print("PASS=%d  FAIL=%d  NOT-RUN=%d" % (counts[PASS], counts[FAIL], counts[NOTRUN]))
+    print("NOT-RUN 不计入 PASS。存在 NOT-RUN 时检查器以退出码 3 结束，不当通过。")
+    if counts[FAIL]:
+        print("结论: 存在 FAIL —— 不得通过。")
+    elif counts[NOTRUN]:
+        print("结论: 无 FAIL，但 %d 条未观测到（未触发 ≠ 通过）。" % counts[NOTRUN])
+    else:
+        print("结论: 八条 P0 AC 全部 PASS（仍需 04 §十一 独立验收流程复跑）。")
+
+
+def write_verdicts(results, binary):
+    os.makedirs(VERDICTS_DIR, exist_ok=True)
+    for r in results:
+        payload = {
+            "ac": r["ac"], "verdict": r["verdict"], "title": r.get("title", ""),
+            "spec": r.get("spec", ""), "binary": binary,
+            "steps": [{"id": s["id"], "cmd": s["cmd"], "exit": s["exit"], "status": s["status"],
+                       "spec": s.get("spec", ""),
+                       "evidence": [i for i in s["items"]]} for s in r["steps"]],
+            "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。",
+        }
+        path = os.path.join(VERDICTS_DIR, "%s.json" % r["ac"])
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(payload, f, ensure_ascii=False, indent=2)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
