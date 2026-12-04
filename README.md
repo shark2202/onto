@@ -71,11 +71,11 @@ ERKE 是方法，`onto` 是工具。ERKE 里的本体、规则、证据、冲突
 |---|---|
 | crate | `onto-core`（schema/graph/version/store/tx/constraints/evidence/query/diff/lint/diagnostics）、`onto-lang`（lexer/parser/resolver/typecheck/lower）、`onto-export`（jsonld/shacl/jsonschema/sql/turtle/ntriples）、`onto-render`（五视图 + OWL 类层次/属性矩阵）、**`onto-owl`**（OWL 2 读写、结构校验、profile 判定）、`onto-cli`、`onto-mcp` |
 | 规模 | `cargo test --workspace` = **378 passed / 0 failed** |
-| 独立验收 | `bash tools/acceptance/run.sh` → 当前 **PASS=19 / FAIL=1 / NOT-RUN=0**（分组：P0 8/0/0、P1 8/1/0、新增 3/0/0；AC-22～AC-30 的用例由 @acceptance 在双入口波交付） |
+| 独立验收 | `bash tools/acceptance/run.sh` → **PASS=19 / FAIL=1 / NOT-RUN=0**（P0 8/0/0、P1 8/1/0、新增 3/0/0）。`04` 定义 **32 条** AC，当前只有 **20 个**用例文件——**缺的 13 条（AC-18、AC-22～AC-32）尚未出现在报告里**，已作为缺陷 #19 派工（覆盖率自检必须让缺用例的 AC 以 NOT-RUN 现身） |
 | P0 / P1 | 判据**全部通过**（P0 八条 + P1 九条，逐条证据见 `04 §12.1`/`§12.2`）；唯一红是 AC-08/S3-S4 的**观测差异**（手工复跑 rc=0，已交 owner 排查，见看板 #319） |
 | OWL 2 | **可编辑、可校验、可交换**：`onto-owl` 提供结构模型（12 种类表达式 / 28 种公理）、RDF/XML + Turtle + Functional 三通路、DL 结构校验 5 类、profile 语法判定。**不做推理**（NG-01） |
 | Protégé 兼容 | 到 **L2 往返级**：满足 `02 §19.3.1` 六条（关系必须是三元组、IRI 绝对、`owl:Ontology` 头、显式声明、约束落 `owl:Restriction`、空白节点只承载匿名类表达式）。**L3 语义级做不到**——我们不推理，Protégé 挂 HermiT 会做分类，同一本体可能在我们这儿通过、在它那儿不一致 |
-| 双入口 | CLI（`onto owl *`）与 MCP（`owl_*` 五工具）**同源**：同一个库函数、同一个信封、同一诊断集合（AC-30 判）。**不提供** `owl_reason`/`classify`/`consistency` |
+| 双入口 | CLI（`onto owl *`）与 MCP（`owl_*` **七**工具，MCP 共 **12** 个）**同源**：同一个库函数、同一个信封、同一诊断集合（AC-30 判）。**不提供** `owl_reason`/`classify`/`consistency` |
 | 已知有损 | 见 `05` Q-11～Q-20。`ONTO-LINT-008` 每个源文件必命中一次（只承诺"零 error"不承诺"零诊断"）；`ONTO-LINT-003`/`005` 已退役（不可表达 / 与 `REF-001` 重叠）；N-01 路径查询 **1.39×** 未达成（Q-17，已归因） |
 
 复跑：
