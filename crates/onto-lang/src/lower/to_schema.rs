@@ -136,8 +136,9 @@ pub fn to_schema(ast: &Ast, symbols: &Symbols) -> (Schema, Vec<Diagnostic>) {
             None,
             format!(
                 "本次共 {} 条 constraint：结构化谓词被压扁成 ConstraintDef.params 的扁平字符串\
-                 （编码见 lower::to_schema::params_of，形如 `field=station`、`values=A|B`）；\
-                 反解析必须与 @constraints 对齐同一份约定，否则参数语义不可复原",
+                 （编码见 lower::to_schema::params_of，首项是裸属性名/关系名/另一侧类型名，\
+                 形如 `[\"station\"]`、`[\"kind\", \"A\", \"B\"]`）；反解析必须与 @constraints\
+                 的消费侧对齐同一份约定，否则参数语义不可复原",
                 ast.constraints.len()
             ),
         ));
@@ -479,6 +480,23 @@ fn add_constraint(
     def.severity = Severity::Error; // 02 §5.1：约束默认 error
     def.message = message_of(&decl.predicate, &target);
     schema.add_constraint(def);
+    // `disjoint` 的第二侧进 params，第一侧只能由 `on` 给出（消费侧读 target 当左项，
+    // 见 onto_core::constraints::structure）。两者不一致时左侧类型名无处可落：
+    // 不静默、报 Q-12(f)。
+    if let Predicate::Disjoint(left, right) = &decl.predicate {
+        let left = qualify(default_ns, left);
+        if left != target {
+            diagnostics.push(loss(
+                Loss::PredicateParams,
+                Some(decl.span.clone()),
+                Some(id.clone()),
+                format!(
+                    "约束 {id} 的 disjoint 左项是 {left}，但 `on` 声明的是 {target}：\
+                     消费侧把 `on` 类型当左项、params[0]=\"{right}\" 当右项，左项 {left} 因此不可复原"
+                ),
+            ));
+        }
+    }
     report_unmapped_annotations(&decl.annotations, "约束声明", &id, diagnostics);
 }
 
@@ -498,46 +516,55 @@ fn kind_of(predicate: &Predicate) -> ConstraintKind {
 
 /// 谓词 → `ConstraintDef.params` 的**可反转**扁平编码（Q-12(f)）。
 ///
-/// 约定（`@constraints` 必须按同一份约定反解析，否则参数语义不可复原）：每项形如
-/// `key=value`，按下列固定顺序出现，键名固定；`values` 用 `|` 分隔成员：
+/// 约定必须与**消费侧**同一份，否则参数语义不可复原：
+/// `onto_core::constraints::instance::check_constraint_predicates`（require/unique/
+/// range/enum）、`structure`（acyclic/disjoint/cardinality）、`time`（no_overlap）
+/// 都直接拿 `params[0]` 当**裸属性名 / 裸关系名 / 另一侧类型名**用。
+///
+/// 因此 **首项不带 `key=` 前缀**；其余项按固定顺序、固定长度。`enum` 的成员各自
+/// 占一项（不用 `|` 合并）——消费侧把 `params[1..]` 逐个当合法取值比。
 ///
 /// ```text
-/// require station         -> ["field=station"]
-/// unique sn               -> ["field=sn"]
-/// range level 1 4         -> ["field=level", "min=1", "max=4"]
-/// enum kind {A, B}        -> ["field=kind", "values=A|B"]
-/// regex code "^[A-Z]+$"   -> ["field=code", "pattern=^[A-Z]+$"]
-/// acyclic located_at      -> ["relation=located_at"]
-/// disjoint Station Device -> ["left=Station", "right=Device"]
-/// cardinality r 1..1 0..* -> ["relation=r", "src=1..1", "dst=0..*"]
-/// no_overlap valid_interval -> ["field=valid_interval"]
+/// require station         -> ["station"]
+/// unique sn               -> ["sn"]
+/// range level 1 4         -> ["level", "1", "4"]
+/// enum kind {A, B}        -> ["kind", "A", "B"]
+/// regex code "^[A-Z]+$"   -> ["code", "^[A-Z]+$"]
+/// acyclic located_at      -> ["located_at"]
+/// disjoint Station        -> ["Station"]（另一侧；左项由 constraint 的 `on` 给出）
+/// cardinality r 1..1 0..* -> ["r", "1..1", "0..*"]
+/// no_overlap valid_interval -> ["valid_interval"]
 /// ```
+///
+/// 为什么不能带 `field=`（裁决 10 / `tests/fixtures/README.md` D-3）：消费侧把
+/// `params[0]` 直接当属性名去 `Entity.properties` 里取，`"field=station"` 永远取不到
+/// ⇒ `require` 对合法模型恒假报 `ONTO-TYPE-001`、`unique` 恒静默失效（`by_value`
+/// 恒空）。同一个缺陷对 range/enum/disjoint/cardinality/no_overlap 也成立：它们同样
+/// 只能拿到裸名，带前缀就静默不匹配。用例
+/// `constraint_params_are_consumed_by_constraints` 用真实消费侧函数钉住两个方向
+/// （合法模型不假报 / 真违规真报）。
 pub fn params_of(predicate: &Predicate) -> Vec<String> {
     match predicate {
         Predicate::Require(field) | Predicate::Unique(field) | Predicate::NoOverlap(field) => {
-            vec![format!("field={field}")]
+            vec![field.clone()]
         }
-        Predicate::Range { field, min, max } => vec![
-            format!("field={field}"),
-            format!("min={}", value_text(min)),
-            format!("max={}", value_text(max)),
-        ],
-        Predicate::Enum { field, values } => vec![
-            format!("field={field}"),
-            format!("values={}", values.join("|")),
-        ],
-        Predicate::Regex { field, pattern } => {
-            vec![format!("field={field}"), format!("pattern={pattern}")]
+        Predicate::Range { field, min, max } => {
+            vec![field.clone(), value_text(min), value_text(max)]
         }
-        Predicate::Acyclic(relation) => vec![format!("relation={relation}")],
-        Predicate::Disjoint(left, right) => {
-            vec![format!("left={left}"), format!("right={right}")]
+        Predicate::Enum { field, values } => {
+            let mut params = Vec::with_capacity(values.len() + 1);
+            params.push(field.clone());
+            params.extend(values.iter().cloned());
+            params
         }
-        Predicate::Cardinality { relation, src, dst } => vec![
-            format!("relation={relation}"),
-            format!("src={}", card_text(src)),
-            format!("dst={}", card_text(dst)),
-        ],
+        Predicate::Regex { field, pattern } => vec![field.clone(), pattern.clone()],
+        Predicate::Acyclic(relation) => vec![relation.clone()],
+        // 消费侧把 constraint 的 `on` 类型当左项、`params[0]` 当右项（02 §5）。
+        Predicate::Disjoint(_, right) => vec![right.clone()],
+        // 保留关系名（谓词里的 `<relation>`），否则关系名就在降级中静默消失。
+        Predicate::Cardinality { relation, src, dst } => {
+            vec![relation.clone(), card_text(src), card_text(dst)]
+        }
     }
 }
 
