@@ -55,15 +55,41 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 
 | AC | 用例 | 判据摘要 | 需要的机读形状 |
 |---|---|---|---|
-| AC-06 | `cases/ac06.py` | 行非空且每行含三类实体标识；每行 `relations` 为 n-1 跳关系标识；行序 = 按 ID 升序 | `data.rows[*].{段名}` + `rows[*].relations`（待 03 §5.4 补写） |
-| AC-08 | `cases/ac08.py` | DDL 被 sqlite3 建立体执行；`CREATE TABLE` 条数 == 建出表数；注入目标表不出现；表名整体双引号定界 | 无（文件字节 + sqlite3） |
+| AC-06 | `cases/ac06.py` | 行非空且每行含三类实体标识；每行 `relations` 为 n-1 跳关系标识；行序 = 按 ID 升序。三份样本：`valid/pv.onto`（单行，04 点名）、`query/path-3level.onto`（3 行）、`query/path-alias.onto`（2 行，**按普通段名查**——03 §5.4 没有段别名语义，判不了的不假装判） | `data.rows[*].{段名}` + `rows[*].relations`（待 03 §5.4 补写） |
+| AC-08 | `cases/ac08.py` | DDL 被 sqlite3 建立体执行；`CREATE TABLE` 条数 == 建出表数；注入目标表不出现；表名整体双引号定界。两条取证路径（04 §三，裁决 21/22）：`inject/sql-ident.onto` 测 SQL 关键字；`inject/sql-ld-hostile.jsonld` 测引号/分号/反斜杠（DSL 文法写不出，只能经 JSON-LD 导入） | 无（文件字节 + sqlite3） |
 | AC-09 | `cases/ac09.py` | 两次渲染产物 sha256 相同；XML 可解析；无时间戳/UUID/PID/绝对路径 | 无（文件字节） |
 | AC-10 | `cases/ac10.py` | `changes[*]` 带 `{kind,id}`、kind ∈ added/removed/modified；冲突 exit=4 + `CONFLICT-001` + `conflicts[*].{path,base,ours,theirs}`；`--out` 不产出文件 | `data.changes` / `data.conflicts`（待 03 补写） |
 | AC-12 | `cases/ac12.py` | 工具面恰五个；schema ≤1500 tokens；5/5 次调用返回含 `ok`+`diagnostics` 的信封；非法输入报 `ONTO-MCP-001` 且连接不崩 | `tools/list` + `tools/call`（stdio JSON-RPC） |
 | AC-13 | `cases/ac13.py` | 断网沙箱里 eval/validate/export 均 exit=0；`--out ../../etc/passwd` ⇒ exit=5 + `ONTO-SEC-001` + 目标文件不存在 | 无（`sandbox-exec` 真禁网） |
 | AC-14 | `cases/ac14.py` | 1万/5万校验、三跳查询、2000/5000 渲染各自 exit=0 + 耗时记录；超 N-01（2s/500ms/3s）须在用例里写理由 | 无（计时）+ `data.stats` |
-| AC-16 | `cases/ac16.py` | 02 §9 整表 **13 行**逐行判「码 + 默认级别 + 退出码」；clean 样本 0 error；同输入两次 diagnostics 一致 | 无 |
+| AC-16 | `cases/ac16.py` | 02 §9 整表 **13 行 = 11 行实开 + 2 行明确不开**：实开行判「码 + 默认级别 + 退出码」，不开行（LINT-003 不可表达 / LINT-005 与 REF-001 重叠，裁决 19/20）判**该码不出现**，第 10 行另判该现象由 `ONTO-REF-001` 独占（02 §9 注 + §5.3）；clean 样本 0 error；同输入两次 diagnostics 一致 | 无 |
 | AC-17 | `cases/ac17.py` | 五视图各两次 sha256 相同；XML 可解析；`stats.nodes>0`；instance 视图不得少于模型 entities/relations | `data.stats{nodes,edges,layers}`（待 03 补写） |
+
+### 本轮（brief #228）只动取证，不动期望值
+
+三处改动，都是「把判据放到它真正成立的地方」，**没有任何一条的期望值被降低**：
+
+1. **路径按 fixtures README 的 canonical 名**（裁决 22）：AC-06 → `query/path-3level.onto` + `query/path-alias.onto`；
+   AC-08 → `inject/sql-ident.onto`。判据文本一字未改（仍是「三类标识 + n-1 跳 relations + 按 ID 升序」）。
+   **撤回首轮被发明的严格度**：首轮 fixture 契约里我自己点了两个新文件名（`path-3hop.onto`/`sql-malicious.onto`），
+   04/02 原文没有这两个名字 —— 那是验收器自己发明的期望，撤回。
+2. **AC-08 增开 JSON-LD 路径**（裁决 21）：`04 §三` 已写明 DSL 标识符文法写不出引号/分号/反斜杠，
+   这条判据只能在 `import_jsonld` 出的模型上成立。S3/S4 是**新增**判据，不是替换（S1/S2 仍在跑）。
+3. **AC-16 口径 = 11 实开 + 2 明确不开**（裁决 19/20 + `02 §9` 原文）：`02 §9` 表是 **13 行**，
+   其中第 8 行（LINT-003 不可表达）与第 10 行（LINT-005 与 REF-001 重叠）标 `v1 不开`。
+   brief #228 写「12 实开 + 2 不开」（= 14）与表长不符，属 brief 的算术笔误；本目录按规格原文的
+   **行数守恒（11 + 2 = 13）**判，一行没删。**「不开」不是放宽**：那两行必须证明该码**不出现**
+   （`code_absent`），第 10 行还要求该现象由 `ONTO-REF-001`（error）独占 —— 比原来只判 LINT-005 出现更严。
+
+当前 P1 三态（main 构建，`PASS=5 / FAIL=3 / NOT-RUN=1`）与真因——都不是判据问题：
+
+| AC | 三态 | 真因（归谁） |
+|---|---|---|
+| AC-06 / AC-09 / AC-13 / AC-14 / AC-17 | PASS | — |
+| AC-08 | NOT-RUN | S3/S4 的 `inject/sql-ld-hostile.jsonld` 未交付（@fixtures #229）；S1/S2 已 PASS |
+| AC-10 | FAIL | 冲突对象缺 `path`（@query #230） |
+| AC-12 | FAIL | 非法输入返回空诊断，没报 `ONTO-MCP-001`（@mcp #231） |
+| AC-16 | FAIL | 仅第 10 行：`ONTO-LINT-005` 仍出现（@lint #232 退役后应变绿；其余 14 步已 PASS） |
 
 新增断言（`CHECKS` 里都在，均只读结构化字段/文件字节，**不解析 message**）：
 
@@ -89,12 +115,15 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 
 ### fixtures 契约（本目录消费、不生产）
 
-`tests/fixtures/**` 属 @fixtures，本目录只读。P1 额外需要的两个样本（已上板给 @fixtures/@lead）：
+`tests/fixtures/**` 属 @fixtures，本目录只读。**路径一律以 `tests/fixtures/README.md` 的取材表为准**
+（裁决 22：验收器曾猜 `query/path-3hop.onto` / `invalid/sql-malicious.onto`，fixtures 的交的是另一组名字，
+两边都对，缺陷在 brief 没写死文件名）。本目录实际消费的样本：
 
-| AC | 路径 | 契约 |
+| AC | 路径（canonical） | 契约 |
 |---|---|---|
-| AC-06 | `tests/fixtures/query/path-3hop.onto` | `Station -> Device -> Alarm` 至少 5 个实体、能查出**多行**（单行时「按 ID 排序」是恒真的空判据） |
-| AC-08 | `tests/fixtures/invalid/sql-malicious.onto` | 类型名同时含 `"`、`;`、`\`、SQL 关键字；payload 若被执行会建出 `pwned/students/victim/keep` 之一 |
+| AC-06 | `tests/fixtures/query/path-3level.onto`、`query/path-alias.onto` | `Station -> Device -> Alarm` 至少 5 个实体、能查出**多行**（单行时「按 ID 排序」是恒真的空判据） |
+| AC-08 | `tests/fixtures/inject/sql-ident.onto` | 类型名/字段名 = SQL 关键字；字符串值 = 注入载荷（`'; DROP TABLE …`）。payload 若被执行会建出 `pwned/students/victim/keep` 之一（封闭集在 `ac08.py` 的 `INJECTION_TABLES`） |
+| AC-08 | `tests/fixtures/inject/sql-ld-hostile.jsonld`（**待 @fixtures 交付**，brief #229） | JSON-LD 形态，类型名/属性名带 `"`、`;`、`\`、`--`；经 `export --format sql` 直接吃进 SQL 层 |
 
 AC-12 的非法参数载荷**内联在用例里**（它们是 JSON 字面量，「非法」必须由构造保证，落到磁盘反而多一层失效依赖）。
 
