@@ -1,0 +1,24 @@
+{
+  "ac": "AC-02",
+  "verdict": "NOT-RUN",
+  "title": "悬空引用",
+  "spec": "01 §七 AC-02；04 §三 AC-02；03 §2.3；03 §3.2",
+  "binary": null,
+  "steps": [
+    {
+      "id": "AC-02/S1",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "validate --json 于 D1 指向不存在的 ST9：exit=1、ONTO-REF-001、subject 指向源实体 D1、span 指向源位置、hint 给出修复方向、message 含缺失目标 ST9",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

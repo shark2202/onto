@@ -1,0 +1,80 @@
+{
+  "ac": "AC-11",
+  "verdict": "NOT-RUN",
+  "title": "事务回滚与原子写入",
+  "spec": "01 §七 AC-11；01 R-10；04 §三 AC-11；03 §2.2/§2.3/§5.3",
+  "binary": null,
+  "steps": [
+    {
+      "id": "AC-11/S1 基线快照",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "eval --out 于合法的 snapshot-base.onto：exit=0，产出快照文件，记录基线 sha256",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    },
+    {
+      "id": "AC-11/S2 开启事务",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "tx begin --json：exit=0；若返回事务标识则捕获（03 §2.2 支持 --id）",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    },
+    {
+      "id": "AC-11/S3 写入非法数据被拒（崩溃点）",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "在事务中写 illegal-write.onto：exit 非 0、报 KEY-001 或 REF-001、且**失败不落盘**（快照 sha256 仍等于基线）—— 01 R-10 语义",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    },
+    {
+      "id": "AC-11/S4 回滚",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "tx rollback [--id <tx>] --json：exit=0",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    },
+    {
+      "id": "AC-11/S5 回滚后核对",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "回滚后：快照 sha256 与基线一致（04 AC-11 第一句）、无临时/锁文件残留（第二句）、基线可重放（崩溃后快照可用）",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

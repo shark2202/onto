@@ -1,0 +1,52 @@
+{
+  "ac": "AC-07",
+  "verdict": "NOT-RUN",
+  "title": "JSON-LD 回读同构",
+  "spec": "01 §七 AC-07；04 §三 AC-07；04 §3.2 同构判定；03 §2.2 export；缺 import 入口见 03 §2.1",
+  "binary": null,
+  "steps": [
+    {
+      "id": "AC-07/S1 导出",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "export --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    },
+    {
+      "id": "AC-07/S2 回读+计数",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "同构判定的前置：需要一个 CLI 回读入口与可读的节点/边计数（04 §3.2）。03 §2.1 未见该命令 → 本条 NOT-RUN，缺口见文件头注释",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    },
+    {
+      "id": "AC-07/S3 同构比对",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "把回读得到的图与原图逐项比对（04 §3.2）。缺 CLI 图读取面时无从比对 → NOT-RUN",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}
