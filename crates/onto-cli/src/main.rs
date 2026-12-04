@@ -17,11 +17,17 @@
 //! 输出纪律：`--json` 只输出**一个**单行 JSON 对象（03 §3.1 信封），不混人读文本；
 //! 人读输出刻意简化（文档允许）。默认不写时间戳/随机 ID/绝对路径（R4）。
 //!
-//! 本模块只做**接线**：六个库（query/diff/lint/render/sql+shacl/mcp）的口径与
+//! 本模块只做**接线**：各库（query/diff/lint/render/sql+shacl/rdf/owl）的口径与
 //! 诊断全在各自 crate 内，入口层不改松、不去重、不静默丢（R3/R4）。
+//!
+//! W14 接上 OWL 2 的五条子命令（`onto owl import|export|check|profile|render`，
+//! 03 §2.2）。它们全在 [`owl`] 模块里，本模块只负责把 `owl` 分发过去——
+//! 02 §19.7 的「双入口同源」要求 CLI 与 MCP 调**同一个**库函数，所以入口层
+//! 不得有属于自己的一条检查。
 
 mod args;
 mod output;
+mod owl;
 mod pipeline;
 mod sandbox;
 mod spec;
@@ -105,6 +111,9 @@ fn run() -> i32 {
         "mcp" => cmd_mcp(&args, &sandbox),
         "export" => cmd_export(&args, &out, &sandbox),
         "spec" => cmd_spec(&args, &out),
+        // OWL 2 命令面（03 §2.2 的 `owl import|export|check|profile|render`）。
+        // 全部接线在 `owl` 模块里，本入口不改松任何判据（02 §19.7 同源要求）。
+        "owl" => owl::cmd_owl(&args, &out, &sandbox),
         other => usage(&format!(
             "未知命令 `{other}`：已实现 {}",
             args::implemented_summary()
@@ -164,6 +173,7 @@ fn print_help() {
     println!("render: onto render --view schema|instance|evidence|state|impact [源文件] [--out <path.svg>]");
     println!("export: onto export --format jsonld|shacl|sql|mermaid|svg [源文件] [--out <path>] [--view <view>]");
     println!("mcp:    onto mcp [--log <path>]（stdio MCP 服务，转发给 onto-mcp 二进制）");
+    println!("owl:    onto owl import|export|check|profile|render <file.ofn> [--format functional] [--out <path>] [--view class-hierarchy|property-matrix]（不做推理，NG-01）");
 }
 
 // ---------------------------------------------------------------------------
