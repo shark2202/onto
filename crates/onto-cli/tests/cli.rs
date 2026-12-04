@@ -1890,20 +1890,136 @@ fn owl_usage_errors_are_explicit_and_reasoning_actions_do_not_exist() {
         );
     }
 
-    // RDF 两侧（rdfxml/turtle）在当前 main 上还没实现：**显式拒绝**并点名归属，
-    // 不许静默产出半份产物（那会让人以为导出成功了）。
-    for format in ["rdfxml", "turtle"] {
+    // RDF 两侧（rdfxml/turtle）已接线：**不是**用法错误，产物必须真落地。
+    // 逐格式的往返与第三方 rdflib 判定见
+    // `owl_export_rdfxml_and_turtle_are_rdflib_clean_and_isomorphic`。
+    for (format, name) in [("rdfxml", "out/model.owl"), ("turtle", "out/model.ttl")] {
         let (code, stdout, stderr) =
             run(&root, &["owl", "export", "--format", format, "m.ofn"]);
-        assert_eq!(code, 2, "{format}: 未实现必须显式拒绝: {stderr}");
-        assert!(stderr.contains(".rs"), "{format}: 归属要写到文件: {stderr}");
-        assert!(stderr.contains("--format functional"), "{format}: 要给可用替代: {stderr}");
-        assert!(stdout.is_empty(), "{format}: 拒绝时不写 stdout: {stdout}");
-        assert!(
-            !root.join(format!("out/model.{}", if format == "turtle" { "ttl" } else { "owl" })).exists(),
-            "{format}: 拒绝时一个字节都不落盘"
+        assert_eq!(
+            code, 0,
+            "{format}: 已实现 ⇒ 退出码 0（03 §2.2）: {stderr} {stdout}"
         );
+        let bytes = fs::read(root.join(name)).unwrap_or_else(|e| panic!("{format}: 产物读不到: {e}"));
+        assert!(!bytes.is_empty(), "{format}: 不许产出空文件");
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 三种格式各一次**进程级**往返 + 第三方 `rdflib` 判定（03 §2.2、04 AC-25/AC-29）。
+///
+/// 为什么这条必须存在：入口层上一版把 `rdfxml` / `turtle` 硬拒（exit=2），而**只有**进程级
+/// 用例能看见那个拒绝 —— 库侧 27 条用例全绿的时候，AC-25/S5-S6 与 AC-29/S1-S2 依然是红的。
+/// 所以这里判两层：
+///   · 入口层：三种 `--format` 都 exit=0、零 error 诊断、产物非空，且**计数逐项相等**（往返）；
+///   · RDF 层：交给第三方 `rdflib` —— 零警告（无非法 IRI）+ 两序列化**图同构**
+///     （04 §一 第 6 条：RDF 用 RDF 处理器判，不能用正则读产物）。
+///
+/// `rdflib` 不在本机时测试**明确失败**（缺裁判 ≠ 通过）。
+#[test]
+fn owl_export_rdfxml_and_turtle_are_rdflib_clean_and_isomorphic() {
+    let root = temp_root("owl-rdf-formats");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    // (1) 三种格式都能从同一份 `.ofn` 导出：exit=0、零诊断、产物非空。
+    for (format, name) in [
+        ("functional", "m.f.ofn"),
+        ("rdfxml", "m.owl"),
+        ("turtle", "m.ttl"),
+    ] {
+        let (code, stdout, stderr) = run(
+            &root,
+            &["owl", "export", "--format", format, "--out", name, "--json", "m.ofn"],
+        );
+        assert_eq!(code, 0, "{format} 必须导出成功: {stderr} {stdout}");
+        let env = envelope(&stdout);
+        assert!(
+            codes_of(&env).is_empty(),
+            "{format} 导出必须零诊断: {stdout}"
+        );
+        assert_eq!(env["data"]["format"], json!(format), "{stdout}");
+        let bytes = fs::read(root.join(name)).unwrap_or_else(|e| panic!("{format} 产物读不到: {e}"));
+        assert!(!bytes.is_empty(), "{format} 产物不能为空");
+    }
+
+    // (2) 往返：RDF 产物作为**源**再读回来（`import --out` 落规范 Functional），
+    //     公理/实体计数必须与原 `.ofn` 逐项相等 —— 只比字节会漏掉「语法对但语义丢了」
+    //     （例如 RDF 侧把 `ObjectPropertyDomain` 读成 `ClassAssertion`）。
+    let (code, stdout, _) = run(&root, &["owl", "import", "--json", "m.ofn"]);
+    assert_eq!(code, 0, "原 .ofn 必须读得动: {stdout}");
+    let baseline = envelope(&stdout)["data"]["counts"].clone();
+    assert!(baseline.as_object().map(|o| !o.is_empty()).unwrap_or(false));
+    for (format, name) in [("rdfxml", "m.owl"), ("turtle", "m.ttl")] {
+        let back = format!("m.{format}.back.ofn");
+        let (code, stdout, stderr) = run(
+            &root,
+            &["owl", "import", "--format", format, "--out", &back, "--json", name],
+        );
+        assert_eq!(code, 0, "{format} 作为源必须读得动: {stderr} {stdout}");
+        let env = envelope(&stdout);
+        assert!(codes_of(&env).is_empty(), "{format} 读入必须零诊断: {stdout}");
+        assert_eq!(
+            env["data"]["counts"], baseline,
+            "{format} 往返后公理/实体计数必须与原 .ofn 逐项相等: {stdout}"
+        );
+        assert!(fs::read(root.join(&back)).map(|b| !b.is_empty()).unwrap_or(false));
+    }
+
+    // (3) 第三方判定：rdflib 解析两份 RDF 产物、**零警告**、且图同构。
+    let script = r#"
+import contextlib, io, sys
+from rdflib import Graph
+from rdflib.compare import isomorphic
+
+graphs = []
+warnings = 0
+for path, fmt in ((sys.argv[1], "xml"), (sys.argv[2], "turtle")):
+    graph = Graph()
+    buffer = io.StringIO()
+    with contextlib.redirect_stdout(buffer), contextlib.redirect_stderr(buffer):
+        graph.parse(path, format=fmt)
+    notes = buffer.getvalue().strip()
+    if notes:
+        warnings += len(notes.splitlines())
+    graphs.append(graph)
+
+bad = []
+for graph in graphs:
+    for triple in graph:
+        for term in triple:
+            if term.__class__.__name__ == "URIRef":
+                text = str(term)
+                if " " in text or "<" in text or ">" in text:
+                    bad.append(text)
+print("OK", len(graphs[0]), len(graphs[1]), warnings, len(bad),
+      "iso" if isomorphic(graphs[0], graphs[1]) else "notiso")
+"#;
+    let output = Command::new("python3")
+        .arg("-c")
+        .arg(script)
+        .arg(root.join("m.owl"))
+        .arg(root.join("m.ttl"))
+        .output()
+        .expect("需要 python3 才能跑第三方 RDF 判定（rdflib）");
+    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    assert!(
+        stdout.starts_with("OK"),
+        "rdflib 判定失败（需要 python3 + rdflib 7.x）：stdout={stdout} stderr={stderr}"
+    );
+    let fields: Vec<&str> = stdout.split_whitespace().collect();
+    assert_eq!(fields.len(), 6, "判定输出字段数不对：{stdout}");
+    let xml_triples: usize = fields[1].parse().expect("三元组数");
+    let turtle_triples: usize = fields[2].parse().expect("三元组数");
+    assert_eq!(fields[3], "0", "rdflib 必须零警告（无非法 IRI）：{stdout}");
+    assert!(xml_triples > 0, "rdfxml 产物不能是空图：{stdout}");
+    assert_eq!(fields[4], "0", "IRI 必须全部合法：{stdout}");
+    assert_eq!(fields[5], "iso", "rdfxml 与 turtle 必须图同构：{stdout}");
+    assert_eq!(
+        xml_triples, turtle_triples,
+        "两种序列化的三元组数必须相同：{stdout}"
+    );
+
     let _ = fs::remove_dir_all(&root);
 }
 
