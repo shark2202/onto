@@ -10,7 +10,8 @@
 #       ⑧–㉓ P1/基准/安全/渲染…（每组一行，见下方）
 #       ㉔–㉚ 约束谓词（brief #266）：3 控制组 + 改期望码 + 改期望退出码 + 缺冲突标识
 #              + 缺字段名（只报约束名、靠子串蒙混）+ 缺边界值 + 分组三态行必须打印
-#       ㉛–㉟ 观测对象归因（brief #319）：旧构建产物 ⇒ 全 NOT-RUN + 退出码 3；新鲜 ⇒ 不降级；
+#       ⑯–⑯c 工具面反解（brief #344）：多一个/少一个都必须红；规格漂移时期望集必须跟着变
+#       ㉛–㉟ 观测对象归因（brief #319/#342）：旧构建产物 ⇒ 全 NOT-RUN（真二进制时退出码 3）；新鲜 ⇒ 不降级；
 #              AC-30 双入口：两端一致 ⇒ PASS / MCP 级别写错 ⇒ FAIL / 多一个推理工具 ⇒ FAIL /
 #              入口未上岗 ⇒ NOT-RUN（不折算 PASS）
 set -u
@@ -126,13 +127,46 @@ fi
 echo "== ⑮ P1 控制组：替身 MCP 五工具 ⇒ AC-12 必须 PASS"
 run_case "AC-12 控制组" "PASS=1" --case AC-12
 
-echo "== ⑯ P1 变红：MCP 多一个工具 ⇒ AC-12 必须 FAIL 且点名「工具面是」"
+echo "== ⑯ P1 变红：MCP 多一个工具 ⇒ AC-12 必须 FAIL 且 detail 里列出「多=」差集"
 outp="$(ONTO_BIN="${stub}" ONTO_STUB_MCP_SIX_TOOLS=1 python3 "${acc}/check.py" --case AC-12 2>&1)"; rc=$?
-if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "工具面是" <<<"${outp}"; then
-  echo "  ok   六工具 ⇒ FAIL=1 exit=1（报「工具面是」）"
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "多=\['extra'\]" <<<"${outp}"; then
+  echo "  ok   多一个工具 ⇒ FAIL=1 exit=1（差集 多=['"'"'extra'"'"']）"
 else
-  echo "  RED  六工具时判定不正确（exit=${rc}）"
-  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  echo "  RED  多一个工具时判定不正确（exit=${rc}）"
+  sed -n '1,140p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ⑯b P1 变红：工具面**少一个** ⇒ AC-12 必须 FAIL 且点名缺哪个（brief #344）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_MCP_DROP_TOOL=owl_diff python3 "${acc}/check.py" --case AC-12 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "缺=\['owl_diff'\]" <<<"${outp}"; then
+  echo "  ok   少一个工具 ⇒ FAIL=1 exit=1（差集 缺=['"'"'owl_diff'"'"']）"
+else
+  echo "  RED  少一个工具时判定不正确（exit=${rc}）"
+  sed -n '1,140p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ⑯c AC-12 的期望集**确实来自规格**：受控规格删掉 owl_diff 一行（等式同步改 11）⇒ 同一个缺工具的替身反而不红"
+# 期望集若还是「抄写值」，改规格不会改变判定；只有真反解时才跟着规格走。
+spec2="${seltmp}/03-drift.md"
+python3 - "${repo}/03-接口与命令.md" "${spec2}" <<'PY2'
+import re, sys
+src, dst = sys.argv[1], sys.argv[2]
+t = open(src, encoding="utf-8").read()
+t2 = t.replace("| `owl_diff` | `base`、`ours` | `{added, removed}` 公理列表（顺序确定） |\n", "")
+assert t2 != t, "受控规格的漂移构造失败（owl_diff 行没找到）"
+t2 = t2.replace("原有 5 + OWL 7 = **12**", "原有 5 + OWL 6 = **11**")
+t2 = t2.replace("**OWL 2 七工具**", "**OWL 2 六工具**")
+open(dst, "w", encoding="utf-8").write(t2)
+PY2
+outp="$(ONTO_ACCEPTANCE_SPEC_03="${spec2}" ONTO_BIN="${stub}" ONTO_STUB_MCP_DROP_TOOL=owl_diff \
+        python3 "${acc}/check.py" --case AC-12 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && [ "${rc}" -eq 4 ] && grep -q "OWL 6" <<<"${outp}"; then
+  echo "  ok   规格与实现同步漂移 ⇒ PASS=1（报 OWL 6；证明期望集是解析出来的，不是抄写的）"
+else
+  echo "  RED  受控规格下判定不正确（exit=${rc}）"
+  sed -n '1,140p' <<<"${outp}" | sed 's/^/       /'
   fails=$((fails+1))
 fi
 
@@ -326,6 +360,56 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ㉜b 真二进制 + mtime 改早 ⇒ 必须 NOT-RUN 且退出码 **3**（brief #342 的负例）"
+# 用**真二进制**（不是替身）才能测到 3 与 4 的区别：3 = 「有 FAIL 或 NOT-RUN 的真实跑」，
+# 4 = SELFTEST-ONLY（喂的是替身）。替身上永远拿不到 3，所以这条必须吃真构建产物。
+realfake="${seltmp}/realfake"
+mkdir -p "${realfake}/target/release" "${realfake}/target/debug" "${realfake}/crates/demo/src"
+realbin=""
+for c in "${repo}/target/release/onto" "${repo}/target/debug/onto"; do
+  [ -x "${c}" ] && { realbin="${c}"; break; }
+done
+if [ -z "${realbin}" ]; then
+  echo "  RED  没有可用的真二进制（先 cargo build --release）：这条负例测不到 rc=3"
+  fails=$((fails+1))
+else
+  cp "${realbin}" "${realfake}/target/release/onto"
+  cp "${realbin}" "${realfake}/target/debug/onto"
+  printf '[package]\n' > "${realfake}/crates/demo/Cargo.toml"
+  printf '// 比 release 产物新、比 debug 产物旧\n' > "${realfake}/crates/demo/src/lib.rs"
+  # 源码 = now-1h；release 产物 = now-3h（陈旧）；debug 产物 = now（新鲜，但**不得**被静默采用）
+  python3 - "${realfake}" <<'PY2'
+import os, sys, time
+root, now = sys.argv[1], time.time()
+for rel, off in (("crates/demo/Cargo.toml", -3600), ("crates/demo/src/lib.rs", -3600),
+                 ("target/release/onto", -10800), ("target/debug/onto", 0)):
+    p = os.path.join(root, rel)
+    os.utime(p, (now + off, now + off))
+PY2
+  outp="$(ONTO_BIN="${realfake}/target/release/onto" ONTO_ACCEPTANCE_SRC_ROOT="${realfake}" \
+          python3 "${acc}/check.py" --case AC-01 2>&1)"; rc=$?
+  if [ "${rc}" -eq 3 ] && grep -q "NOT-RUN=1" <<<"${outp}" && grep -q "PASS=0" <<<"${outp}" \
+     && grep -q "二进制陈旧" <<<"${outp}" && grep -q "cargo build --release" <<<"${outp}" \
+     && grep -q "原本的判定" <<<"${outp}"; then
+    echo "  ok   真二进制陈旧 ⇒ NOT-RUN=1 PASS=0 exit=3（报「二进制陈旧」+ 重建命令 + 原判保留）"
+  else
+    echo "  RED  真二进制陈旧时判定不正确（exit=${rc}）"
+    sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+    fails=$((fails+1))
+  fi
+  # 同一次跑里：debug 候选是新鲜的，但既然 release 优先，就**不得**换用它（换了就是把结论
+  # 建在一份我们没声明要用的构建上）。
+  if grep -q "候选   : target/release/onto .*陈旧" <<<"${outp}" \
+     && grep -q "候选   : target/debug/onto .*新鲜" <<<"${outp}" \
+     && grep -q "binary : .*/target/release/onto" <<<"${outp}"; then
+    echo "  ok   报告头同时打印两个候选，且未静默降级到（更新鲜的）debug"
+  else
+    echo "  RED  报告头缺失候选/降级信息"
+    sed -n '1,20p' <<<"${outp}" | sed 's/^/       /'
+    fails=$((fails+1))
+  fi
+fi
+
 echo "== ㉝ AC-30 控制组：两端同源（同一套库函数 ⇒ 同一诊断三元组集合）⇒ 必须 PASS"
 outp="$(ONTO_BIN="${stub}" ONTO_STUB_OWL=1 python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
 if grep -q "PASS=1" <<<"${outp}" && grep -q "两端诊断三元组有序集合相同" <<<"${outp}"; then
@@ -359,7 +443,7 @@ else
 fi
 
 echo "== ㊱ AC-30 未上岗（MCP 没有 owl_* 工具）⇒ 必须 NOT-RUN 且退出码 3（不折算 PASS）"
-outp="$(ONTO_BIN="${stub}" python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_NO_OWL=1 python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
 if grep -q "NOT-RUN=1" <<<"${outp}" && [ "${rc}" -eq 4 ] && grep -q "MCP 工具面没接完" <<<"${outp}"; then
   echo "  ok   工具面未接 ⇒ NOT-RUN=1 exit=4（SELFTEST-ONLY；报「MCP 工具面没接完」）"
 else
@@ -370,7 +454,7 @@ fi
 
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级 + AC-30 两端分叉/多推理工具），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK（39 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"

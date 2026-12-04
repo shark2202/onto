@@ -10,7 +10,9 @@
   0 = 八条 AC 全部 PASS
   1 = 存在至少一条 FAIL
   3 = 无 FAIL 但存在 NOT-RUN（不得当作通过）。**判据吃的那份二进制与签出的源码不是同一次
-      构建**时也走这条路：见 [`binary_staleness`]——观测对象不可归因时不产生三态结论。
+      构建**时也走这条路：见 [`binary_staleness`]——观测对象不可归因时不产生三态结论，
+      报告头会打印用的是哪个二进制、它的 mtime、最新源码 mtime、是否陈旧，以及
+      `target/{release,debug}/onto` **两个候选**各自的新鲜度（brief #342）。
   4 = SELFTEST-ONLY 运行（喂的是测试替身，结果一律不可作为项目证据，且不写 verdict 文件）
 """
 
@@ -34,7 +36,10 @@ VERDICTS_DIR = os.path.join(REPO, "org", "verdicts")
 # 之所以不能建在 /var/folders/…（tempfile.mkdtemp）：那样 --out 就在 root 之外，会被沙箱按 AC-13
 # 正确地报 ONTO-SEC-001 —— 那是取证路径非法，不是实现有问题。沙箱不放宽，改的是取证方式。
 WORK_BASE_REL = os.path.join("target", "acceptance")
-SPEC_03 = os.path.join(REPO, "03-接口与命令.md")
+# 规格文件的唯一覆盖点（自测用：喂一份**受控规格**证明「期望集是解析出来的，不是抄写的」）。
+# 生产跑法不读这个环境变量。
+SPEC_03 = (os.environ.get("ONTO_ACCEPTANCE_SPEC_03")
+           or os.path.join(REPO, "03-接口与命令.md"))
 SPEC_04 = os.path.join(REPO, "04-验收与测试.md")
 CMD_TIMEOUT = 60
 
@@ -129,6 +134,16 @@ def newest_source_mtime(root):
     return newest, where
 
 
+def rebuild_hint(binary):
+    """该用哪条重建命令（按二进制所在 profile 说，不说错话）。"""
+    abs_bin = os.path.abspath(binary or "")
+    if os.sep + "release" + os.sep in abs_bin:
+        return "release", "cargo build --release"
+    if os.sep + "debug" + os.sep in abs_bin:
+        return "debug", "cargo build -p onto-cli"
+    return None, "cargo build --release"
+
+
 def binary_staleness(binary):
     """`(True|False|None, detail)`：True=旧产物，False=比源码新，None=不可归因/无法判定。"""
     if not binary:
@@ -151,10 +166,33 @@ def binary_staleness(binary):
         return False, "二进制 mtime %s ≥ 最新源码 %s 的 %s（判定：新鲜）" % (
             time.strftime("%H:%M:%S", time.localtime(bin_m)), src_rel,
             time.strftime("%H:%M:%S", time.localtime(src_m)))
-    return True, ("二进制 mtime %s **早于** 最新源码 %s 的 %s ⇒ 判据吃的是旧构建产物"
-                  "（先 `cargo build -p onto-cli` 再跑）" % (
+    _prof, hint = rebuild_hint(binary)
+    return True, ("二进制陈旧：mtime %s **早于** 最新源码 %s 的 %s ⇒ 判据吃的是旧构建产物，"
+                  "请 `%s` 重建后再跑（不得拿旧产物判红或判绿，也不静默改用 debug）" % (
                       time.strftime("%H:%M:%S", time.localtime(bin_m)), src_rel,
-                      time.strftime("%H:%M:%S", time.localtime(src_m))))
+                      time.strftime("%H:%M:%S", time.localtime(src_m)), hint))
+
+
+def binary_candidates():
+    """`target/{release,debug}/onto` 两个候选各自的新鲜度 —— **只用于报告面**。
+
+    选谁仍由 `find_binary` 定（release 优先），这里绝不参与选择：陈旧时**不降级到 debug**，
+    否则「release 旧了」会被一份更旧的/别的构建悄悄掩掉。把两者一起打出来，是为了让
+    「为什么本轮是 NOT-RUN」一眼可查（另一个候选新鲜 ≠ 我用于观测的那份新鲜）。
+    """
+    out = []
+    for prof in ("release", "debug"):
+        p = os.path.join(src_root(), "target", prof, "onto")
+        if not os.path.isfile(p):
+            out.append({"profile": prof, "path": p, "mtime": None,
+                        "stale": None, "detail": "缺失（该 profile 未构建）"})
+            continue
+        stale, detail = binary_staleness(p)
+        out.append({"profile": prof, "path": p,
+                    "mtime": time.strftime("%Y-%m-%dT%H:%M:%S",
+                                           time.localtime(os.path.getmtime(p))),
+                    "stale": stale, "detail": detail})
+    return out
 
 
 def apply_stale_gate(results, stale, detail):
@@ -192,6 +230,79 @@ def load_spec_codes():
 
 
 CODES_ALWAYS_FORBIDDEN = {"ONTO-INTERNAL-001"}  # 03 §4: 未预期错误；已知错误不得伪装成它
+
+
+# ─────────── MCP 工具集合：从 03 §五 **反解**（brief #344 / 04 §一 第 6 条衍生）───────────
+#
+# 判据里不许再写「恰为五个」或「恰为十个」这种抄写值：规格里列出了哪些工具，就应该**解析**
+# 规格得到。抄一份进判据，改了规格而忘了改判据时，红的是一条已经升级的契约（假红），
+# 绿的是一条已经不存在的约束（假绿）—— 两边都在说谎。
+#
+# 解析三处，缺一即硬错（拿空表/残表当"全部允许"会把任何工具面都判成合规）：
+#   ① 「**原有N工具**：`a`、`b`…」行 → 原有工具
+#   ② 「**OWL 2 M工具**…」后紧跟的表格 → OWL 工具（首列工具名）
+#   ③ 「MCP 工具总数 = 原有 N + OWL M = **T**」→ 用规格自己的算术校验 ①②（数目对不上就是
+#      规格自相矛盾，必须坏掉而不是猜一个）
+# 另：NG-01 的禁用推理工具也从「**不做**：`x` / `y`…」反解。
+MCP_SECTION_HEAD = "## 五、MCP 工具"
+
+
+def _mcp_section():
+    try:
+        text = open(SPEC_03, encoding="utf-8").read()
+    except OSError as e:
+        raise SystemExit("check: 读不到规格 %s: %s" % (SPEC_03, e))
+    i = text.find(MCP_SECTION_HEAD)
+    j = text.find("\n## ", i + len(MCP_SECTION_HEAD)) if i >= 0 else -1
+    if i < 0 or j < 0:
+        raise SystemExit("check: 03 找不到「%s」区段 —— 规格结构变了，拒绝用残表判工具面"
+                         % MCP_SECTION_HEAD)
+    return text[i:j]
+
+
+def load_mcp_toolset():
+    """返回 `(existing, owl, forbidden)` 三个有序列表，全部**解析自** 03 §五。"""
+    sec = _mcp_section()
+    m = re.search(r"\*\*原有[^*]*工具\*\*[:：]([^\n]*)", sec)
+    if not m:
+        raise SystemExit("check: 03 §五 解析不到「原有…工具」行")
+    existing = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", m.group(1))
+
+    k = sec.find("OWL 2")
+    if k < 0:
+        raise SystemExit("check: 03 §五 解析不到「OWL 2 …工具」段")
+    end = sec.find("**同源要求**", k)
+    block = sec[k:end if end > 0 else len(sec)]
+    owl = re.findall(r"^\|\s*`([A-Za-z_][A-Za-z0-9_]*)`\s*\|", block, re.M)
+
+    m = re.search(r"MCP 工具总数\s*=\s*原有\s*(\d+)\s*\+\s*OWL\s*(\d+)\s*=\s*\*\*(\d+)\*\*", sec)
+    if not m:
+        raise SystemExit("check: 03 §五 解析不到「MCP 工具总数 = 原有 N + OWL M = **T**」"
+                         "（没有这个等式就无法校验表是否同步改过）")
+    n_old, n_owl, n_total = (int(x) for x in m.groups())
+
+    forbidden = []
+    m = re.search(r"\*\*不做\*\*[:：]([^\n]*)", sec)
+    if m:
+        forbidden = re.findall(r"`([A-Za-z_][A-Za-z0-9_]*)`", m.group(1))
+
+    # 规格自洽性（这三条不是判据，是解析器的断言：规格自己都算不平就别拿来判人）
+    if len(existing) != n_old:
+        raise SystemExit("check: 03 §五 原有工具解析到 %d 个，但规格等式说 %d 个：%s"
+                         % (len(existing), n_old, existing))
+    if len(owl) != n_owl:
+        raise SystemExit("check: 03 §五 OWL 工具表解析到 %d 个，但规格等式说 %d 个：%s"
+                         % (len(owl), n_owl, owl))
+    union = list(existing) + [x for x in owl if x not in existing]
+    if len(union) != n_total:
+        raise SystemExit("check: 03 §五 工具集合解出 %d 个（%s），但规格等式说总数 %d 个"
+                         % (len(union), union, n_total))
+    return existing, owl, forbidden
+
+
+def mcp_toolset_from_spec():
+    existing, owl, _forbidden = load_mcp_toolset()
+    return sorted(set(existing) | set(owl))
 
 
 def diag_codes(env):
@@ -1586,11 +1697,31 @@ def mcp_session(ctx, step):
 
 
 def chk_mcp_tools(ctx, step, rec, names_csv):
-    want = sorted(x.strip() for x in names_csv.split(",") if x.strip())
-    got = dig(rec.envelope or {}, "data.tool_names") or []
-    if got == want:
-        return True, "工具面恰为五个: %s" % got
-    return False, "工具面是 %s，规格要求恰为 %s（03 §5：五个）" % (got, want)
+    """工具面**集合相等**。`names_csv == "@spec"` ⇒ 期望集从 03 §五 反解（brief #344）。
+
+    判「恰好相等」而不是「包含」：多一个就是 MCP 自创了规格没有的能力，少一个就是规格
+    承诺了没实现——两种都必须红，且 detail 必须把**差集**列出来（否则红在一句话里，没法改）。
+    """
+    if names_csv.strip() == "@spec":
+        existing, owl, forbidden = load_mcp_toolset()
+        want = sorted(set(existing) | set(owl))
+        src = "03 §五：原有 %d（%s）+ OWL %d（%s）= %d，禁用 %s" % (
+            len(existing), ",".join(existing), len(owl), ",".join(owl),
+            len(want), ",".join(forbidden) or "—")
+    else:
+        want = sorted(x.strip() for x in names_csv.split(",") if x.strip())
+        forbidden, src = [], "用例内联的期望集合"
+    got = dig(rec.envelope or {}, "data.tool_names")
+    if not isinstance(got, list):
+        return False, "没观测到工具面（tools/list 未返回）—— %s" % src
+    got = sorted(got)
+    missing = [n for n in want if n not in got]
+    extra = [n for n in got if n not in want]
+    leaked = [n for n in got if n in forbidden]
+    ok = not (missing or extra or leaked)
+    return ok, "工具面=%s（%d）| 期望=%s（%d）| 缺=%s | 多=%s%s ｜ %s" % (
+        got, len(got), want, len(want), missing, extra,
+        (" | 禁用工具泄漏=%s" % leaked) if leaked else "", src)
 
 
 def chk_mcp_budget(ctx, step, rec, limit):
@@ -1599,7 +1730,7 @@ def chk_mcp_budget(ctx, step, rec, limit):
     if not _is_int(t) or not _is_int(b) or b == 0:
         return False, "没观测到工具 schema 体量（bytes=%r tokens=%r）" % (b, t)
     ok = t <= int(limit)
-    return ok, "五个工具 schema %d B ≈ %d tokens（上限 %s，口径 ceil(bytes/3) 上界）" % (b, t, limit)
+    return ok, "全部工具 schema %d B ≈ %d tokens（上限 %s，口径 ceil(bytes/3) 上界）" % (b, t, limit)
 
 
 def chk_mcp_envelopes(ctx, step, rec, n):
@@ -1621,28 +1752,36 @@ def chk_mcp_alive(ctx, step, rec):
 
 # ── AC-30 双入口同源（04 §三 AC-30 / 02 §19.7）──
 
-OWL_TOOLS = ["owl_check", "owl_export", "owl_import", "owl_profile", "owl_render"]
-# NG-01：这三个名字**必须不存在**（要推理就导出 Functional Syntax 交 ELK/HermiT）。
-REASONING_TOOLS = ["owl_reason", "classify", "consistency"]
+# 工具面一律 `@spec` 反解（见 `load_mcp_toolset`）：这里不再留任何「五个 / 十二个」的抄写值。
+# NG-01 的禁用名同样从 03 §五 的「**不做**：…」反解，不写死。
 
 
 def chk_mcp_owl_toolset(ctx, step, rec, allowed_csv, forbidden_csv):
-    """OWL 工具面必须**恰为**规格表那五个，且不得有推理工具（02 §19.7 / 03 §5 / NG-01）。
+    """OWL 工具面必须**恰为** 03 §五 定义的那几个，且不得有推理工具（02 §19.7 / 03 §5 / NG-01）。
 
     判「恰为」而不是「包含」：多一个就是「MCP 多做了 CLI 没有的能力」，两套判据迟早分叉。
     `owl_` 之外的原有五工具不管（它们不属 AC-30 的比对面）。
+    `@spec` = 从 03 §五 反解（brief #344：规格列了的东西不抄写）——本用例原先写死五个，
+    §五 变成七工具后它会报一条假红（"多出 owl_edit/owl_diff"），而实现是对的。
     """
     names = dig(rec.envelope or {}, "data.tool_names")
     if not isinstance(names, list):
         return False, "没观测到工具面（tools/list 未返回）"
-    allowed = sorted(x.strip() for x in allowed_csv.split(",") if x.strip())
-    forbidden = [x.strip() for x in forbidden_csv.split(",") if x.strip()]
+    if allowed_csv.strip() == "@spec" and forbidden_csv.strip() == "@spec":
+        _existing, owl_all, forbidden = load_mcp_toolset()
+        allowed = sorted(owl_all)
+        src = "03 §五 OWL 工具表"
+    else:
+        allowed = sorted(x.strip() for x in allowed_csv.split(",") if x.strip())
+        forbidden = [x.strip() for x in forbidden_csv.split(",") if x.strip()]
+        src = "用例内联"
     owl = sorted(n for n in names if isinstance(n, str) and n.startswith("owl_"))
     bad = [n for n in names if isinstance(n, str) and n in forbidden]
     extra = [n for n in owl if n not in allowed]
     missing = [n for n in allowed if n not in owl]
-    items = [("恰为五个", not (missing or extra),
-              "owl_* 工具是 %s（缺 %s；多 %s）" % (owl, missing, extra)),
+    items = [("恰为规格集合", not (missing or extra),
+              "owl_* 工具是 %s（期望 %s；缺 %s；多 %s）［%s］" % (
+                  owl, allowed, missing, extra, src)),
              ("无推理工具", not bad,
               "%s %s" % (forbidden, "一个都没有" if not bad else "出现了 %s（NG-01）" % bad))]
     return all(i[1] for i in items), "；".join(
@@ -2190,6 +2329,9 @@ def main(argv):
     ctx.binary_prov = binary_provenance(binary)
     stale, stale_detail = binary_staleness(binary)
     ctx.stale_binary = stale_detail
+    ctx.binary_stale = stale
+    ctx.binary_candidates = binary_candidates()
+    ctx.source_newest = newest_source_mtime(src_root())
     mods = load_cases(only)
     if not mods:
         raise SystemExit("check: 没有匹配的用例（--case %s）" % ",".join(sorted(only)))
@@ -2220,6 +2362,11 @@ def main(argv):
         print(json.dumps({"binary": binary, "binary_provenance": ctx.binary_prov,
                           "binary_fresh": (None if stale is None else not stale),
                           "binary_fresh_detail": stale_detail,
+                          "binary_profile": rebuild_hint(binary)[0] if binary else None,
+                          "rebuild_hint": rebuild_hint(binary)[1] if binary else None,
+                          "source_newest_mtime": ctx.source_newest[0] or None,
+                          "source_newest_path": ctx.source_newest[1],
+                          "binary_candidates": ctx.binary_candidates,
                           "selftest": selftest, "mutation": mutation_note,
                           "counts": {PASS: counts[PASS], FAIL: counts[FAIL], "NOT-RUN": counts[NOTRUN]},
                           "results": [{"ac": r["ac"], "verdict": r["verdict"], "steps": r["steps"],
@@ -2251,7 +2398,18 @@ def print_report(ctx, results, counts, mutation_note):
     if prov.get("sha256"):
         print("指纹   : sha256=%s bytes=%s mtime=%s" % (
             prov["sha256"][:16] + "…", prov.get("bytes"), prov.get("mtime")))
+    src_m, src_path = getattr(ctx, "source_newest", (0.0, None))
+    print("源码   : 最新 mtime=%s (%s)" % (
+        (time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(src_m)) if src_m else "扫不到"),
+        (os.path.relpath(src_path, src_root()) if src_path else "?")))
+    stale = getattr(ctx, "binary_stale", None)
+    print("陈旧   : %s" % ("**是** ⇒ 本轮不产生三态结论（每条降 NOT-RUN，退出码 3）"
+                          if stale is True else
+                          ("否（二进制不早于源码）" if stale is False else "未判 —— 见下行归因")))
     print("归因   : %s" % (getattr(ctx, "stale_binary", "") or "（未判）"))
+    for c in (getattr(ctx, "binary_candidates", None) or []):
+        mark = {True: "陈旧", False: "新鲜", None: "未判"}[c["stale"]]
+        print("候选   : target/%s/onto mtime=%s %s" % (c["profile"], c["mtime"] or "—", mark))
     print("命令面 : %s" % (", ".join(sorted(ctx.available_cmds)) or "（探测不到 --help）"))
     print("码表   : %d 条，解析自 03-接口与命令.md §四" % len(ctx.spec_codes))
     if mutation_note:

@@ -38,16 +38,18 @@
 
 AC = "AC-30"
 TITLE = "CLI/MCP 双入口同源"
-SPEC = ("04 §三 AC-30（诊断三元组有序集合相等 + 信封结构一致 + 五个 OWL 工具且无推理工具）；"
-        "02 §19.7 双入口同源；03 §5 OWL 五工具；NG-01（不提供推理入口）")
+SPEC = ("04 §三 AC-30（诊断三元组有序集合相等 + 信封结构一致 + OWL 工具面与 03 §五 集合相等"
+        "且无推理工具）；02 §19.7 双入口同源；03 §五 OWL 工具表（反解，不抄写）；"
+        "NG-01（不提供推理入口）")
 
 VIOLATIONS = "tools/acceptance/samples/owl/ac30-violations.ofn"
 CLEAN = "tools/acceptance/samples/owl/ac30-clean.ofn"
 
-# 03 §5 的五个 OWL 工具（顺序无关，比较时排序）
-OWL_TOOLS = "owl_import,owl_export,owl_check,owl_profile,owl_render"
-# NG-01：这些名字**必须不存在**
-REASONING_TOOLS = "owl_reason,classify,consistency"
+# `@spec` = 期望集合与禁用集合都从 03 §五 反解（brief #344）。写死清单的代价已经实测：
+# §五 从「OWL 五工具」改成七工具后，写死五个的这条会报「多出 owl_edit/owl_diff」——假红，
+# 而实现是对的。
+OWL_TOOLS = "@spec"
+REASONING_TOOLS = "@spec"
 
 STEPS = [
     {
@@ -69,7 +71,7 @@ STEPS = [
     {
         "id": "AC-30/S2 MCP owl_check 同一本体 ⇒ 诊断集合必须与 CLI 相同",
         "spec": "04 AC-30 的核心判据：两端（码/severity/subject）有序集合相等；信封字段集一致；"
-                "MCP 的 OWL 工具面恰为 03 §5 那五个，且不含 owl_reason/classify/consistency（NG-01）",
+                "MCP 的 OWL 工具面恰为 03 §五 表里那几个（反解），且不含 NG-01 的推理工具",
         "needs_cmd": "mcp",
         "fixtures": [VIOLATIONS],
         "mcp": {
