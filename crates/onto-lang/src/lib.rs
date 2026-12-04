@@ -24,12 +24,12 @@ pub use parser::{
 pub use resolver::{resolve, NameKind, Resolution, Symbols};
 pub use typecheck::check;
 
-/// 名称解析失败（未知类型、未知属性、未声明的命名空间前缀）。
+/// 引用不存在的实体或类型（含未解析的命名空间前缀 / 未定义别名）码（03 §4）。
 ///
-/// 注：03 §4 码表当前没有此码（只有 `ONTO-REF-001`），brief #7 明确要求
-/// `ONTO-NAME-001`，已在看板上向 @diagnostics 登记新增码；码表就绪后本常量
-/// 可与 `onto_core::api::codes` 保持一致。
-pub const NAME_001: &str = "ONTO-NAME-001";
+/// 本 crate 把「未知类型 / 未知字段 / 未声明的命名空间前缀 / 未定义别名」都归到
+/// 这个码上：它们共同语义是「引用了一个不存在的实体或类型」。02 §14.1 固定区域为
+/// 18 个值、没有 NAME 族，故不新增 NAME 系码（brief 缺陷裁决见看板 #29）。
+pub use onto_core::api::codes::REF_001;
 
 /// 词法或语法错误码（03 §4）。
 pub use onto_core::api::codes::PARSE_001;

@@ -4,14 +4,14 @@
 //! 1. **命名空间前缀**：`namespace pv` 声明后，`pv.Device` 与裸名 `Device` 等价。
 //! 2. **别名**：`import "base.onto" as base` 后，`base.Device` 视为外部可达
 //!    （本 crate 不读文件，外部符号不做存在性断言，只校验前缀已声明）。
-//! 3. **未解析引用** → `ONTO-NAME-001`，带 subject + span + hint。
+//! 3. **未解析引用** → `ONTO-REF-001`，带 subject + span + hint。
 
 use serde::Serialize;
 
 use onto_core::api::{Diagnostic, SourceSpan};
 
 use crate::parser::{Ast, Predicate, TypeExpr};
-use crate::NAME_001;
+use crate::REF_001;
 
 /// 名字在文件内指向哪一类声明。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -339,19 +339,23 @@ fn check(symbols: &Symbols, path: &str, span: &SourceSpan, what: &str, out: &mut
         Resolution::Unknown => out.push(unknown(path, span, what)),
         Resolution::UnknownPrefix(prefix) => out.push(
             Diagnostic::error(
-                NAME_001,
+                REF_001,
                 format!("{what} `{path}` 使用了未声明的命名空间前缀 `{prefix}`"),
             )
             .with_subject(path)
             .with_span(span.clone())
-            .with_hint("先写 `namespace <前缀>`，或用 `import \"<文件>\" as <前缀>` 声明别名"),
+            .with_hint(
+                "未解析的命名空间前缀或别名：先写 `namespace <前缀>`，或用 `import \"<文件>\" as <前缀>` 声明别名",
+            ),
         ),
     }
 }
 
 fn unknown(path: &str, span: &SourceSpan, what: &str) -> Diagnostic {
-    Diagnostic::error(NAME_001, format!("{what} `{path}` 未声明"))
+    Diagnostic::error(REF_001, format!("{what} `{path}` 未声明"))
         .with_subject(path)
         .with_span(span.clone())
-        .with_hint("检查拼写、大小写，或在同一文件/导入里先声明该名字")
+        .with_hint(
+            "未解析的命名空间前缀或别名：检查拼写、大小写，或在同一文件/导入里先声明该名字",
+        )
 }

@@ -173,14 +173,14 @@ fn unclosed_brace_reports_parse_001_with_position() {
 }
 
 #[test]
-fn resolver_unknown_type_is_name_001_with_subject_and_span() {
+fn resolver_unknown_type_is_ref_001_with_subject_and_span() {
     let src = "namespace pv\n\ntype Station { code: string! }\n\nentity D1: Missing { code = \"x\" }\n";
     let (ast, diagnostics) = parse(src, "m.onto");
     assert_eq!(ast.entities.len(), 1);
     let d = diagnostics
         .iter()
-        .find(|d| d.code == crate::NAME_001)
-        .unwrap_or_else(|| panic!("应有 ONTO-NAME-001，实际 {diagnostics:?}"));
+        .find(|d| d.code == crate::REF_001)
+        .unwrap_or_else(|| panic!("应有 ONTO-REF-001，实际 {diagnostics:?}"));
     assert_eq!(d.subject.as_deref(), Some("Missing"));
     assert_eq!(d.span.as_ref().map(|s| s.line), Some(5));
     assert!(d.hint.is_some());
@@ -188,13 +188,13 @@ fn resolver_unknown_type_is_name_001_with_subject_and_span() {
 }
 
 #[test]
-fn resolver_unknown_namespace_prefix_is_name_001() {
+fn resolver_unknown_namespace_prefix_is_ref_001() {
     let src = "namespace pv\n\ntype Station { code: string! }\n\nrelation r: pv.Device -> Station { src: 1..1, dst: 0..* }\n";
     let (_ast, diagnostics) = parse(src, "m.onto");
     let d = diagnostics
         .iter()
-        .find(|d| d.code == crate::NAME_001)
-        .expect("应有 ONTO-NAME-001");
+        .find(|d| d.code == crate::REF_001)
+        .expect("应有 ONTO-REF-001");
     assert!(
         d.message.contains("Device"),
         "消息应指出来源名字：{}",
@@ -370,7 +370,7 @@ fn syntax_failure_does_not_cascade_into_name_errors() {
         "应有 PARSE-001：{diagnostics:?}"
     );
     assert!(
-        !diagnostics.iter().any(|d| d.code == crate::NAME_001),
+        !diagnostics.iter().any(|d| d.code == crate::REF_001),
         "语法错误时不该有名称级联：{diagnostics:?}"
     );
 }

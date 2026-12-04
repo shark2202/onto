@@ -1,7 +1,7 @@
 //! 最小类型检查（02 §4.4、§5.1）：字段存在性、属性值类型、枚举成员、引用目标类型。
 //!
 //! 错误码分工：
-//! - 字段/断言主体不存在、引用指向未声明实体 → `ONTO-NAME-001`
+//! - 字段/断言主体不存在、引用指向未声明实体 → `ONTO-REF-001`
 //! - 值类型不符、枚举成员非法、必填字段缺失、引用目标类型不符 → `ONTO-TYPE-001`
 //!
 //! v1 只做**结构**检查：不校验日期/时长字面量格式、不做数值范围校验（那是
@@ -11,7 +11,7 @@ use onto_core::api::{codes, Diagnostic, SourceSpan};
 
 use crate::parser::{Ast, Prim, Predicate, TypeExpr, Value};
 use crate::resolver::Symbols;
-use crate::NAME_001;
+use crate::REF_001;
 
 /// 类型检查入口。
 pub fn check(ast: &Ast, symbols: &Symbols) -> Vec<Diagnostic> {
@@ -29,7 +29,7 @@ pub fn check(ast: &Ast, symbols: &Symbols) -> Vec<Diagnostic> {
                     if declared.is_some() {
                         diagnostics.push(
                             Diagnostic::error(
-                                NAME_001,
+                                REF_001,
                                 format!(
                                     "类型 `{type_name}` 没有属性 `{}`（实体 `{}`）",
                                     assignment.name, entity.name
@@ -86,7 +86,7 @@ pub fn check(ast: &Ast, symbols: &Symbols) -> Vec<Diagnostic> {
                     let ty = symbols.unqualify(&assertion.type_name).to_string();
                     diagnostics.push(
                         Diagnostic::error(
-                            NAME_001,
+                            REF_001,
                             format!("类型 `{ty}` 没有属性 `{}`（断言 `{}`）", assertion.property, assertion.name),
                         )
                         .with_subject(subject)
@@ -131,7 +131,7 @@ pub fn check(ast: &Ast, symbols: &Symbols) -> Vec<Diagnostic> {
                 let ty = symbols.unqualify(&constraint.target).to_string();
                 diagnostics.push(
                     Diagnostic::error(
-                        NAME_001,
+                        REF_001,
                         format!(
                             "约束 `{}` 引用了类型 `{ty}` 上不存在的字段 `{field}`",
                             constraint.name
@@ -205,7 +205,7 @@ fn check_value(
                 };
             }
             let Some(type_symbol) = symbols.find_type(name) else {
-                // 目标类型未声明：由 resolver 报 ONTO-NAME-001，这里不重复。
+                // 目标类型未声明：由 resolver 报 ONTO-REF-001，这里不重复。
                 return None;
             };
             match value {
@@ -215,7 +215,7 @@ fn check_value(
                         match target_entity {
                             None => Some(
                                 Diagnostic::error(
-                                    NAME_001,
+                                    REF_001,
                                     format!("`{subject}` 引用的实体 `{target}` 未声明"),
                                 )
                                 .with_subject(subject)
@@ -248,7 +248,7 @@ fn check_value(
                     crate::resolver::Resolution::External => None,
                     _ => Some(
                         Diagnostic::error(
-                            NAME_001,
+                            REF_001,
                             format!("`{subject}` 引用的实体 `{target}` 未声明"),
                         )
                         .with_subject(subject)
