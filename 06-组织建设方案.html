@@ -450,7 +450,7 @@ W4  @query @lint @render @export-sql @mcp @packaging  ← 6 路并行（P1）</c
   <thead><tr><th>波</th><th>并行度</th><th>fan-in 门禁（必须满足才开下一波）</th><th>失败处理</th></tr></thead>
   <tbody>
     <tr><td>W0</td><td>1</td><td>trait 与 <code>Diagnostic</code> 结构在板上冻结；<code>cargo build --workspace</code> 绿</td><td>不过就不发 W1 Brief——否则 4 个成员各写一套接口</td></tr>
-    <tr><td>W1</td><td>4</td><td>AC-01 / AC-02 / AC-11 有 <code>verdict</code> 记录</td><td>未过的项留在原成员名下继续，<strong>不新开成员重做</strong></td></tr>
+    <tr><td>W1</td><td>4</td><td>crate 级测试全绿（<code>cargo test --workspace</code>）+ 并行接缝提案已裁决。<strong>不要求 AC verdict</strong>：04 的 AC 判据全是 CLI 级命令，而 <code>@cli</code> 属 W2，此时只能给 NOT-RUN</td><td>未过的项留在原成员名下继续，<strong>不新开成员重做</strong>；接缝丢失项逐条进 05 开放问题，不许静默丢</td></tr>
     <tr><td>W2</td><td>4</td><td>P0 全部 AC 出 PASS；<code>04</code> §十二逐条有证据路径</td><td>任一 FAIL → 该 AC 拆成 <code>@fix-N</code>，带分片键</td></tr>
     <tr><td>W3</td><td>2</td><td>检查器能被证红（坏实现 → FAIL）</td><td>只绿不红的检查器不算门禁，重做</td></tr>
     <tr><td>W4</td><td>6</td><td>P1 九个 AC 全绿</td><td>同 W2</td></tr>
