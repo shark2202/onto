@@ -1,0 +1,11 @@
+// AC-16 行2/13「缺失标签/描述」→ ONTO-LINT-002（默认 info）。
+// 反例构造：Station 与其实例 ST1 都没有 name / description 之类的人类可读标签。
+// 隔离：唯一实体的必填字段只有 code，已给；无关系声明，故无 CARD-001。
+// 状态：未验证 —— lint 模块占位。
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+entity ST1: Station { code = "ST-001" }

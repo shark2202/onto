@@ -1,0 +1,21 @@
+// AC-16 行4/13（跨族）「基数冲突」→ ONTO-CARD-001（默认 error）。
+// 反例构造：serves 两端都是 1..1，但 D1 同时挂 ST1、ST2 两个目标。
+// 隔离：所有被引用的实体都存在（无 REF-001），键唯一（无 KEY-001）。
+// 状态：verified —— constraints::check_cardinality 实跑报出，列出实例与基数要求。
+// 注：关系实例由引用型字段降级而来（DSL 无关系实例语法，见 Q-12(k)）。
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+type Device {
+  sn: string! @key
+  stations: [Station]?
+}
+
+relation serves: Device -> Station { src: 1..1, dst: 1..1 }
+
+entity ST1: Station { code = "ST-001" }
+entity ST2: Station { code = "ST-002" }
+entity D1: Device { sn = "INV-001" stations = [ST1, ST2] }

@@ -1,0 +1,16 @@
+// AC-05 反例（红，可跑形态）：实体 ST1 的验证状态为 verified，但没有 @evidence。
+// 期望：ONTO-EVID-001（error），subject=pv:Station/ST-001，带 span 与 hint。
+// 状态：verified —— evidence::check_evidence 实跑报出 1 条。
+// 与 invalid/missing-evidence.onto 的关系：同一判据（已验证但无证据）的两种载体，
+//   一个走 Entity.status（v1 可跑），一个走 Graph.assertions（等 #74 落地）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station {
+  code = "ST-001"
+  name = "海翼光伏"
+} @status("verified")

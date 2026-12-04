@@ -1,0 +1,17 @@
+// AC-16 行5/13（跨族）「非法环」→ ONTO-CYCLE-001（默认 error）。
+// 反例构造：part_of 声明为无环（constraint acyclic），但 D1 -> D2 -> D1 成环。
+// 隔离：引用目标都存在（无 REF-001）；part_of 两端 0..1 / 0..* 足够宽松（无 CARD-001）。
+// 状态：verified —— constraints::check_cycles 实跑报出，同一输入两次输出一致。
+namespace pv
+
+type Device {
+  sn: string! @key
+  parent: Device?
+}
+
+relation part_of: Device -> Device { src: 0..1, dst: 0..* }
+
+constraint no_part_of_cycle on Device { acyclic part_of }
+
+entity D1: Device { sn = "INV-001" parent = D2 }
+entity D2: Device { sn = "INV-002" parent = D1 }

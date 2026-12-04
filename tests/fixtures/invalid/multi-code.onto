@@ -4,6 +4,8 @@
 //   ONTO-TYPE-001 类型族：A1.level 声明为 int，实际给了字符串 "high"。
 // 期望：三条命令退出码都是 1，且 --json 信封里 codes 集合都是 {ONTO-REF-001, ONTO-TYPE-001}；
 //       未知错误不得伪装成已知码（AC-15 第三句）。
+// 状态：verified（前端）—— 实跑同报 REF-001×1 + TYPE-001×2，无 PARSE 级联；
+//       三命令码集合一致需 @cli 落地后复核。
 namespace pv
 
 type Station {

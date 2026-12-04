@@ -1,0 +1,15 @@
+// AC-16 行10/13「schema 漂移」→ ONTO-LINT-005（默认 warning）。
+// 按看板 #75 裁决6(5)：本行只覆盖「实例使用了未声明的属性名」，不含「实体/类型
+// 引用不存在」（后者属 REF-001，见 lint/03-dangling-ref.onto），两者不合并。
+// 反例构造：Station 声明了 code/name，实例 ST1 多给了一个未声明的 colour。
+// 状态：未验证 + 现状被两条 error 抢报 —— 实测前端报 ONTO-REF-001（类型 Station
+//       没有属性 colour）且 constraints 报 ONTO-TYPE-001（使用未声明属性），
+//       与裁决6(5) 要求的「LINT-005 warning」不一致。已在看板登记，待 @lead 派工。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" colour = "blue" }

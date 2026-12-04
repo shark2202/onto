@@ -1,6 +1,9 @@
 // AC-02 反例：Device 实例 D1 指向不存在的 Station `ST9`（悬空引用）。
 // 期望：ONTO-REF-001（error）；subject 为源实体（D1.station），带 span（源位置）
 //       与 hint（修复方向）。
+// 隔离：src 取 0..1 —— 悬空目标天然降不出关系实例，若写 1..1 会顺带报
+//       ONTO-CARD-001（下限 1 未满足），那样本样本就同时服务两个 AC（违反 R3）。
+// 状态：verified —— 前端 resolver 实跑报出 1 条。
 namespace pv
 
 type Station {
@@ -10,10 +13,10 @@ type Station {
 
 type Device {
   sn: string! @key
-  station: Station!
+  station: Station?
 }
 
-relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation located_at: Device -> Station { src: 0..1, dst: 0..* }
 
 // 只声明 ST1；D1 指向的 ST9 从未出现 —— 这就是悬空的目标。
 entity ST1: Station {

@@ -1,0 +1,19 @@
+// AC-16 行3/13（跨族）「悬空引用」→ ONTO-REF-001（默认 error）。
+// 反例构造：D1.station 指向从未声明的 ST9。
+// 隔离：不声明 relation —— 关系实例只能由引用型字段推断，
+//       没有 relation 就没有基数可违反，因此不会顺带报 ONTO-CARD-001。
+// 状态：verified —— 前端 resolver 实跑报出 1 条，subject=D1.station，span+hint 齐备。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station?
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST9 }

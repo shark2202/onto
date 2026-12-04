@@ -1,0 +1,17 @@
+// AC-16 行13/13「导出不兼容」→ ONTO-LINT-008（默认 warning；实测为 info，见下）。
+// 反例构造：enum DeviceKind 在 v1 没有独立类型身份（Q-12(b)），无法原样导出。
+// 状态：verified（部分）—— 码真的报出，但有三处偏差，已在看板登记：
+//   (1) 级别：lowering 报 info，02 §9 表写 warning；
+//   (2) 语义：lowering 把**所有**有损降级都用 LINT-008 报，因此每个样本都会命中它
+//       （Q-12(a)(g)(l) 是全局副产物），本行无法与其它行做严格隔离；
+//   (3) 「导出」层（onto-export）自己并不报 LINT-008。
+namespace pv
+
+enum DeviceKind { INVERTER, METER }
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }

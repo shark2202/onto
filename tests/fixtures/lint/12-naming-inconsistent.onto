@@ -1,0 +1,19 @@
+// AC-16 行12/13「命名不一致」→ ONTO-LINT-007（默认 info）。
+// 反例构造：同一命名空间里 Device（单数、大写）与 devices（复数、小写）并存，
+//           两者字段结构相同。
+// 隔离：两个类型都被实例化（不命中 LINT-006）；无关系（无 CARD-001）；键唯一。
+// 状态：未验证 —— lint 模块占位。
+namespace pv
+
+type Device {
+  sn: string! @key
+  name: string!
+}
+
+type devices {
+  sn: string! @key
+  name: string!
+}
+
+entity D1: Device { sn = "INV-001" name = "一号逆变器" }
+entity D2: devices { sn = "INV-002" name = "二号逆变器" }

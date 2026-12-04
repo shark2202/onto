@@ -1,0 +1,14 @@
+// AC-16 行8/13「过期主张」→ ONTO-LINT-003（默认 warning）。
+// 期望反例：业务有效期已过 / 复核到期。
+// 状态：未验证 + 当前不可表达 —— DSL 没有业务时间语法（03 §6 无 valid_from/valid_to
+//       注解，Q-12 未列该有损项），因此无法在文件里写出「已过期」的实例；
+//       这份样本只固定了「一个合法模型」的形态，等 lint + 时间语法落地后再补过期注解。
+// 隔离：本文件不报任何 error/warning（只会有 lowering 的 LINT-008 info）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
