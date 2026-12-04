@@ -3,8 +3,14 @@ name = "onto-cli"
 version.workspace = true
 edition.workspace = true
 
+# 文档里的命令名是 `onto`（03-接口与命令.md §2.1、§七），W0 桩用过的
+# bin 名 `onto-cli` 只是占位；改名在 brief #50 的 OWN（crates/onto-cli/**）内。
 [[bin]]
-name = "onto-cli"
+name = "onto"
 path = "src/main.rs"
 
 [dependencies]
+onto-core = { path = "../onto-core" }
+onto-lang = { path = "../onto-lang" }
+onto-export = { path = "../onto-export" }
+serde_json = "1"

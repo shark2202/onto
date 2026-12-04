@@ -1,0 +1,89 @@
+//! 极简参数解析（P0 只覆盖 brief #50 / 03-接口与命令.md §2 的命令面）。
+//!
+//! 只做**语法**：把 `onto <command> <positional..> --flag --opt value` 拆成三堆。
+//! 语义（哪些参数属于哪个命令）在各命令自己那边判，避免这里长成一个框架。
+//!
+//! 未实现的参数不静默接受：`--log` / `--trace` / `--shapes` 等 P0 之外的开关一律
+//! 报用法错误（退出码 2），提示里写明"P0 未实现"，不给"看起来生效了"的错觉（R3）。
+
+use std::collections::{BTreeMap, BTreeSet};
+
+/// 不需要值的开关。
+pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help"];
+
+/// 需要值的选项。
+pub const OPTIONS: &[&str] = &[
+    "root", "out", "format", "id", "file", "level",
+];
+
+/// 解析结果。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Args {
+    /// 第一个非选项参数，如 `eval` / `validate` / `tx` / `export`。
+    pub command: Option<String>,
+    /// 其余非选项参数，按出现顺序。
+    pub positionals: Vec<String>,
+    /// 无值开关。
+    pub flags: BTreeSet<String>,
+    /// 有值选项（同名后者覆盖前者）。
+    pub options: BTreeMap<String, String>,
+}
+
+impl Args {
+    pub fn has(&self, flag: &str) -> bool {
+        self.flags.contains(flag)
+    }
+
+    pub fn opt(&self, name: &str) -> Option<&str> {
+        self.options.get(name).map(String::as_str)
+    }
+}
+
+/// 解析命令行（不含 argv[0]）。
+///
+/// `Err` 是**用法错误**的消息，调用方负责打印并以退出码 2 结束。
+pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
+    let mut args = Args::default();
+    let mut it = argv.into_iter();
+    while let Some(token) = it.next() {
+        if let Some(rest) = token.strip_prefix("--") {
+            if rest.is_empty() {
+                return Err("空的参数 `--`：v1 不支持位置分隔符".to_string());
+            }
+            let (name, inline) = match rest.split_once('=') {
+                Some((n, v)) => (n, Some(v.to_string())),
+                None => (rest, None),
+            };
+            if FLAGS.contains(&name) {
+                if inline.is_some() {
+                    return Err(format!("`--{name}` 是无值开关，不接受 `=value`"));
+                }
+                args.flags.insert(name.to_string());
+            } else if OPTIONS.contains(&name) {
+                let value = match inline {
+                    Some(v) => v,
+                    None => it
+                        .next()
+                        .ok_or_else(|| format!("`--{name}` 缺少值"))?,
+                };
+                args.options.insert(name.to_string(), value);
+            } else {
+                return Err(format!(
+                    "未知参数 `--{name}`：P0 命令面只实现了 {}",
+                    implemented_summary()
+                ));
+            }
+        } else if args.command.is_none() {
+            args.command = Some(token);
+        } else {
+            args.positionals.push(token);
+        }
+    }
+    Ok(args)
+}
+
+/// P0 已实现的能力小结，用于用法错误提示（不假装更多）。
+pub fn implemented_summary() -> &'static str {
+    "eval / validate / lint / tx begin|write|commit|rollback / export --format jsonld \
+     （--json --root --strict --quiet --out --id --file --level --record）"
+}
