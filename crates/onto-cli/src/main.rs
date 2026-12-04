@@ -111,7 +111,7 @@ fn run() -> i32 {
         "mcp" => cmd_mcp(&args, &sandbox),
         "export" => cmd_export(&args, &out, &sandbox),
         "spec" => cmd_spec(&args, &out),
-        // OWL 2 命令面（03 §2.2 的 `owl import|export|check|profile|render`）。
+        // OWL 2 命令面（03 §2.2 的 `owl import|export|check|profile|render|edit|diff`）。
         // 全部接线在 `owl` 模块里，本入口不改松任何判据（02 §19.7 同源要求）。
         "owl" => owl::cmd_owl(&args, &out, &sandbox),
         other => usage(&format!(
@@ -174,6 +174,8 @@ fn print_help() {
     println!("export: onto export --format jsonld|shacl|sql|mermaid|svg [源文件] [--out <path>] [--view <view>]");
     println!("mcp:    onto mcp [--log <path>]（stdio MCP 服务，转发给 onto-mcp 二进制）");
     println!("owl:    onto owl import|export|check|profile|render <file.ofn> [--format functional] [--out <path>] [--view class-hierarchy|property-matrix]（不做推理，NG-01）");
+    println!("owl:    onto owl edit <file.ofn> --add <axiom>... [--remove <axiom>]... [--rename <old> <new>] [--out <path>]（幂等，02 §19.8）");
+    println!("owl:    onto owl diff <base.ofn> <ours.ofn> [--summary]（语义 diff，公理级，不是字节）");
 }
 
 // ---------------------------------------------------------------------------

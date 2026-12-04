@@ -18,7 +18,17 @@ pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help", "summ
 /// 需要值的选项。
 pub const OPTIONS: &[&str] = &[
     "root", "out", "format", "id", "file", "level", "where", "limit", "view", "log",
+    // 03 §2.2 `owl edit`：可重复（`--add a --add b`）；`--rename <old> <new>` 走
+    // [`PAIRED_OPTIONS`]（两个值），不在这里。
+    "add", "remove",
 ];
+
+/// **双值**选项（一次吃掉两个 token）。
+///
+/// 03 §2.2 把 `owl edit` 的 `--rename` 定成 `--rename <old> <new>`（两个值）：
+/// 若按单值选项解析，`<new>` 会掉进位置参数堆里，与「位置参数是源文件」冲突。
+/// 这里把两个值都按出现顺序记进 [`Args::pairs`]，用 [`Args::opt_pairs`] 读回来。
+pub const PAIRED_OPTIONS: &[&str] = &["rename"];
 
 /// 文档列出但本波**未实现**的参数：显式拒绝，不静默忽略（R3）。
 ///
@@ -66,6 +76,23 @@ impl Args {
             .map(|(_, value)| value.as_str())
             .collect()
     }
+
+    /// 双值选项（[`PAIRED_OPTIONS`]）的全部出现，每对 `(第一个值, 第二个值)`。
+    ///
+    /// `--rename <old> <new> --rename <old2> <new2>` ⇒ `[(old, new), (old2, new2)]`。
+    pub fn opt_pairs(&self, name: &str) -> Vec<(&str, &str)> {
+        let values: Vec<&str> = self
+            .pairs
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect();
+        values
+            .chunks(2)
+            .filter(|pair| pair.len() == 2)
+            .map(|pair| (pair[0], pair[1]))
+            .collect()
+    }
 }
 
 /// 解析命令行（不含 argv[0]）。
@@ -88,6 +115,21 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
                     return Err(format!("`--{name}` 是无值开关，不接受 `=value`"));
                 }
                 args.flags.insert(name.to_string());
+            } else if PAIRED_OPTIONS.contains(&name) {
+                if inline.is_some() {
+                    return Err(format!(
+                        "`--{name}` 需要两个值：`--{name} <old> <new>`，不接受 `=` 形式"
+                    ));
+                }
+                let first = it
+                    .next()
+                    .ok_or_else(|| format!("`--{name}` 需要两个值：`--{name} <old> <new>`"))?;
+                let second = it
+                    .next()
+                    .ok_or_else(|| format!("`--{name}` 需要两个值：`--{name} <old> <new>`"))?;
+                args.options.insert(name.to_string(), first.clone());
+                args.pairs.push((name.to_string(), first));
+                args.pairs.push((name.to_string(), second));
             } else if OPTIONS.contains(&name) {
                 let value = match inline {
                     Some(v) => v,
@@ -119,8 +161,8 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
 /// 已实现的能力小结，用于用法错误提示（不假装更多）。
 pub fn implemented_summary() -> &'static str {
     "eval / validate / lint / query / diff / merge / mcp / spec / \
-     owl import|export|check|profile|render / \
+     owl import|export|check|profile|render|edit|diff / \
      tx begin|write|commit|rollback / \
      export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... \
-     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary）"
+     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename）"
 }

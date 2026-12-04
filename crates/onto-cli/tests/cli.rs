@@ -1841,6 +1841,11 @@ fn owl_out_escape_is_onto_sec_001_and_writes_nothing() {
         vec!["owl", "export", "--json", "--format", "functional", "m.ofn", "--out", "../e.ofn"],
         vec!["owl", "import", "--json", "m.ofn", "--out", "../../tmp/e.ofn"],
         vec!["owl", "render", "--json", "m.ofn", "--out", "../e.svg"],
+        vec![
+            "owl", "edit", "--json", "m.ofn",
+            "--add", "SubClassOf(<http://e/A> <http://e/B>)",
+            "--out", "../e.ofn",
+        ],
     ] {
         let (code, stdout, _) = run(&root, &args);
         assert_eq!(code, 5, "越界必须是 5（安全）: {args:?} {stdout}");
@@ -1899,5 +1904,477 @@ fn owl_usage_errors_are_explicit_and_reasoning_actions_do_not_exist() {
             "{format}: 拒绝时一个字节都不落盘"
         );
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// W17：`onto owl edit` / `onto owl diff`（03 §2.1/§2.2、02 §19.8～§19.9、04 AC-31/AC-32）
+//
+// 判据只认「进程 + 退出码 + 真实产物」，不 import 被测实现：
+// - 幂等用**文件字节**与信封里的 hash 双重取证（不是"看起来一样"）；
+// - 语义 diff 用「语义相同 ⇒ 空」「真改 ⇒ 只有那几条」两侧夹住（只测一侧会被
+//   "永远报空"的实现骗过）；
+// - 重命名的完整性用「源文档里 old 的出现次数 == affected」对上，漏一处即红。
+// ---------------------------------------------------------------------------
+
+/// 编辑基准：同一个 IRI 出现在**四种不同语法位置**（声明主体、`SubClassOf` 的主人、
+/// 类表达式内部、注解主体），重命名漏掉任何一处都会被计数抓到。
+///
+/// 全部用**全 IRI**：`write_functional_string` 只写全 IRI（02 §19.3），
+/// 这样「出现次数」在改写前后可直接比。
+const OWL_EDIT_BASE: &str = r#"Ontology(<http://e/onto>
+Declaration(Class(<http://e/Animal>))
+Declaration(Class(<http://e/Dog>))
+Declaration(ObjectProperty(<http://e/partOf>))
+Declaration(AnnotationProperty(<http://e/comment>))
+SubClassOf(<http://e/Dog> <http://e/Animal>)
+SubClassOf(<http://e/Animal> ObjectSomeValuesFrom(<http://e/partOf> <http://e/Dog>))
+AnnotationAssertion(<http://e/comment> <http://e/Dog> "dog")
+)"#;
+
+/// 带 `Prefix(:=<http://e/>)` 的文档：`--add` 可以用缩写写（前缀由入口层搬给库）。
+const OWL_EDIT_PREFIXED: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Dog))
+SubClassOf(:Dog :Animal)
+)"#;
+
+/// 两份**语义相同**的文档：前缀写法不同、公理顺序不同、其中一条多了公理级 `Annotation(...)`
+/// （注解不改变逻辑语义，OWL 2 §10 ⇒ 不许把它报成"改了"）。
+const OWL_DIFF_SAME_A: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Cat))
+Declaration(Class(:Dog))
+Declaration(AnnotationProperty(:comment))
+SubClassOf(:Dog :Animal)
+SubClassOf(:Cat :Animal)
+AnnotationAssertion(:comment :Dog "dog")
+)"#;
+
+const OWL_DIFF_SAME_B: &str = r#"Ontology(<http://e/onto>
+Declaration(Class(<http://e/Animal>))
+Declaration(Class(<http://e/Cat>))
+Declaration(Class(<http://e/Dog>))
+Declaration(AnnotationProperty(<http://e/comment>))
+AnnotationAssertion(<http://e/comment> <http://e/Dog> "dog")
+SubClassOf(<http://e/Cat> <http://e/Animal>)
+SubClassOf(Annotation(<http://e/comment> "note") <http://e/Dog> <http://e/Animal>)
+)"#;
+
+fn occurrences(haystack: &str, needle: &str) -> usize {
+    haystack.match_indices(needle).count()
+}
+
+#[test]
+fn owl_edit_add_is_idempotent_and_byte_stable() {
+    let root = temp_root("owl-edit-idempotent");
+    write_doc(&root, "m.ofn", OWL_EDIT_BASE);
+    let axiom = "SubClassOf(<http://e/Pump> <http://e/Device>)";
+    let edit = ["owl", "edit", "--json", "m.ofn", "--add", axiom, "--out", "m.ofn"];
+
+    let (code, stdout, stderr) = run(&root, &edit);
+    assert_eq!(code, 0, "第一次 add 应成功: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["changed"], json!(true), "第一次 add 必须报 changed: {stdout}");
+    assert_eq!(env["data"]["affected"], json!(1));
+    assert_eq!(env["data"]["outcomes"], json!([{"affected": 1, "changed": true}]));
+    assert_eq!(env["data"]["out"], json!("m.ofn"));
+    assert_eq!(env["data"]["format"], json!("functional"));
+    let after_first = fs::read(root.join("m.ofn")).unwrap();
+    assert_eq!(env["data"]["bytes"], json!(after_first.len()));
+    let first_hash = env["data"]["hash"].clone();
+    let text = String::from_utf8(after_first.clone()).unwrap();
+    assert_eq!(occurrences(&text, axiom), 1, "新增的公理必须恰好出现一次: {text}");
+    assert!(
+        !text.contains(&root.display().to_string()) && !text.contains("/Users/"),
+        "产物里不得出现绝对路径（03 §1.2）: {text}"
+    );
+
+    // AC-31 第 1 条：同一 add 连做两次 ⇒ 第二次 changed=false，且规范字节与第一次后逐字节相同。
+    let (code, stdout, stderr) = run(&root, &edit);
+    assert_eq!(code, 0, "第二次 add 不是错误（幂等）: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["changed"], json!(false), "第二次 add 必须返回 false: {stdout}");
+    assert_eq!(env["data"]["affected"], json!(0));
+    assert_eq!(env["data"]["outcomes"], json!([{"affected": 0, "changed": false}]));
+    assert_eq!(env["data"]["hash"], first_hash, "内容哈希必须与第一次后相同");
+    assert_eq!(
+        fs::read(root.join("m.ofn")).unwrap(),
+        after_first,
+        "幂等：规范字节必须逐字节相同（AC-31）"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_edit_remove_of_missing_axiom_changes_nothing_and_writes_nothing() {
+    let root = temp_root("owl-edit-remove");
+    write_doc(&root, "m.ofn", OWL_EDIT_BASE);
+    let before = fs::read(root.join("m.ofn")).unwrap();
+
+    // 删不存在的公理 ⇒ false，且不给 --out 时一个字节都不落盘。
+    let (code, stdout, stderr) = run(
+        &root,
+        &["owl", "edit", "--json", "m.ofn", "--remove", "SubClassOf(<http://e/Ghost> <http://e/Animal>)"],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["changed"], json!(false), "删不存在的公理必须返回 false（幂等）: {stdout}");
+    assert_eq!(env["data"]["affected"], json!(0));
+    assert!(
+        env["data"].as_object().unwrap().get("out").is_none(),
+        "没给 --out 就不许报 out: {stdout}"
+    );
+    assert_eq!(fs::read(root.join("m.ofn")).unwrap(), before, "删不存在的公理不许改模型");
+    assert!(!root.join("out").exists(), "没给 --out 时不许造目录/文件");
+
+    // 真删一条 ⇒ changed=true，删的那条不再出现，其余一条不丢。
+    let (code, stdout, _) = run(
+        &root,
+        &[
+            "owl", "edit", "--json", "m.ofn",
+            "--remove", "SubClassOf(<http://e/Dog> <http://e/Animal>)",
+            "--out", "out/r.ofn",
+        ],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    assert_eq!(envelope(&stdout)["data"]["changed"], json!(true));
+    let written = String::from_utf8(fs::read(root.join("out/r.ofn")).unwrap()).unwrap();
+    assert!(
+        !written.contains("SubClassOf(<http://e/Dog> <http://e/Animal>)"),
+        "删掉的公理不许留下: {written}"
+    );
+    assert!(
+        written.contains("ObjectSomeValuesFrom(<http://e/partOf> <http://e/Dog>)"),
+        "与之无关的公理（含同一 IRI 在类表达式里的那处）必须留着: {written}"
+    );
+    assert_eq!(
+        envelope(&stdout)["data"]["axioms"],
+        json!(6),
+        "7 条减 1 条 = 6 条公理"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_edit_rename_hits_every_occurrence_and_is_idempotent() {
+    let root = temp_root("owl-edit-rename");
+    write_doc(&root, "m.ofn", OWL_EDIT_BASE);
+    let old = "<http://e/Dog>";
+    let new = "<http://e/Canine>";
+    let expected = occurrences(OWL_EDIT_BASE, old);
+    assert_eq!(
+        expected, 4,
+        "基准文档里 Dog 必须在四处：声明主体 / SubClassOf 主人 / 类表达式内部 / 注解主体"
+    );
+
+    let (code, stdout, stderr) = run(
+        &root,
+        &[
+            "owl", "edit", "--json", "m.ofn",
+            "--rename", "http://e/Dog", "http://e/Canine",
+            "--out", "m.ofn",
+        ],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["changed"], json!(true));
+    assert_eq!(
+        env["data"]["affected"], json!(expected),
+        "重命名必须改到**所有**出现处（02 §19.8）: {stdout}"
+    );
+    let text = String::from_utf8(fs::read(root.join("m.ofn")).unwrap()).unwrap();
+    assert_eq!(occurrences(&text, old), 0, "旧 IRI 不许残留（含类表达式与注解主体）: {text}");
+    assert_eq!(occurrences(&text, new), expected, "{text}");
+
+    // 再 rename 一次（旧 IRI 已不存在）⇒ 幂等 false，字节不动。
+    let after = fs::read(root.join("m.ofn")).unwrap();
+    let (code, stdout, _) = run(
+        &root,
+        &[
+            "owl", "edit", "--json", "m.ofn",
+            "--rename", "http://e/Dog", "http://e/Canine",
+            "--out", "m.ofn",
+        ],
+    );
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["changed"], json!(false));
+    assert_eq!(env["data"]["affected"], json!(0));
+    assert_eq!(fs::read(root.join("m.ofn")).unwrap(), after);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_edit_carries_base_prefixes_and_surfaces_library_parse_errors() {
+    let root = temp_root("owl-edit-prefix");
+    write_doc(&root, "p.ofn", OWL_EDIT_PREFIXED);
+
+    // 缩写在**基文档的 Prefix 声明**下可用：入口层只把声明搬给库，解析仍是库的。
+    let (code, stdout, stderr) = run(
+        &root,
+        &["owl", "edit", "--json", "p.ofn", "--add", "SubClassOf(:Dog :Pet)", "--out", "p.ofn"],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(envelope(&stdout)["data"]["changed"], json!(true));
+    let written = String::from_utf8(fs::read(root.join("p.ofn")).unwrap()).unwrap();
+    assert!(
+        written.contains("SubClassOf(<http://e/Dog> <http://e/Pet>)"),
+        "缩写必须被基文档的前缀展开: {written}"
+    );
+    assert!(
+        !written.contains("Prefix("),
+        "写出契约只写全 IRI（02 §19.3），就地回写后没有前缀声明: {written}"
+    );
+
+    // 前缀已被写出契约抹掉 ⇒ 再用缩写得到**库的** ONTO-PARSE-001（入口层不假装成功）。
+    let (code, stdout, _) = run(
+        &root,
+        &["owl", "edit", "--json", "p.ofn", "--add", "SubClassOf(:Dog :Chair)", "--out", "p.ofn"],
+    );
+    assert_eq!(code, 1, "未声明前缀必须退出码 1: {stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], json!(false));
+    assert!(
+        codes_of(&env).iter().any(|c| c == "ONTO-PARSE-001"),
+        "必须是库的文法码: {stdout}"
+    );
+    assert_eq!(
+        env["diagnostics"][0]["span"]["file"], json!("--add[0]"),
+        "诊断要指到是哪一条 --add: {stdout}"
+    );
+
+    // 一条 --add 里塞两条公理 ⇒ PARSE-001（不许静默只取第一条，那是 R3 的丢）。
+    let (code, stdout, _) = run(
+        &root,
+        &[
+            "owl", "edit", "--json", "p.ofn",
+            "--add", "Declaration(Class(<http://e/A>)) Declaration(Class(<http://e/B>))",
+            "--out", "out/x.ofn",
+        ],
+    );
+    assert_eq!(code, 1, "{stdout}");
+    let env = envelope(&stdout);
+    assert!(codes_of(&env).iter().any(|c| c == "ONTO-PARSE-001"), "{stdout}");
+    assert!(
+        env["diagnostics"][0]["message"].as_str().unwrap().contains("必须恰好是一条公理"),
+        "{stdout}"
+    );
+    assert!(!root.join("out/x.ofn").exists(), "解析失败时一个字节都不许落盘");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_edit_usage_errors_are_explicit() {
+    let root = temp_root("owl-edit-usage");
+    write_doc(&root, "m.ofn", OWL_EDIT_BASE);
+
+    let cases: Vec<(Vec<&str>, i32)> = vec![
+        // 缺源文件。
+        (vec!["owl", "edit"], 2),
+        // 一个操作都没给。
+        (vec!["owl", "edit", "--json", "m.ofn"], 2),
+        // `--rename` 少一个值：不能被当成「源文件后面的位置参数」蒙过去。
+        (vec!["owl", "edit", "--json", "m.ofn", "--rename", "http://e/Dog"], 2),
+        // 源文件不存在是 IO（5），不是用法错误（2）。
+        (
+            vec!["owl", "edit", "--json", "nope.ofn", "--add", "Declaration(Class(<http://e/A>))"],
+            5,
+        ),
+    ];
+    for (args, expected) in cases {
+        let (code, stdout, stderr) = run(&root, &args);
+        assert_eq!(code, expected, "{args:?} 退出码不对: {stdout}{stderr}");
+        if expected == 2 {
+            assert!(!stderr.is_empty(), "{args:?} 用法错误必须有提示");
+        } else {
+            assert!(
+                codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-IO-001"),
+                "{args:?} 缺文件必须是 ONTO-IO-001: {stdout}"
+            );
+        }
+    }
+    let (_, _, stderr) = run(&root, &["owl", "edit", "--json", "m.ofn", "--rename", "http://e/Dog"]);
+    assert!(stderr.contains("两个值"), "要点名 --rename 需要两个值: {stderr}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_edit_inside_a_transaction_rolls_back_to_the_exact_bytes() {
+    let root = temp_root("owl-edit-tx");
+    write_doc(&root, "m.ofn", OWL_EDIT_BASE);
+    let before = fs::read(root.join("m.ofn")).unwrap();
+
+    let (code, stdout, stderr) = run(&root, &["tx", "begin"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let (code, stdout, stderr) = run(
+        &root,
+        &["owl", "edit", "--json", "m.ofn", "--add", "SubClassOf(<http://e/Pump> <http://e/Device>)", "--out", "m.ofn"],
+    );
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_ne!(fs::read(root.join("m.ofn")).unwrap(), before, "编辑必须真的改了文档");
+    let (code, stdout, stderr) = run(&root, &["tx", "rollback"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    assert_eq!(
+        fs::read(root.join("m.ofn")).unwrap(),
+        before,
+        "回滚后文档必须与事务前逐字节相同（AC-31）"
+    );
+    assert!(!root.join(".onto/tx/tx-0001.json").exists(), "回滚后事务状态必须清掉");
+
+    // commit 侧：事务正常结束**不回滚**文档。
+    let (code, _, stderr) = run(&root, &["tx", "begin"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = run(
+        &root,
+        &["owl", "edit", "--json", "m.ofn", "--add", "SubClassOf(<http://e/Cat> <http://e/Animal>)", "--out", "m.ofn"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let committed = fs::read(root.join("m.ofn")).unwrap();
+    let (code, _, stderr) = run(&root, &["tx", "commit"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(fs::read(root.join("m.ofn")).unwrap(), committed, "commit 不许还原文档");
+
+    // 事务里**新造**的文档：回滚要把它删掉（改前不存在也是一种基线）。
+    let (code, _, stderr) = run(&root, &["tx", "begin"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = run(
+        &root,
+        &["owl", "edit", "--json", "m.ofn", "--rename", "http://e/Cat", "http://e/Kitten", "--out", "out/new.ofn"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    assert!(root.join("out/new.ofn").exists(), "编辑应写出新文档");
+    let (code, _, stderr) = run(&root, &["tx", "rollback"]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(!root.join("out/new.ofn").exists(), "事务里新造的文档，回滚后不许存在");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_diff_reports_nothing_for_semantically_equal_documents() {
+    let root = temp_root("owl-diff-same");
+    write_doc(&root, "a.ofn", OWL_DIFF_SAME_A);
+    write_doc(&root, "b.ofn", OWL_DIFF_SAME_B);
+
+    let (code, stdout, stderr) = run(&root, &["owl", "diff", "--json", "a.ofn", "b.ofn"]);
+    assert_eq!(code, 0, "diff 是报告不是校验：两侧读得动就 0: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    let data = &env["data"];
+    assert_eq!(
+        data["added"], json!([]),
+        "语义相同 ⇒ added 必须为空（不许把没改报成改了，AC-32）: {stdout}"
+    );
+    assert_eq!(data["removed"], json!([]));
+    assert_eq!(data["annotations_added"], json!([]));
+    assert_eq!(data["annotations_removed"], json!([]));
+    assert_eq!(data["meta"]["ontology_iri_changed"], json!(false));
+    assert_eq!(data["meta"]["imports_added"], json!([]));
+    assert_eq!(data["total_changes"], json!(0));
+    assert_eq!(data["base"], json!("a.ofn"));
+    assert_eq!(data["ours"], json!("b.ofn"));
+
+    // 同一对输入连跑两次 ⇒ stdout 逐字节相同（R4 / AC-32 第 3 条）。
+    let (_, again, _) = run(&root, &["owl", "diff", "--json", "a.ofn", "b.ofn"]);
+    assert_eq!(again, stdout, "两次运行输出必须逐字节相同");
+
+    // `--summary` 只给计数，结论与全量一致。
+    let (code, stdout, _) = run(&root, &["owl", "diff", "--json", "--summary", "a.ofn", "b.ofn"]);
+    assert_eq!(code, 0, "{stdout}");
+    let data = &envelope(&stdout)["data"];
+    assert_eq!(data["added"], json!(0));
+    assert_eq!(data["removed"], json!(0));
+    assert_eq!(data["total_changes"], json!(0));
+    assert_eq!(data["logically_empty"], json!(true));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_diff_reports_only_the_axioms_that_really_changed() {
+    let root = temp_root("owl-diff-real");
+    write_doc(&root, "a.ofn", OWL_DIFF_SAME_A);
+    // 相对 A：去掉 `SubClassOf(:Dog :Animal)`，加上 `Declaration(Pump)` 与
+    // `SubClassOf(:Pump :Animal)`；其余（含 `SubClassOf(:Cat :Animal)`）逐字不变。
+    write_doc(
+        &root,
+        "c.ofn",
+        r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Cat))
+Declaration(Class(:Dog))
+Declaration(Class(:Pump))
+Declaration(AnnotationProperty(:comment))
+SubClassOf(:Cat :Animal)
+SubClassOf(:Pump :Animal)
+AnnotationAssertion(:comment :Dog "dog")
+)"#,
+    );
+
+    let (code, stdout, stderr) = run(&root, &["owl", "diff", "--json", "a.ofn", "c.ofn"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let data = envelope(&stdout)["data"].clone();
+    let added = data["added"].as_array().expect("added 是数组").clone();
+    let removed = data["removed"].as_array().expect("removed 是数组").clone();
+    assert_eq!(added.len(), 2, "只该报 Declaration(Pump) 与 SubClassOf(Pump Animal): {data}");
+    assert_eq!(removed.len(), 1, "只该报被删的 SubClassOf(Dog Animal): {data}");
+    assert_eq!(data["total_changes"], json!(3));
+    assert!(
+        added
+            .iter()
+            .any(|a| a["kind"]["Declaration"]["Class"] == json!("http://e/Pump")),
+        "新增的类声明必须在 added 里: {data}"
+    );
+    assert!(
+        added
+            .iter()
+            .any(|a| a["kind"]["SubClassOf"][0] == json!({"Atomic": "http://e/Pump"})),
+        "新增的 SubClassOf 必须在 added 里: {data}"
+    );
+    assert_eq!(
+        removed[0]["kind"]["SubClassOf"][0],
+        json!({"Atomic": "http://e/Dog"}),
+        "被删的那条要指出主语: {data}"
+    );
+    // 没变的公理一条都不许出现在增删里（"只报真正增删的公理"）。
+    for axiom in added.iter().chain(removed.iter()) {
+        assert_ne!(
+            axiom["kind"]["SubClassOf"][0],
+            json!({"Atomic": "http://e/Cat"}),
+            "没变的 SubClassOf(:Cat :Animal) 不许出现: {data}"
+        );
+    }
+    let (_, again, _) = run(&root, &["owl", "diff", "--json", "a.ofn", "c.ofn"]);
+    assert_eq!(
+        again,
+        format!("{stdout}"),
+        "两次运行输出必须逐字节相同（R4）"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_diff_attributes_read_failures_to_the_failing_side() {
+    let root = temp_root("owl-diff-broken");
+    write_doc(&root, "a.ofn", OWL_DIFF_SAME_A);
+    write_doc(&root, "broken.ofn", "Ontology(<http://e/onto>\nSubClassOf(\n)\n");
+
+    let (code, stdout, _) = run(&root, &["owl", "diff", "--json", "a.ofn", "broken.ofn"]);
+    assert_eq!(code, 1, "读不动 ⇒ 退出码 1（不许当成空差异）: {stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], json!(false));
+    assert!(
+        env["data"].is_null(),
+        "读不动时不许给出 {{added,removed}} 这种假结论: {stdout}"
+    );
+    assert!(
+        codes_of(&env).iter().any(|c| c == "ONTO-PARSE-001"),
+        "必须是库的文法码: {stdout}"
+    );
+    assert_eq!(
+        env["diagnostics"][0]["span"]["file"], json!("broken.ofn"),
+        "诊断必须归到出错的那一侧: {stdout}"
+    );
     let _ = fs::remove_dir_all(&root);
 }
