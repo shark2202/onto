@@ -3,8 +3,14 @@ name = "onto-mcp"
 version.workspace = true
 edition.workspace = true
 
+# 文档里的入口是 `onto mcp`（03-接口与命令.md §2.1），但二进制单独一个 crate，
+# 由 `onto-mcp` 这个名字直呼（02 §17 的工程结构）。stdio 传输，不监听网络（02 §13）。
 [[bin]]
 name = "onto-mcp"
 path = "src/main.rs"
 
 [dependencies]
+onto-core = { path = "../onto-core" }
+onto-lang = { path = "../onto-lang" }
+onto-export = { path = "../onto-export" }
+serde_json = "1"

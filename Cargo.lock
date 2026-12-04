@@ -52,6 +52,12 @@ dependencies = [
 [[package]]
 name = "onto-mcp"
 version = "0.1.0"
+dependencies = [
+ "onto-core",
+ "onto-export",
+ "onto-lang",
+ "serde_json",
+]
 
 [[package]]
 name = "onto-render"

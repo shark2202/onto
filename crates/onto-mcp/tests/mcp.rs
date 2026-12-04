@@ -1,0 +1,598 @@
+//! AC-12 的端到端用例：真的起 `onto-mcp` 进程，走 stdio，按 JSON-RPC 调用五个工具。
+//!
+//! 为什么是「真进程」而不是「直接调 handler」：本 crate 只有 `[[bin]]`，模块内的单测
+//! 测不出**帧层**行为（stdout 只出 JSON-RPC、坏帧不终止循环、退出码）。AC-12 判的是
+//! 「MCP 客户端调用五个工具」——那只有跨进程才观测得到（04 §1.2「检查结果，不检查推理」）。
+//!
+//! 每个用例自建临时 `--root`（`tests/` 与 `tools/` 是 LOCK，R1），模型文本内联在用例里。
+
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use serde_json::{json, Value};
+
+/// 最小可跑模型：`Station -> Device -> Alarm` 三类实体 + 两条关系（与 AC-06 同形）。
+const MODEL: &str = r#"namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+  alarms: [Alarm]?
+}
+
+type Alarm {
+  code: string! @key
+  level: int!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼电站" }
+entity D1: Device { sn = "INV-001" station = ST1 alarms = [A1] }
+entity A1: Alarm { code = "AL-001" level = 2 }
+"#;
+
+/// 一条运行结果。
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+static COUNTER: AtomicU32 = AtomicU32::new(0);
+
+/// 建一个独立的临时 `--root`（测试并行跑也不会撞目录）。
+fn temp_root(tag: &str) -> PathBuf {
+    let n = COUNTER.fetch_add(1, Ordering::SeqCst);
+    let mut root = std::env::temp_dir();
+    root.push(format!("onto-mcp-it-{}-{}-{}", tag, std::process::id(), n));
+    let _ = fs::remove_dir_all(&root);
+    fs::create_dir_all(&root).unwrap();
+    root
+}
+
+/// 起进程、按行写 stdin、收 stdout/stderr（stdin 关闭 = EOF ⇒ 服务正常退出）。
+fn run_lines_in(root: &Path, lines: &[String], extra: &[&str]) -> Run {
+    assert!(root.is_dir(), "root 必须存在: {}", root.display());
+    let mut args = vec!["--root", root.to_str().unwrap()];
+    args.extend_from_slice(extra);
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_onto-mcp"))
+        .args(&args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("onto-mcp 必须能启动");
+    {
+        let stdin = child.stdin.as_mut().expect("stdin 已 piped");
+        for line in lines {
+            writeln!(stdin, "{line}").expect("写 stdin 失败");
+        }
+    }
+    let output = child.wait_with_output().expect("等进程结束失败");
+    Run {
+        code: output.status.code().unwrap_or(-1),
+        stdout: String::from_utf8_lossy(&output.stdout).to_string(),
+        stderr: String::from_utf8_lossy(&output.stderr).to_string(),
+    }
+}
+
+/// 便捷：在给定 root 上起一次服务。
+fn run_in(root: &Path, frames: &[Value], extra: &[&str]) -> Run {
+    let lines: Vec<String> = frames.iter().map(Value::to_string).collect();
+    run_lines_in(root, &lines, extra)
+}
+
+fn request(id: u64, method: &str, params: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params })
+}
+
+fn tool_call(id: u64, name: &str, arguments: Value) -> Value {
+    request(id, "tools/call", json!({ "name": name, "arguments": arguments }))
+}
+
+/// stdout → 逐行 JSON。任何一行不是 JSON 都算失败（帧一旦坏，客户端就解析不了）。
+fn parse_responses(stdout: &str) -> Vec<Value> {
+    stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("非法的响应行 `{line}`: {e}")))
+        .collect()
+}
+
+/// `tools/call` 的信封（同时校验三层结构都在）。
+fn envelope(response: &Value) -> &Value {
+    let result = &response["result"];
+    let envelope = &result["structuredContent"];
+    assert_eq!(
+        envelope["diagnostics"].is_array(),
+        true,
+        "信封必须有 diagnostics 数组: {result}"
+    );
+    assert!(envelope["meta"]["tool"].is_string(), "信封必须有 meta.tool");
+    assert_eq!(
+        envelope["ok"],
+        Value::Bool(!result["isError"].as_bool().unwrap()),
+        "isError 必须与信封 ok 取反"
+    );
+    // content[0].text 与 structuredContent 必须是同一份 JSON（不漂移）
+    let text: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&text, envelope);
+    envelope
+}
+
+fn code_of(envelope: &Value) -> Option<&str> {
+    envelope["diagnostics"][0]["code"].as_str()
+}
+
+// ---------------------------------------------------------------------------
+// 1. 五个工具都返回结构化信封（AC-12 主判据）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 五个工具都返回结构化信封且_status_符合预期() {
+    let root = temp_root("five");
+    let frames = vec![
+        request(1, "initialize", json!({})),
+        request(2, "tools/list", json!({})),
+        tool_call(3, "eval", json!({ "source": MODEL })),
+        tool_call(4, "tx", json!({ "action": "begin" })),
+        tool_call(5, "tx", json!({ "action": "commit" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    assert_eq!(responses.len(), 5);
+
+    // initialize
+    assert_eq!(responses[0]["result"]["protocolVersion"], json!("2024-11-05"));
+    let tokens = responses[0]["result"]["_meta"]["schema_tokens"].as_u64().unwrap();
+    let budget = responses[0]["result"]["_meta"]["schema_token_budget"].as_u64().unwrap();
+    assert_eq!(budget, 1500);
+    assert!(tokens <= budget, "schema {tokens} tokens 超预算 {budget}");
+
+    // tools/list：恰好五个工具，名字固定
+    let tools = responses[1]["result"]["tools"].as_array().unwrap();
+    let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["eval", "inspect", "tx", "query", "export"]);
+    for tool in tools {
+        assert!(tool["inputSchema"].is_object());
+    }
+
+    // eval：拿到 model_id / snapshot_hash / counts
+    let eval = envelope(&responses[2]);
+    assert_eq!(eval["ok"], json!(true), "eval 应当成功: {eval}");
+    let model_id = eval["data"]["model_id"].as_str().unwrap().to_string();
+    assert!(model_id.starts_with("fnv1a64:"), "model_id 形态: {model_id}");
+    assert_eq!(eval["data"]["counts"]["entities"], json!(3));
+    assert_eq!(eval["data"]["counts"]["relations"], json!(2));
+
+    // tx begin / commit
+    assert_eq!(envelope(&responses[3])["data"]["status"], json!("open"));
+    assert_eq!(envelope(&responses[4])["data"]["status"], json!("committed"));
+
+    // 第二轮：inspect / query / export（需要第一轮写下的 model_id）
+    let frames = vec![
+        tool_call(10, "eval", json!({ "source": MODEL })),
+        tool_call(11, "inspect", json!({ "model_id": model_id, "lint": true })),
+        tool_call(12, "query", json!({ "model_id": model_id, "query": "Station -> Device -> Alarm" })),
+        tool_call(13, "export", json!({ "model_id": model_id, "format": "jsonld", "path": "out/model.jsonld" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    assert_eq!(responses.len(), 4);
+
+    let inspect = envelope(&responses[1]);
+    assert_eq!(inspect["ok"], json!(true), "inspect 应当成功: {inspect}");
+    assert_eq!(inspect["data"]["counts"]["entities"], json!(3));
+    assert_eq!(inspect["data"]["counts"]["assertions"], json!(0));
+
+    let query = envelope(&responses[2]);
+    assert_eq!(query["ok"], json!(true), "query 应当成功: {query}");
+    let rows = query["data"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 1, "Station -> Device -> Alarm 应当有 1 行: {query}");
+    assert_eq!(rows[0]["Station"], json!("pv:Station/ST-001"));
+    assert_eq!(rows[0]["Device"], json!("pv:Device/INV-001"));
+    assert_eq!(rows[0]["Alarm"], json!("pv:Alarm/AL-001"));
+
+    let export = envelope(&responses[3]);
+    assert_eq!(export["ok"], json!(true), "export 应当成功: {export}");
+    let rel = export["data"]["path"].as_str().unwrap();
+    assert_eq!(rel, "out/model.jsonld", "输出里必须是相对路径（03 §1.2）");
+    let written = fs::read(root.join(rel)).expect("导出的文件必须存在");
+    assert_eq!(export["data"]["bytes"].as_u64().unwrap() as usize, written.len());
+    // sha256 字段必须与文件真实摘要一致（外部工具复核，不自我背书）
+    assert_eq!(
+        export["data"]["sha256"].as_str().unwrap(),
+        external_sha256(&written),
+        "sha256 与文件内容不符"
+    );
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 2. 非法输入不崩溃、不吐栈
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 非法输入返回结构化错误且进程继续服务() {
+    let root = temp_root("bad");
+    let frames = vec![
+        json!([1, 2, 3]),
+        json!({ "jsonrpc": "2.0", "id": 20 }),
+        request(21, "resources/list", json!({})),
+        tool_call(22, "nope", json!({})),
+        tool_call(23, "eval", json!({ "source": "namespace", "files": ["a.onto"] })),
+        tool_call(24, "eval", json!({ "source": 42 })),
+        tool_call(25, "inspect", json!({})),
+        tool_call(26, "export", json!({ "model_id": "x", "format": "jsonld", "path": "../../etc/passwd" })),
+        request(27, "ping", json!({})),
+    ];
+    // 第一条是**真的**坏 JSON（不是 JSON 字符串），用来打帧层的 -32700。
+    let mut lines = vec!["{这不是 JSON".to_string()];
+    lines.extend(frames.iter().map(Value::to_string));
+    let run = run_lines_in(&root, &lines, &[]);
+    assert_eq!(run.code, 0, "进程应当正常退出（EOF），stderr: {}", run.stderr);
+    assert!(
+        !run.stderr.contains("panicked"),
+        "不许吐栈，stderr: {}",
+        run.stderr
+    );
+    let responses = parse_responses(&run.stdout);
+    // 每帧都有响应，最后一帧是 ping 的 {} ⇒ 进程还活着
+    assert_eq!(responses.len(), lines.len(), "响应数应等于帧数: {responses:#?}");
+
+    // 帧层错误码
+    assert_eq!(responses[0]["error"]["code"], json!(-32700));
+    assert_eq!(responses[1]["error"]["code"], json!(-32600));
+    assert_eq!(responses[2]["error"]["code"], json!(-32600));
+    assert_eq!(responses[3]["error"]["code"], json!(-32601));
+
+    // 工具层错误：结构化信封 + ONTO-MCP-001，且 ok=false
+    for response in &responses[4..9] {
+        let envelope = envelope(response);
+        assert_eq!(envelope["ok"], json!(false), "应当失败: {envelope}");
+        assert!(
+            code_of(envelope).is_some_and(|code| code.starts_with("ONTO-")),
+            "诊断码必须是 ONTO-* : {envelope}"
+        );
+    }
+    // 具体码：未知工具 / 参数冲突 / 类型错 / 缺必填 / 路径越界
+    assert_eq!(code_of(envelope(&responses[4])), Some("ONTO-MCP-001"));
+    assert_eq!(code_of(envelope(&responses[5])), Some("ONTO-MCP-001"));
+    assert_eq!(code_of(envelope(&responses[6])), Some("ONTO-MCP-001"));
+    assert_eq!(code_of(envelope(&responses[7])), Some("ONTO-MCP-001"));
+    // 越界写：沙箱先于"快照是否存在"判定是失败的，两条都是真诊断；
+    // 这里断言必须是 SEC-001 或 IO-001（快照不存在），且一个字节都没写到沙箱外
+    let escape_code = code_of(envelope(&responses[8])).unwrap();
+    assert!(
+        escape_code == "ONTO-SEC-001" || escape_code == "ONTO-IO-001",
+        "越界导出诊断码: {escape_code}"
+    );
+    assert_eq!(responses[9]["result"], json!({}), "ping 必须有回包");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 3. 路径越界：SEC-001 且零写入
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 导出越界被拒且不写任何字节() {
+    let root = temp_root("escape");
+    // 第一轮先在沙箱内建出快照，拿到 model_id（越界判定必须在"有没有快照"之后才谈得上）
+    let first = run_in(&root, &[tool_call(1, "eval", json!({ "source": MODEL }))], &[]);
+    let model_id = model_id_from(&first);
+
+    let frames = vec![tool_call(
+        2,
+        "export",
+        json!({ "model_id": model_id, "format": "jsonld", "path": "../../etc/passwd" }),
+    )];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    let export = envelope(&responses[0]);
+    assert_eq!(export["ok"], json!(false));
+    assert_eq!(code_of(export), Some("ONTO-SEC-001"));
+    // 沙箱外没有新文件
+    assert!(!Path::new("/etc/passwd.onto").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 从一次 eval 的响应里取出 model_id。
+fn model_id_from(run: &Run) -> String {
+    let responses = parse_responses(&run.stdout);
+    envelope(&responses[0])["data"]["model_id"]
+        .as_str()
+        .expect("eval 必须成功才能取 model_id")
+        .to_string()
+}
+
+// ---------------------------------------------------------------------------
+// 4. 事务回滚：快照字节回到事务前（AC-11 的语义在 MCP 侧）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 事务回滚把快照恢复成事务前字节() {
+    let root = temp_root("tx");
+    // 第一次：写基线快照
+    let run = run_in(
+        &root,
+        &[tool_call(1, "eval", json!({ "source": MODEL }))],
+        &[],
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let baseline_id = model_id_from(&run);
+
+    // 第二次：begin → eval → rollback
+    let frames = vec![
+        tool_call(2, "tx", json!({ "action": "begin" })),
+        tool_call(3, "eval", json!({ "source": MODEL })),
+        tool_call(4, "tx", json!({ "action": "rollback" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    assert_eq!(envelope(&responses[0])["data"]["status"], json!("open"));
+    // 事务里的 eval 是 staged，不落盘
+    assert_eq!(envelope(&responses[1])["data"]["status"], json!("staged"));
+    let rollback = envelope(&responses[2]);
+    assert_eq!(rollback["data"]["status"], json!("rolled_back"));
+    assert_eq!(
+        rollback["data"]["snapshot_hash"], rollback["data"]["base_hash"],
+        "回滚后快照哈希必须等于事务前"
+    );
+
+    // 再跑一次 eval 之外的读取路径，确认 model_id 仍是事务前那份
+    let run = run_in(
+        &root,
+        &[tool_call(5, "inspect", json!({ "model_id": baseline_id }))],
+        &[],
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    assert_eq!(
+        envelope(&responses[0])["ok"],
+        json!(true),
+        "回滚后 model_id 必须仍然可解析（字节已复原）"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 5. model_id 不匹配：STORE-001，不静默用别的快照
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 过期的_model_id_被拒而不是静默降级() {
+    let root = temp_root("stale");
+    let frames = vec![
+        tool_call(1, "eval", json!({ "source": MODEL })),
+        tool_call(2, "inspect", json!({ "model_id": "fnv1a64:0000000000000000" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    let responses = parse_responses(&run.stdout);
+    let inspect = envelope(&responses[1]);
+    assert_eq!(inspect["ok"], json!(false));
+    assert_eq!(code_of(inspect), Some("ONTO-STORE-001"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 6. --log：JSONL 可解析、字段齐、不含模型正文
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 日志是逐行可解析的_jsonl_且不记录模型正文() {
+    let root = temp_root("log");
+    let frames = vec![
+        tool_call(1, "eval", json!({ "source": MODEL })),
+        request(2, "tools/list", json!({})),
+        request(3, "ping", json!({})),
+    ];
+    let run = run_in(&root, &frames, &["--log", "logs/run.jsonl"]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+
+    let text = fs::read_to_string(root.join("logs/run.jsonl")).expect("日志必须落盘");
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 3, "每次带 id 的调用一条: {text}");
+    for (index, line) in lines.iter().enumerate() {
+        let record: Value = serde_json::from_str(line).expect("每行必须是 JSON 对象");
+        assert_eq!(record["seq"], json!(index as u64 + 1));
+        assert_eq!(record["trace_id"], json!(format!("trace-{:06}", index + 1)));
+        assert!(record["command"].is_string());
+        assert!(record["ok"].is_boolean());
+        assert!(record["codes"].is_array());
+        assert!(record["diagnostics"].is_u64());
+        assert!(record["duration_us"].is_u64(), "N-05 要求记录耗时");
+    }
+    // N-05：不记录模型正文
+    assert!(!text.contains("namespace pv"), "日志里不许有模型正文: {text}");
+    assert!(!text.contains("Station"), "日志里不许有模型正文: {text}");
+
+    // 日志路径同样受沙箱约束
+    let run = run_in(&root, &[request(4, "ping", json!({}))], &["--log", "../../escape.jsonl"]);
+    assert_eq!(run.code, 5, "越界日志路径必须以退出码 5 拒绝");
+    assert!(run.stderr.contains("ONTO-SEC-001"), "stderr: {}", run.stderr);
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 7. 确定性：同一串输入两次运行，stdout 逐字节相同（R5）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 同一输入两次运行_stdout_逐字节相同() {
+    let frames = vec![
+        request(1, "initialize", json!({})),
+        tool_call(2, "eval", json!({ "source": MODEL })),
+        tool_call(3, "inspect", json!({ "model_id": "PLACEHOLDER" })),
+    ];
+    // model_id 依赖内容而不是路径，所以两个不同 root 上必须得到同一串字节。
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        let root = temp_root("determinism");
+        let run = run_in(
+            &root,
+            &[frames[0].clone(), frames[1].clone(), frames[2].clone()],
+            &[],
+        );
+        assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+        outputs.push(run.stdout);
+        let _ = fs::remove_dir_all(&root);
+    }
+    assert_eq!(outputs[0], outputs[1], "两次运行的 stdout 必须逐字节相同");
+    assert!(!outputs[0].contains("panicked"));
+}
+
+// ---------------------------------------------------------------------------
+// 8. schema 预算（AC-12 的第三条）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 工具_schema_总量不超过_1500_tokens() {
+    let root = temp_root("budget");
+    let run = run_in(&root, &[request(1, "tools/list", json!({}))], &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    let tools = &responses[0]["result"]["tools"];
+    let text = serde_json::to_string(tools).unwrap();
+
+    // 与 `src/tools.rs` 同一套确定性估算式（max(bytes/4, words + cjk)）。
+    let by_bytes = text.len().div_ceil(4);
+    let cjk = text
+        .chars()
+        .filter(|c| matches!(*c as u32, 0x3040..=0x30ff | 0x3400..=0x4dbf | 0x4e00..=0x9fff | 0xf900..=0xfaff | 0xff00..=0xffef))
+        .count();
+    let estimate = by_bytes.max(text.split_whitespace().count() + cjk);
+    assert!(
+        estimate <= 1500,
+        "工具 schema 估算 {estimate} tokens（bytes/4={by_bytes}），超过 AC-12 的 1500"
+    );
+    // 贴计数：交付时要写这个数
+    println!("tools/list schema_tokens={estimate}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 9. query 的三种 format 与 limit 上限
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 查询三种_format_一致且超_limit_报码() {
+    let root = temp_root("query");
+    let run = run_in(&root, &[tool_call(1, "eval", json!({ "source": MODEL }))], &[]);
+    let model_id = model_id_from(&run);
+
+    let frames = vec![
+        tool_call(2, "query", json!({ "model_id": model_id, "query": "Station -> Device -> Alarm", "format": "json" })),
+        tool_call(3, "query", json!({ "model_id": model_id, "query": "Station -> Device -> Alarm", "format": "jsonl" })),
+        tool_call(4, "query", json!({ "model_id": model_id, "query": "Station -> Device -> Alarm", "format": "table" })),
+        tool_call(5, "query", json!({ "model_id": model_id, "query": "Station -> Device -> Alarm", "limit": 0 })),
+        tool_call(6, "query", json!({ "model_id": model_id, "query": "Station => Device" })),
+        tool_call(7, "query", json!({ "model_id": model_id, "query": "Station[ST-001] -> Device -> Alarm" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+
+    let json = envelope(&responses[0]);
+    assert_eq!(json["data"]["rows"].as_array().unwrap().len(), 1);
+    let jsonl = envelope(&responses[1]);
+    assert_eq!(
+        jsonl["data"]["rows"], json["data"]["rows"],
+        "jsonl 与 json 的 rows 必须一致"
+    );
+    assert_eq!(jsonl["data"]["text"].as_str().unwrap().lines().count(), 1);
+    let table = envelope(&responses[2]);
+    assert!(table["data"]["text"].as_str().unwrap().starts_with("Station\tDevice\tAlarm"));
+
+    assert_eq!(code_of(envelope(&responses[3])), Some("ONTO-MCP-001"), "limit=0 必须报参数错误");
+    assert_eq!(code_of(envelope(&responses[4])), Some("ONTO-QUERY-001"), "坏路径必须报查询错误");
+    assert_eq!(envelope(&responses[5])["ok"], json!(true), "键限定应当照常命中");
+    assert_eq!(
+        envelope(&responses[5])["data"]["rows"][0]["Device"],
+        json!("pv:Device/INV-001")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 10. 未知参数被拒绝（additionalProperties: false 的运行时对应）
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 未知参数与未知导出格式都被显式拒绝() {
+    let root = temp_root("unknown");
+    let run = run_in(&root, &[tool_call(1, "eval", json!({ "source": MODEL }))], &[]);
+    let model_id = model_id_from(&run);
+
+    let frames = vec![
+        tool_call(2, "eval", json!({ "source": MODEL, "strict": true, "typo": 1 })),
+        tool_call(3, "export", json!({ "model_id": model_id, "format": "sql", "path": "out/a.sql" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    let responses = parse_responses(&run.stdout);
+    let unknown_param = envelope(&responses[0]);
+    assert_eq!(code_of(unknown_param), Some("ONTO-MCP-001"));
+    assert!(
+        unknown_param["diagnostics"][0]["message"]
+            .as_str()
+            .unwrap()
+            .contains("typo"),
+        "诊断必须点名未知参数: {unknown_param}"
+    );
+    let unsupported = envelope(&responses[1]);
+    assert_eq!(code_of(unsupported), Some("ONTO-MCP-001"));
+    assert!(
+        !root.join("out/a.sql").exists(),
+        "被拒绝的导出不许留下文件"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 用系统工具算 sha256（**外部**复核，不拿自己的实现给自己背书）。
+fn external_sha256(bytes: &[u8]) -> String {
+    use std::process::Command;
+    for (program, args) in [("shasum", vec!["-a", "256"]), ("sha256sum", vec![])] {
+        let mut child = match Command::new(program)
+            .args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            Ok(child) => child,
+            Err(_) => continue,
+        };
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin 已 piped")
+            .write_all(bytes)
+            .unwrap();
+        let output = child.wait_with_output().unwrap();
+        if !output.status.success() {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&output.stdout);
+        if let Some(first) = text.split_whitespace().next() {
+            return first.to_string();
+        }
+    }
+    panic!("本机既没有 shasum 也没有 sha256sum，无法外部复核摘要");
+}
