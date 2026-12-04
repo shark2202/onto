@@ -61,6 +61,22 @@ fn assert_locator(diagnostic: &Diagnostic) {
     );
 }
 
+/// 按 03 §3.2 的机读尾缀契约提取环路径：**只**认 ` | path=(.*)$`，不解析自由文本。
+/// 与下游（验收器 / CI）的取证方式完全一致——两侧读同一个形状才叫可互校。
+fn cycle_path_of(message: &str) -> Option<Vec<&str>> {
+    const MARKER: &str = " | path=";
+    let tail = message.rsplit_once(MARKER)?.1;
+    assert!(
+        !tail.contains('|'),
+        "机读尾缀必须到 message 末尾为止: {message:?}"
+    );
+    let path: Vec<&str> = tail.split(" -> ").collect();
+    if path.len() < 2 {
+        return None;
+    }
+    Some(path)
+}
+
 // 用例 1（schema）：父类型与关系签名未声明 ⇒ ONTO-REF-001。
 #[test]
 fn constraints_schema_reports_dangling_parent_and_relation_signature() {
@@ -140,7 +156,8 @@ fn constraints_schema_reports_cardinality_text_and_inverse_consistency() {
     assert_eq!(structural[0].subject.as_deref(), Some("pv:feeds"));
 }
 
-// 用例 4（类型声明）：必填 / 数据类型 / 枚举域 / 范围 / 未声明属性（闭世界）。
+// 用例 4（类型声明）：必填 / 数据类型 / 枚举域 / 范围。
+// 未声明属性**不**由 constraints 报（裁决 9：同一现象只留前端带 span 的 ONTO-REF-001）。
 #[test]
 fn constraints_property_checks_report_type_001() {
     let schema = demo_schema();
@@ -183,7 +200,12 @@ fn constraints_property_checks_report_type_001() {
     assert!(diagnostics.iter().all(|d| d.code == codes::TYPE_001), "{messages:?}");
     assert!(messages.iter().any(|m| m.contains("必填属性 kind")));
     assert!(messages.iter().any(|m| m.contains("大于上界")));
-    assert!(messages.iter().any(|m| m.contains("未声明的属性 operator")));
+    // 裁决 9：`operator` 是未声明属性，但只准前端 ONTO-REF-001（有 span）存活。
+    // constraints 不得再抢报 ONTO-TYPE-001（否则同一现象两条 error）。
+    assert!(
+        !messages.iter().any(|m| m.contains("operator")),
+        "未声明属性归前端 ONTO-REF-001，constraints 不得抢报: {messages:?}"
+    );
     assert!(messages.iter().any(|m| m.contains("不在枚举域")));
     assert!(messages.iter().any(|m| m.contains("声明为 string")), "sn 是数字应报类型不符");
     diagnostics.iter().for_each(assert_locator);
@@ -230,7 +252,16 @@ fn constraints_constraint_predicates_report_type_and_key_codes() {
         .any(|d| d.message.contains("要求 sn 唯一")));
     assert!(diagnostics.iter().any(|d| d.message.contains("大于上界 5")));
     assert!(diagnostics.iter().any(|d| d.message.contains("不在约束 pv:c_enum")));
-    assert_eq!(diagnostics.iter().filter(|d| d.code == codes::KEY_001).count(), 2);
+    assert_eq!(diagnostics.iter().filter(|d| d.code == codes::KEY_001).count(), 1,
+        "一条重复值只报一条 error（裁决 9 口径）: {diagnostics:?}");
+    // subject 指向 id 字典序最小的冲突实体，message 列出全部冲突实例。
+    let key_diag = diagnostics
+        .iter()
+        .find(|d| d.code == codes::KEY_001)
+        .expect("应有 ONTO-KEY-001");
+    assert_eq!(key_diag.subject.as_deref(), Some("pv:Device/D2"));
+    assert!(key_diag.message.contains("pv:Device/D2"));
+    assert!(key_diag.message.contains("pv:Device/D3"));
     diagnostics.iter().for_each(assert_locator);
 }
 
@@ -371,6 +402,22 @@ fn constraints_acyclic_reports_cycle_001_with_stable_path() {
     assert!(diagnostic
         .message
         .contains("pv:Device/A -> pv:Device/B -> pv:Device/C -> pv:Device/A"));
+    // 裁决 15 / 03 §3.2：message 必须以机读尾缀 ` | path=<id> -> ... -> <id>` 结束。
+    let path = cycle_path_of(&diagnostic.message).expect("message 必须带 | path= 机读尾缀");
+    assert_eq!(
+        path,
+        vec![
+            "pv:Device/A",
+            "pv:Device/B",
+            "pv:Device/C",
+            "pv:Device/A"
+        ],
+        "路径要从最小 id 开头并回到自身: {path:?}"
+    );
+    assert_eq!(path.first(), path.last(), "首尾必须是同一个 id（环闭合）");
+    assert!(diagnostic
+        .message
+        .ends_with(&format!(" | path={}", path.join(" -> "))));
     assert_locator(diagnostic);
 
     // 两次运行诊断完全一致（同输入同输出）。
@@ -557,4 +604,144 @@ fn constraints_two_runs_same_bytes() {
         serde_json::to_vec(&schema_first).unwrap(),
         serde_json::to_vec(&schema_second).unwrap()
     );
+}
+
+// 用例 14（裁决 10 / D-3）：`require` / `unique` 在 params 为**裸字段名**后真生效。
+// 契约由消费方（本模块）定：`require station` -> params=["station"]、`unique sn` -> params=["sn"]。
+// 不写兼容 `field=...` 前缀的分支——那会让同一契约有两个真相。
+#[test]
+fn constraints_require_and_unique_work_on_bare_field_params() {
+    let mut schema = demo_schema();
+    let mut require = ConstraintDef::new("pv:c_require", ConstraintKind::Require, "pv:Device");
+    require.params = vec!["station".into()];
+    schema.add_constraint(require);
+    let mut unique = ConstraintDef::new("pv:c_unique", ConstraintKind::Unique, "pv:Device");
+    unique.params = vec!["sn".into()];
+    schema.add_constraint(unique);
+
+    // (a) require 缺属性：只有缺的那个实体红，带该属性的实体绝不误报。
+    let mut graph = Graph::new(schema.clone());
+    let mut fill = Entity::with_key("pv", "Device", "D1");
+    fill.properties.insert("station".into(), json!("pv:Station/ST-001"));
+    graph.add_entity(fill).unwrap();
+    graph.add_entity(Entity::with_key("pv", "Device", "D2")).unwrap();
+
+    let diagnostics = check_constraint_predicates(&graph, &schema);
+    let missing: Vec<&Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.code == codes::TYPE_001)
+        .collect();
+    assert_eq!(missing.len(), 1, "缺属性只报一条: {diagnostics:?}");
+    assert_eq!(missing[0].subject.as_deref(), Some("pv:Device/D2"));
+    assert!(missing[0].message.contains("缺少约束 pv:c_require"));
+    assert!(
+        !missing[0].message.contains("D1"),
+        "带 station 的实体不得误报: {diagnostics:?}"
+    );
+    assert!(diagnostics.iter().all(|d| d.code != codes::KEY_001));
+    diagnostics.iter().for_each(assert_locator);
+
+    // (b) unique 重复值：D1/D2 同值 ⇒ 一条 error；D3 独值不报。
+    let mut dup = Graph::new(schema.clone());
+    for (key, sn) in [("D1", "INV-001"), ("D2", "INV-001"), ("D3", "INV-002")] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("sn".into(), json!(sn));
+        entity.properties.insert("station".into(), json!("pv:Station/ST-001"));
+        dup.add_entity(entity).unwrap();
+    }
+    let dup_diagnostics = check_constraint_predicates(&dup, &schema);
+    let keys: Vec<&Diagnostic> = dup_diagnostics
+        .iter()
+        .filter(|d| d.code == codes::KEY_001)
+        .collect();
+    assert_eq!(keys.len(), 1, "一条重复值只报一条: {dup_diagnostics:?}");
+    assert_eq!(keys[0].subject.as_deref(), Some("pv:Device/D1"));
+    assert!(keys[0].message.contains("要求 sn 唯一"));
+    assert!(keys[0].message.contains("pv:Device/D1、pv:Device/D2"));
+    assert!(
+        !keys[0].message.contains("pv:Device/D3"),
+        "独值实体不得进冲突清单: {dup_diagnostics:?}"
+    );
+    // 合法模型（全员有 station、sn 互不相同）⇒ 一条 error 都没有。
+    let mut clean = Graph::new(schema.clone());
+    for (key, sn) in [("D4", "INV-004"), ("D5", "INV-005")] {
+        let mut entity = Entity::with_key("pv", "Device", key);
+        entity.properties.insert("sn".into(), json!(sn));
+        entity.properties.insert("station".into(), json!("pv:Station/ST-001"));
+        clean.add_entity(entity).unwrap();
+    }
+    assert!(
+        check_constraint_predicates(&clean, &schema).is_empty(),
+        "合法模型不得被 require/unique 误报"
+    );
+
+    // 确定性（R4）：同输入两次运行完全相同。
+    assert_eq!(
+        check_constraint_predicates(&dup, &schema),
+        dup_diagnostics,
+        "两次运行必须一致"
+    );
+}
+
+// 用例 15（裁决 15 / 03 §3.2）：ONTO-CYCLE-001 的 message 以机读尾缀结束。
+#[test]
+fn constraints_cycle_message_has_machine_readable_path_tail() {
+    let schema = demo_schema();
+
+    // (a) 二元环 A -> B -> A：路径 3 段，首尾同一 id。
+    let mut two = Graph::new(schema.clone());
+    for key in ["A", "B"] {
+        two.add_entity(Entity::with_key("pv", "Device", key)).unwrap();
+    }
+    for (index, (from, to)) in [("A", "B"), ("B", "A")].iter().enumerate() {
+        two.add_relation(RelationInstance::new(
+            format!("pv:part_of/r{index}"),
+            "part_of",
+            format!("pv:Device/{from}"),
+            format!("pv:Device/{to}"),
+        ))
+        .unwrap();
+    }
+    let two_diagnostics = check_cycles(&two, &schema);
+    assert_eq!(two_diagnostics.len(), 1, "{two_diagnostics:?}");
+    let path = cycle_path_of(&two_diagnostics[0].message).expect("必须带 | path= 尾缀");
+    assert_eq!(path, vec!["pv:Device/A", "pv:Device/B", "pv:Device/A"]);
+    assert_eq!(path.first(), path.last());
+
+    // (b) 两个互不相交的环：各自带自己的尾缀，顺序由 id 字典序决定（不是迭代序）。
+    let mut many = Graph::new(schema.clone());
+    for key in ["A", "B", "C", "D"] {
+        many.add_entity(Entity::with_key("pv", "Device", key)).unwrap();
+    }
+    for (index, (from, to)) in [("C", "D"), ("D", "C"), ("A", "B"), ("B", "A")]
+        .iter()
+        .enumerate()
+    {
+        many.add_relation(RelationInstance::new(
+            format!("pv:part_of/m{index}"),
+            "part_of",
+            format!("pv:Device/{from}"),
+            format!("pv:Device/{to}"),
+        ))
+        .unwrap();
+    }
+    let many_diagnostics = check_cycles(&many, &schema);
+    let paths: Vec<Vec<&str>> = many_diagnostics
+        .iter()
+        .map(|d| cycle_path_of(&d.message).expect("每个环诊断都要带尾缀"))
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            vec!["pv:Device/A", "pv:Device/B", "pv:Device/A"],
+            vec!["pv:Device/C", "pv:Device/D", "pv:Device/C"],
+        ],
+        "环的顺序按起点 id 字典序稳定: {many_diagnostics:?}"
+    );
+
+    // (c) 确定性：同输入两次运行 message 逐字节相同。
+    let again = check_cycles(&many, &schema);
+    let first_bytes = serde_json::to_vec(&many_diagnostics).unwrap();
+    let second_bytes = serde_json::to_vec(&again).unwrap();
+    assert_eq!(first_bytes, second_bytes, "两次运行必须字节相同");
 }
