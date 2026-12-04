@@ -81,8 +81,55 @@ else
 fi
 
 echo
+echo "== ⑪ P1 控制组：替身确定性渲染 ⇒ AC-09 必须 PASS（证明 sha_equal 不是天生红）"
+run_case "AC-09 控制组" "PASS=1" --case AC-09
+
+echo "== ⑫ P1 变红：两次渲染带不同 nonce ⇒ AC-09 必须 FAIL 且点名「两次产物 SHA-256 不同」"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_NONDETERMINISTIC=1 python3 "${acc}/check.py" --case AC-09 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "两次产物 SHA-256 不同" <<<"${outp}"; then
+  echo "  ok   非确定性渲染 ⇒ FAIL=1 exit=1（报「两次产物 SHA-256 不同」）"
+else
+  echo "  RED  非确定性渲染时判定不正确（exit=${rc}）"
+  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ⑬ P1 变红：产物里带当前时间 ⇒ AC-09 必须 FAIL 且点名确定性输出禁止集"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_LEAK_TIMESTAMP=1 python3 "${acc}/check.py" --case AC-09 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "iso_datetime" <<<"${outp}"; then
+  echo "  ok   产物带时间戳 ⇒ FAIL=1 exit=1（报 iso_datetime 命中）"
+else
+  echo "  RED  产物带时间戳时判定不正确（exit=${rc}）"
+  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ⑭ P1 变红：查询行序倒置 ⇒ AC-06 必须 FAIL 且点名「行序不是按 ID 升序」"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_UNSORTED=1 python3 "${acc}/check.py" --case AC-06 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "行序不是按 ID 升序" <<<"${outp}"; then
+  echo "  ok   行序倒置 ⇒ FAIL=1 exit=1（报「行序不是按 ID 升序」）"
+else
+  echo "  RED  行序倒置时判定不正确（exit=${rc}）"
+  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ⑮ P1 控制组：替身 MCP 五工具 ⇒ AC-12 必须 PASS"
+run_case "AC-12 控制组" "PASS=1" --case AC-12
+
+echo "== ⑯ P1 变红：MCP 多一个工具 ⇒ AC-12 必须 FAIL 且点名「工具面是」"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_MCP_SIX_TOOLS=1 python3 "${acc}/check.py" --case AC-12 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "工具面是" <<<"${outp}"; then
+  echo "  ok   六工具 ⇒ FAIL=1 exit=1（报「工具面是」）"
+else
+  echo "  RED  六工具时判定不正确（exit=${rc}）"
+  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（四组控制）也会红（两组突变 + 缺机读尾缀 + 有损往返 + 缺一类计数），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"
