@@ -1,0 +1,12 @@
+Prefix(:=<http://example.org/ac30c#>)
+Prefix(owl:=<http://www.w3.org/2002/07/owl#>)
+Ontology(<http://example.org/ac30c>
+  Declaration(Class(:A))
+  Declaration(Class(:B))
+  Declaration(ObjectProperty(:q))
+  Declaration(NamedIndividual(:i))
+  SubClassOf(:A :B)
+  ObjectPropertyDomain(:q :A)
+  ObjectPropertyRange(:q :B)
+  ClassAssertion(:A :i)
+)

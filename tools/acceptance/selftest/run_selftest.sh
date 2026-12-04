@@ -10,6 +10,9 @@
 #       ⑧–㉓ P1/基准/安全/渲染…（每组一行，见下方）
 #       ㉔–㉚ 约束谓词（brief #266）：3 控制组 + 改期望码 + 改期望退出码 + 缺冲突标识
 #              + 缺字段名（只报约束名、靠子串蒙混）+ 缺边界值 + 分组三态行必须打印
+#       ㉛–㉟ 观测对象归因（brief #319）：旧构建产物 ⇒ 全 NOT-RUN + 退出码 3；新鲜 ⇒ 不降级；
+#              AC-30 双入口：两端一致 ⇒ PASS / MCP 级别写错 ⇒ FAIL / 多一个推理工具 ⇒ FAIL /
+#              入口未上岗 ⇒ NOT-RUN（不折算 PASS）
 set -u
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 acc="$(cd "${here}/.." && pwd)"
@@ -289,8 +292,85 @@ else
 fi
 
 echo
+echo "== ㉛ 观测对象归因：二进制比最新源码**旧**（旧构建产物）⇒ 必须全记 NOT-RUN、原判保留、不当通过"
+# 受控假仓库：<fakeroot>/target/debug/onto（旧）+ <fakeroot>/crates/**（新）。
+# 不碰仓库里的 target/：这条自证只验证「判据会不会因为这个事实降级」。
+fakeroot="${seltmp}/fakeroot"
+mkdir -p "${fakeroot}/target/debug" "${fakeroot}/crates/demo/src"
+cp "${stub}" "${fakeroot}/target/debug/onto"; chmod +x "${fakeroot}/target/debug/onto"
+echo '[package]' > "${fakeroot}/crates/demo/Cargo.toml"
+echo '// newer than the binary' > "${fakeroot}/crates/demo/src/lib.rs"
+touch -t 202601010101 "${fakeroot}/target/debug/onto"   # 二进制：一年前
+outp="$(ONTO_BIN="${fakeroot}/target/debug/onto" ONTO_ACCEPTANCE_SRC_ROOT="${fakeroot}" \
+        python3 "${acc}/check.py" --case AC-01 2>&1)"; rc=$?
+# 替身（ONTO-TEST-DOUBLE）⇒ SELFTEST-ONLY 退出码 4；与 ④ 的 3 是同一语义（NOT-RUN 不折算 PASS）。
+if grep -q "NOT-RUN=1" <<<"${outp}" && grep -q "PASS=0" <<<"${outp}" && [ "${rc}" -eq 4 ] \
+   && grep -q "旧构建产物" <<<"${outp}" && grep -q "降为 NOT-RUN" <<<"${outp}" \
+   && grep -q "原本的判定" <<<"${outp}"; then
+  echo "  ok   旧产物 ⇒ NOT-RUN=1 PASS=0 exit=4（SELFTEST-ONLY；报「旧构建产物」+ 降级对照）"
+else
+  echo "  RED  旧产物时判定不正确（exit=${rc}）"
+  sed -n '1,160p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉜ 控制组：二进制比源码新 ⇒ 不降级，AC-01 仍然 PASS（证明这道门不是天生红）"
+touch "${fakeroot}/target/debug/onto"
+outp="$(ONTO_BIN="${fakeroot}/target/debug/onto" ONTO_ACCEPTANCE_SRC_ROOT="${fakeroot}" \
+        python3 "${acc}/check.py" --case AC-01 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && grep -q "判定：新鲜" <<<"${outp}" && ! grep -q "降为 NOT-RUN" <<<"${outp}"; then
+  echo "  ok   新鲜产物 ⇒ PASS=1（报「判定：新鲜」，无降级）"
+else
+  echo "  RED  新鲜产物时误降级（exit=${rc}）"
+  sed -n '1,120p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉝ AC-30 控制组：两端同源（同一套库函数 ⇒ 同一诊断三元组集合）⇒ 必须 PASS"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_OWL=1 python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && grep -q "两端诊断三元组有序集合相同" <<<"${outp}"; then
+  echo "  ok   双入口同源 ⇒ PASS=1（报「两端诊断三元组有序集合相同」，exit=${rc}）"
+else
+  echo "  RED  双入口同源时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉞ AC-30 变红：MCP 侧把一条诊断的级别写错（码相同、条数相同、subject 相同）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_OWL=1 ONTO_STUB_OWL_MCP_DIVERGES=1 \
+        python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "两端诊断集合不同" <<<"${outp}"; then
+  echo "  ok   两端分叉 ⇒ FAIL=1 exit=1（报「两端诊断集合不同」，码/条数都对得上也能红）"
+else
+  echo "  RED  两端分叉时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㉟ AC-30 变红：MCP 多挂一个推理工具 owl_reason ⇒ 必须 FAIL（NG-01）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_OWL=1 ONTO_STUB_OWL_EXTRA_REASONING=1 \
+        python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "无推理工具 红" <<<"${outp}"; then
+  echo "  ok   多一个推理工具 ⇒ FAIL=1 exit=1（报「无推理工具 红」）"
+else
+  echo "  RED  推理工具存在时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊱ AC-30 未上岗（MCP 没有 owl_* 工具）⇒ 必须 NOT-RUN 且退出码 3（不折算 PASS）"
+outp="$(ONTO_BIN="${stub}" python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+if grep -q "NOT-RUN=1" <<<"${outp}" && [ "${rc}" -eq 4 ] && grep -q "MCP 工具面没接完" <<<"${outp}"; then
+  echo "  ok   工具面未接 ⇒ NOT-RUN=1 exit=4（SELFTEST-ONLY；报「MCP 工具面没接完」）"
+else
+  echo "  RED  未上岗时判定不正确（exit=${rc}）"
+  sed -n '1,160p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级 + AC-30 两端分叉/多推理工具），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"
