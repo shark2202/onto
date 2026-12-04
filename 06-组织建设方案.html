@@ -460,6 +460,17 @@ W4  @query @lint @render @export-sql @mcp @packaging  ← 6 路并行（P1）</c
 <p class="dim">并行度上限按上下文与额度算：一次 fan-out 超过 6 路时，先问"这 6 条同时断我会失去什么"。
 至少留一条不依赖付费额度的通道（本地编译/测试），否则额度耗尽时全员停摆。</p>
 
+<div class="rule">
+  <strong>v1.1 补充：同一个 crate = 同一个编译单元，光靠"文件不重叠"不够。</strong>实测踩到过一次：
+  <code>@graph</code>、<code>@tx-store</code>、<code>@diagnostics</code> 三人负责的文件互不重叠，
+  但都在 <code>onto-core</code> 这一个 crate 里——任何一人留下半成品，另外两人跑测试看到的都是 red，
+  然后会去"顺手修"别人的目录（红线 2 的变体，机械检查抓不到）。<br>
+  因此：<strong>凡两个以上成员要动同一个 crate（或同一 workspace 的编译产物），必须一人一个
+  <code>git worktree</code> + 独立分支</strong>，看板用绝对路径共享同一块（<code>BOARD=&lt;主干&gt;/org/board.jsonl</code>），
+  成员提交时排除看板（<code>git add -A -- . ':(exclude)org/board.jsonl'</code>），fan-in 由 <code>@lead</code> 合并。
+  worktree 隔离的代价是磁盘与编译时间，换来的是每个成员看到的 red 一定是自己的。
+</div>
+
 <!-- ============ 7 ============ -->
 <h2 id="s7">七、成员启动协议</h2>
 
@@ -574,6 +585,7 @@ W4  @query @lint @render @export-sql @mcp @packaging  ← 6 路并行（P1）</c
     <tr><td>8</td><td>把 NOT-RUN 写成 PASS</td><td>假绿比红更难发现</td><td>verdict 缺 <code>cmd</code> 或 <code>exit</code></td></tr>
     <tr><td>9</td><td>停滞成员被"另起一个重做"</td><td>已有在制品被丢弃；并行度越高，单点故障炸得越大</td><td>同一 AC 出现两个新 claim 而无 handoff</td></tr>
     <tr><td>10</td><td>P0 未过就开 P1 成员</td><td>互相等待的半成品堆叠，之后无法判定谁阻塞谁</td><td>W2 fan-in 门禁未满足但 W4 已有 claim</td></tr>
+    <tr><td>11</td><td>多成员共用同一个工作树改同一个 crate</td><td>文件不重叠也挡不住编译单元共享：别人半成品让你红，你就去改别人目录</td><td>并行成员的分支不是 <code>w&lt;波&gt;/&lt;成员&gt;</code>，或 <code>git worktree list</code> 只有一条</td></tr>
   </tbody>
 </table>
 
