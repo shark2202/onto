@@ -10,7 +10,10 @@
 //!
 //! 服务语义：
 //! - stdin/stdout 只走 JSON-RPC 2.0（每行一个对象）；人类可读文本只出现在 stderr。
-//! - 五个工具：`eval` / `inspect` / `tx` / `query` / `export`，全部返回 03 §3.1 信封。
+//! - 十个工具：`eval` / `inspect` / `tx` / `query` / `export`（属性图面）+
+//!   `owl_import` / `owl_export` / `owl_check` / `owl_profile` / `owl_render`（OWL 2 面，
+//!   03 §5、02 §19.7 双入口），全部返回 03 §3.1 信封。
+//! - **不做推理**（NG-01）：没有 `owl_reason` / `classify` / `consistency`。
 //! - 非法输入（坏 JSON、坏参数、路径越界、模型不合法）**不崩溃、不吐栈**，返回结构化诊断。
 //! - 退出码（03 §2.3）：0 = stdin EOF 正常结束；2 = 用法错误；5 = 沙箱/日志路径错误；
 //!   3 = 内部错误。
@@ -19,6 +22,7 @@
 //! 不含时间戳/随机 ID/耗时/绝对路径（耗时只进 `--log`）。
 
 mod log;
+mod owl;
 mod pipeline;
 mod protocol;
 mod query;
