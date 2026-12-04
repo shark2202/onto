@@ -69,10 +69,11 @@ ERKE 是方法，`onto` 是工具。ERKE 里的本体、规则、证据、冲突
 
 | 项 | 现状 |
 |---|---|
-| crate | `onto-core`（schema / graph / version / store / tx / constraints / evidence / diagnostics）、`onto-lang`（lexer / parser / resolver / typecheck / lower）、`onto-export`（jsonld）、`onto-cli`（eval / validate / lint / tx / export）。`onto-render`、`onto-mcp` 仍是桩，属 P1 |
-| 规模 | 58 个 `.rs`；`cargo test --workspace` = **116 passed / 0 failed** |
-| 独立验收 | `bash tools/acceptance/run.sh` → 当前 **PASS=3 / FAIL=5 / NOT-RUN=0**（P0 八条 AC） |
-| P0 结论 | **未通过**。已 PASS：AC-01 解析错误定位、AC-02 悬空引用、AC-03 基数冲突；未过：AC-04 环路径机读形状、AC-05 断言缺证据、AC-07 JSON-LD 同构回读、AC-11 事务回滚取证、AC-15 码表一致（S4 依赖 `onto spec`） |
+| crate | `onto-core`（schema / graph / version / store / tx / constraints / evidence / diagnostics）、`onto-lang`（lexer / parser / resolver / typecheck / lower）、`onto-export`（jsonld）、`onto-cli`（eval / validate / lint / tx / export / spec）。`onto-render`、`onto-mcp` 仍是桩，属 P1 |
+| 规模 | `cargo test --workspace` = **137 passed / 0 failed** |
+| 独立验收 | `bash tools/acceptance/run.sh` → 当前 **PASS=8 / FAIL=0 / NOT-RUN=0**（P0 八条 AC） |
+| P0 结论 | **通过**。AC-01 解析错误定位、AC-02 悬空引用、AC-03 基数冲突、AC-04 环路径机读形状、AC-05 断言缺证据、AC-07 JSON-LD 五类计数同构回读、AC-11 事务回滚取证、AC-15 跨命令码表一致 |
+| 打包 | 单文件 release 二进制 **964,688 字节（0.92 MiB）**，目标 ≤ 10 MB；依赖 **0 个 copyleft**。详见 [BENCH.md](BENCH.md)、[LICENSE-AUDIT.md](LICENSE-AUDIT.md) |
 | 已知有损 | 见 `05` Q-11～Q-14。`ONTO-LINT-008` 会对每个源文件命中至少一次（v1 表达不了的构造），因此本项目**只承诺"零 error"，不承诺"零诊断"** |
 
 复跑：
@@ -87,4 +88,57 @@ bash tools/acceptance/run.sh --case AC-01  # 单条
 
 ## 九、许可与依赖
 
-本项目尚未选择许可证。设计上借鉴了 headless 建模工具“小内核 + 声明式语言 + CLI/MCP 同源”的思路，但不复制其代码；依赖选型时需单独核查许可证兼容性，避免把 GPL 代码带入需要宽松许可的分发场景。
+本项目尚未选择许可证（**未决项，不是已完成项**：对外分发前必须由项目所有者拍板，见 [LICENSE-AUDIT.md](LICENSE-AUDIT.md) §5）。设计上借鉴了 headless 建模工具“小内核 + 声明式语言 + CLI/MCP 同源”的思路，但不复制其代码；依赖选型时需单独核查许可证兼容性，避免把 GPL 代码带入需要宽松许可的分发场景。
+
+依赖现状：11 个传递依赖全部为宽松许可（MIT / Apache-2.0 / Unlicense / Unicode-3.0），**0 个 copyleft**；该结论由打包脚本的许可证门禁执行，不是靠人工阅读：[LICENSE-AUDIT.md](LICENSE-AUDIT.md)。
+
+## 十、安装、构建与打包
+
+### 10.1 从源码构建（无网络）
+
+```bash
+cargo build --release --locked --offline -p onto-cli --bin onto
+./target/release/onto --version        # onto 0.1.0 (model_format 0.1)
+```
+
+- `--offline` 是默认要求：依赖只用 `Cargo.lock` 已锁定的版本，构建期不访问网络（AC-13 的断网构建面）。首次在没有本地 registry 缓存的机器上构建才需要去掉 `--offline`。
+- 产物是**单文件可执行**：macOS 上 `otool -L` 只列出 `libSystem`，除系统库外无运行时依赖（N-02）。
+- release profile 由根 `Cargo.toml` 固定：`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`、`incremental = false`（`codegen-units = 1` 不只是优化，也是**两次构建字节可比**的前提）。
+
+### 10.2 用打包脚本出发布物
+
+```bash
+bash scripts/package.sh --verify-twice
+```
+
+产物落在 `target/dist/onto-<version>-<target>/`（`target/` 已被忽略，打包不会弄脏工作区）：
+
+| 文件 | 内容 |
+|---|---|
+| `onto` | 单文件 release 二进制（实测 964,688 字节 / 0.92 MiB，目标 ≤ 10 MB） |
+| `LICENSES.md` | 依赖许可证清单，从 `cargo metadata` 生成，不手抄（N-10） |
+| `manifest.json` | 版本、平台、`rustc`、体积、`sha256`、`Cargo.lock` 哈希、依赖清单；键排序、无时间戳、无绝对路径 |
+
+脚本自带四个判据，任何一条不过就**拒绝产出**（而不是打印警告了事）：
+
+1. **离线构建**：`cargo build --release --locked --offline`，不一致即失败；
+2. **许可证门禁**：依赖出现 copyleft 或**未知**许可证 → 退出码 1（判据见 [LICENSE-AUDIT.md](LICENSE-AUDIT.md) §2）；
+3. **确定性**：`--verify-twice` 要求两次装配逐字节相同，否则退出 1；
+4. **体积**：超过 02 §17 的 ~10 MB 目标时不静默放过 —— `manifest.json` 标 `size_within_target: false` 并在产物内写 `SIZE-EXCEEDED.md`，要求发布说明写原因。
+
+常用开关：`--out <dir>` 指定输出目录、`--no-build` 复用已有 `target/release/onto`、`--online` 显式允许联网、`--license-check <metadata.json>` 只跑许可证门禁（供自检注入坏数据）。
+
+### 10.3 安装与卸载
+
+无需安装器，也没有写入系统目录的行为：
+
+```bash
+install -m 755 target/dist/onto-0.1.0-*/onto ~/.local/bin/onto   # 放置
+rm ~/.local/bin/onto                                              # 卸载（无残留配置）
+```
+
+`onto` 不为自身创建配置文件；读写范围默认限制在当前项目根（`--root`），越界路径报 `ONTO-SEC-001`（AC-13）。
+
+### 10.4 性能与体积现状
+
+基准四组（1 万节点/5 万边校验、查询、渲染、10 万节点加载）的实测与**未触发项**见 [BENCH.md](BENCH.md)。当前只有“校验”一条有数据（p50 0.56 s，目标 ≤ 2 s），`query` / `render` 命令面尚不存在，**不记为通过**。

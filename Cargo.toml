@@ -13,8 +13,42 @@ members = [
 version = "0.1.0"
 edition = "2021"
 
-# 02-设计.md §17：release 构建启用 LTO、strip 和最小特性集。
+# 02-设计.md §17「打包要求」：release 构建启用 LTO、strip 和最小特性集。
+#
+# 每一项都对应一个可验证的后果，不是为了好看：
+# - lto = "fat"        单文件二进制不带任何动态库；跨 crate 内联后体积 ~1.2 MB
+# - codegen-units = 1  关掉并行代码生成，同输入同 rustc 下产物字节稳定（两次构建可比 sha256）
+# - panic = "abort"    不链 unwinding 表；CLI 是短命进程，panic 后没有需要恢复的状态
+# - strip = "symbols"  发布产物不带符号表（调试信息另存 target/，不进 dist/）
+# - debug = false      不产 DWARF；避免 dist 里混入构建机路径
+# - incremental = false release 一律全量重建，避免增量缓存把陈旧产物带进 dist/
+# - overflow-checks = false  release 语义（调试期由 dev profile 的默认 true 覆盖）
+#
+# 最小特性集：本工作区没有 optional feature / feature gate，依赖只开默认特性
+# （serde 的 std + derive，serde_json 的 std）。**故意不开启** serde_json 的
+# preserve_order / arbitrary_precision / float_roundtrip：preserve_order 会让键序
+# 依赖插入顺序，直接违反 04 §9.1 的字节确定性。特性现状由 `cargo tree -e features`
+# 复核，结论记在 LICENSE-AUDIT.md §4。
 [profile.release]
-lto = true
+opt-level = 3
+lto = "fat"
 codegen-units = 1
+panic = "abort"
 strip = "symbols"
+debug = false
+incremental = false
+overflow-checks = false
+
+# 打包参数的唯一配置源：scripts/package.sh 从这里读，不在脚本里再抄一份。
+[workspace.metadata.package]
+binary = "onto"
+crate = "onto-cli"
+# 02 §17 / R-14：native 二进制约 10 MB 为初定目标；超出时由脚本写进发布说明。
+size_target_bytes = 10485760
+# 产物落在 target/ 下：该目录已在 .gitignore 内，打包不会弄脏工作区（.gitignore 属 LOCK）
+dist_dir = "target/dist"
+license_audit = "LICENSE-AUDIT.md"
+bench = "BENCH.md"
+# 随产物生成的许可证清单文件名（N-10）
+licenses_file = "LICENSES.md"
+manifest_file = "manifest.json"
