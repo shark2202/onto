@@ -269,6 +269,51 @@ def main():
                l0_env(codes_message='`rdf:parseType="Collection"` 不支持'))
         run_l0("崩溃（exit=3）", False, 3, l0_env(codes_message="Collection panic"))
 
+        print("== AC-29b L0 点名棘轮：下界不许回退，也不许用「另一种结构」顶替")
+        STRUCTS = "Collection,intersectionOf,unionOf,oneOf,hasSelf,hasKey"
+        BASE = "Collection,oneOf,hasKey"
+
+        def run_nc(label, expected, exit_code, env=None, structures=STRUCTS,
+                   baseline=BASE, stdout=None):
+            global fails
+            body = stdout if stdout is not None else json.dumps(env)
+            rec = check.Rec(["owl", "import"], ACC, exit_code, body, "")
+            try:
+                ok, detail = check.chk_named_structures_cover(
+                    ctx_owl, {}, rec, structures, baseline)
+            except Exception as e:
+                print("  RED  %s：判据抛异常 %s: %s" % (label, type(e).__name__, e))
+                fails += 1
+                return
+            if ok is expected:
+                print("  ok   %s ⇒ ok=%s（%s）" % (label, ok, str(detail)[:110]))
+            else:
+                print("  RED  %s ⇒ ok=%s（期望 %s）：%s" % (label, ok, expected, str(detail)[:200]))
+                fails += 1
+
+        def nc_env(*messages):
+            return {"ok": False, "diagnostics": [
+                {"code": "ONTO-REF-001", "severity": "error", "message": m} for m in messages],
+                "meta": {}}
+
+        run_nc("下界 3 种全部仍被点名", True, 1,
+               nc_env("`rdf:parseType=\"Collection\"` 不支持", "owl:oneOf 在类位置不支持",
+                      "owl:hasKey 尚未实现"))
+        run_nc("下界回退一种（hasKey 不再出现）", False, 1,
+               nc_env("`rdf:parseType=\"Collection\"` 不支持", "owl:oneOf 在类位置不支持"))
+        run_nc("点名了 structures 里的**另一种**但缺下界（不能顶替）", False, 1,
+               nc_env("`rdf:parseType=\"Collection\"` 不支持", "owl:oneOf 在类位置不支持",
+                      "owl:hasSelf 尚未实现"))
+        run_nc("样本已可读（exit=0）⇒ 闸门空过", True, 0,
+               {"ok": True, "data": {"counts": {"axioms": 17}}, "diagnostics": [], "meta": {}})
+        run_nc("崩溃（exit=3）不是「点名」", False, 3, nc_env("Collection panic"))
+        run_nc("非信封输出（报文不可判）", False, 1, stdout="boom: not an envelope")
+        run_nc("baseline 为空（空对空不算闸门）", False, 1,
+               nc_env("owl:oneOf 在类位置不支持"), baseline="")
+        run_nc("baseline 里混进 structures 之外的名字（闸门与被测对象不一致）", False, 1,
+               nc_env("owl:oneOf 在类位置不支持"), baseline="Collection,oneOf,noSuchStructure")
+        run_nc("报文只给「不支持」三个字（虽报码但未点名）", False, 1, nc_env("不支持的输入"))
+
         print("== AC-29b L1 往返保真：丢三元组 / 多出未声明公理都必须红")
         TT = """@prefix owl: <http://www.w3.org/2002/07/owl#> .
 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -348,14 +393,26 @@ def main():
             f_orig, "turtle", f_orig, "turtle", "1")
 
         print("== AC-29b 边界：L3 语义（推理）/ L4 GUI 必须显式不承诺")
+        WHY = "NG-01 不做推理 / NG-04 headless"
         ctx_scope = FakeCtx()
-        ctx_scope.case_mod = type("M", (), {"NOT_PROMISED": ["L3 语义（推理）", "L4 GUI"]})
+        ctx_scope.case_mod = type("M", (), {
+            "NOT_PROMISED": ["L3 语义（推理）", "L4 GUI"], "NOT_PROMISED_REASON": WHY})
         ctx_bad = FakeCtx()
-        ctx_bad.case_mod = type("M", (), {"NOT_PROMISED": ["L3 语义（推理）"]})
+        ctx_bad.case_mod = type("M", (), {
+            "NOT_PROMISED": ["L3 语义（推理）"], "NOT_PROMISED_REASON": WHY})
         ctx_none = FakeCtx()
+        ctx_nowhy = FakeCtx()
+        ctx_nowhy.case_mod = type("M", (), {"NOT_PROMISED": ["L3 语义（推理）", "L4 GUI"]})
+        ctx_blankwhy = FakeCtx()
+        ctx_blankwhy.case_mod = type("M", (), {
+            "NOT_PROMISED": ["L3 语义（推理）", "L4 GUI"], "NOT_PROMISED_REASON": "   "})
         run("两个边界都声明", check.chk_not_promised, True, "L3 语义（推理）|L4 GUI", ctx=ctx_scope)
         run("漏了 L4 GUI", check.chk_not_promised, False, "L3 语义（推理）|L4 GUI", ctx=ctx_bad)
         run("完全没有 NOT_PROMISED", check.chk_not_promised, False, "L3 语义（推理）|L4 GUI", ctx=ctx_none)
+        run("声明了边界但没写理由（NOT_PROMISED_REASON 缺）", check.chk_not_promised, False,
+            "L3 语义（推理）|L4 GUI", ctx=ctx_nowhy)
+        run("理由只有空白（空对空不算理由）", check.chk_not_promised, False,
+            "L3 语义（推理）|L4 GUI", ctx=ctx_blankwhy)
 
     finally:
         import shutil

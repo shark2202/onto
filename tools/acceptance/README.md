@@ -412,11 +412,21 @@ samples/jsonld/ac24-bitemporal.jsonld  AC-24 的双时态样本（带 @version 1
 
 | 优先级 | 目录 | 归属 |
 |---|---|---|
-| ① | `tests/fixtures/protege/` | brief #384 / @fixtures（规范位置，5 个 Protégé 风格样本） |
+| ① | `tests/fixtures/protege/` | brief #384/#398 / @fixtures（规范位置，6 个 Protégé 风格样本） |
 | ② | `tools/acceptance/samples/protege/` | 本目录（@acceptance 手写，**判据自证**用，同形状 5 份） |
 
 ②是兜底不是替代：它在，AC-29b 立刻可判定；①一旦落地自动接管。`FIXTURE_ROOT` 的解析结果**打印在
 每一步的 spec 里**，报告能自证这一轮判的是哪份样本。两份都缺 ⇒ `fixture 缺失` ⇒ **NOT-RUN**。
+
+六个样本 × 三级（brief #401）：
+
+| 样本 | 用什么专测 | L0 现状 |
+|---|---|---|
+| `basic.owl` / `basic.ttl` / `basic.ofn` | 同一份本体的三种语法（基础映射） | PASS（拒绝即退化） |
+| `annotations.owl` | `xml:base` 相对 IRI + `rdf:nodeID` 共享空白节点 + `owl:imports` | PASS |
+| `collections.owl` | `rdf:parseType="Collection"` 的 intersectionOf/unionOf/**类位置 oneOf** | **NOT-RUN**（点名 `oneOf`：ObjectOneOf 的 OWL 2 RDF 映射尚未实现） |
+| `advanced.owl` | brief #398 的 8 个新结构：类位置 oneOf / hasSelf / hasKey / 负断言 / datatypeDefinition / equivalentProperty / AllDisjointProperties | **NOT-RUN**（点名 `oneOf`/`hasKey`/`NegativePropertyAssertion`/`AllDisjointProperties`） |
+| `basic.ofn` | 无 RDF 原文件 ⇒ 不判 restriction 条数（只判逐条合法） | PASS |
 
 L0 的三条出路（这是本 AC 最容易被做松的地方，逐个写死）：
 
@@ -431,15 +441,43 @@ L0 的三条出路（这是本 AC 最容易被做松的地方，逐个写死）�
 
 最后一行是防「永远明确拒绝」把 AC-29b 永久钉在 NOT-RUN 上：没有它，NOT-RUN 就是免死金牌。
 
+### 「点名」那一环的棘轮（`named_structures_cover`，brief #401）
+
+「报文点名缺哪种结构」有两种写松的方式，本用例都不许：
+
+① 只判「报了码」⇒ 用户只拿到「不支持」四个字；
+② 只判「**本样本**用到的一种结构被点名」⇒ 点名覆盖**可以回退**（今天点 4 种、明天点 1 种仍是绿）。
+
+所以每个「允许明确拒绝」的样本在 `SAMPLES` 里带一个 `named_baseline`（必须被点名的结构名**下界**），
+由 `named_structures_cover` 逐样本核对：下界里每一种都必须出现在**本次** error 报文的并集里，少一种 ⇒ **FAIL**。
+样本转为可读时闸门**空过**（不判红），所以它不会把「以后真支持了」判成失败。
+
+**自陈边界**：它判**下界不回退**，**不**判「样本用到的每一种结构都被点名」。已知成因是 **D-4**：
+`dedup_diags` 按 `(code, subject)` 去重而 `fail()` 不设 subject，同一样本里多条 `fail()` 塌成第一条
+（`crates/onto-owl/src/{rdfxml,turtle}.rs`，不在本 OWN）。实测 `advanced.owl` 的 `hasSelf` /
+`datatypeDefinition` / `equivalentProperty` 在任何 error 报文里一次都不出现（`grep -c hasSelf` = 0）。
+这不是「静默丢公理」（整份文档被明确拒绝，没有一条公理被悄悄导入），但确实是**点名不全**；
+把闸门写成「必须全部点名」会在 D-4 修好之前把它判红，而 D-4 不在本 OWN ⇒ 记成**下界基线**，
+D-4 修好后基线随之抬升，回归即红。**不许**把 L0 绿读成「点名完整」。
+
 新增断言（都在 `check.py`，自证在 `selftest/p2checks.py` ㊳，每组喂合规/不合规一对输入）：
 
 | 断言 | 判什么 | 裁判 |
 |---|---|---|
 | `l0_readable` | L0 可读 + 明确拒绝/崩溃/静默丢的三态分流 | 信封字段 + 03 §4 码表 |
+| `named_structures_cover` | L0「点名」的**棘轮**：`named_baseline` 不许回退（R3 不许静默丢） | 信封 diagnostics 报文并集 |
+| `stdout_stable`（复用） | R4：**读失败**的那一路也要两次逐字节相同 | 信封 stdout 字节 |
 | `rdf_preserves` | L1：产物相对**原文件**一条三元组都不许丢；多出的只许是补的 `Declaration` | `rdflib.compare.graph_diff`（空白节点感知） |
 | `owl_structure_complete` | L2：本体头 + 四类声明 + 隐式 IRI 已补 Declaration | rdflib 读图 |
 | `owl_restrictions_match` | L2：restriction 逐条合法（`onProperty` + 恰一个限定符）且条数与原文件一致 | rdflib 读图 |
 | `not_promised` | L3/L4 边界写在 `NOT_PROMISED` 字段里 | 用例模块字段 |
+
+**L3/L4 为什么不判（理由写在这里，不只是「不在承诺范围」四个字）**：02 §19.3.0 把 L3 语义一致定义为
+「Protégé + HermiT/ELK 的一致性/分类结论与我们的一致」—— 而 `NG-01` 明确**不做推理**，我们这一侧
+没有可以拿来比的结论；L4 交互（GUI 画布、类层次树、DL Query、SPARQL tab）被 `NG-04`（headless）
+整类排除。强行判只有两条路：自己实现推理机（超出 v1）或拿别人的结论当自己的（造假）。
+所以边界写成 `NOT_PROMISED` 字段并被 `not_promised` 机检 —— 删掉边界会让用例红，而不是让报告
+悄悄多承诺两级。
 
 ## 目录
 

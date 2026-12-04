@@ -19,8 +19,9 @@ L0 可读 / L1 往返保真 / L2 结构等价（02 §19.3.0 三级承诺）。
 
 ## 被测样本从哪来（判据吃的是谁写的文件）
 `FIXTURE_ROOT` 按优先级解析，并且**打印在每一步的 spec 里**（谁都能看出这一轮判的是哪份样本）：
-  ① `tests/fixtures/protege/`（brief #384 / @fixtures 的 OWN：5 个 Protégé 风格样本，规范位置）
-  ② `tools/acceptance/samples/protege/`（本目录，@acceptance 的 OWN，**判据自证用**的同一形状样本）
+  ① `tests/fixtures/protege/`（brief #384/#398 / @fixtures 的 OWN：6 个 Protégé 风格样本，规范位置）
+  ② `tools/acceptance/samples/protege/`（本目录，@acceptance 的 OWN，**判据自证用**的同一形状样本；
+   目前 5 份，缺 advanced.owl —— 它是 brief #398 才出现的，兜底目录不需要它有，①存在时永不解析到 ②）
 ② 是兜底而不是替代：它在，AC-29b 立刻可判定（不必等 #384 合入）；① 一旦落地就自动接管。
 两份都是**手写的 Protégé 格式**，不是 `onto owl export` 的产物 —— 04 AC-29b 第 4 条禁止的
 是「只测自己导出的文件」，而这两个目录里没有一个字节来自我们的导出器。
@@ -35,6 +36,24 @@ L0 可读 / L1 往返保真 / L2 结构等价（02 §19.3.0 三级承诺）。
   · **基础样本**（basic.owl / basic.ttl / basic.ofn，只含 02 §19.3 已承诺的基础映射）被拒绝
                                                       ⇒ **FAIL**（那是退化，不是「新结构不支持」）
 最后这条是防止「永远明确拒绝」把 AC-29b 永久钉在 NOT-RUN 上：没有它，NOT-RUN 会变成免死金牌。
+
+## 「点名」这一环的**棘轮**（`named_structures_cover`，brief #401 新增）
+「报文点名缺哪种结构」是 02 §19.3.0 L0 的操作性判据。它有两种可以写松的方式，本用例都不许：
+  ① 只判「报了码」⇒ 用户拿不到可行动的信息（那是「不支持」四个字）
+  ② 只判「**本样本**用到的一种结构被点名」⇒ 点名覆盖**可以回退**（今天点 4 种，明天点 1 种仍是绿）
+所以每个「允许明确拒绝」的样本在 `SAMPLES` 里带一个 `named_baseline`（必须被点名的结构名 **下界**），
+由 `named_structures_cover` 逐样本核对：baseline 里的每一种都必须出现在**本次** error 报文的并集里，
+少一种 ⇒ **FAIL**（R3：不许静默丢）。样本转为可读时闸门空过（不是 PASS 也不是 FAIL），
+所以它**不会**把「以后真支持了」判成红。
+
+**自陈边界（这条闸门管不到什么，必须写明）**：它判的是「下界不回退」，**不是**「样本用到的每一种结构
+都被点名」。当前实现里 `dedup_diags` 按 `(code, subject)` 去重而 `fail()` 不设 subject，导致同一样本里
+多条 `fail()` 塌成第一条（@fixtures 登记的 **D-4**，`crates/onto-owl/src/{rdfxml,turtle}.rs`，
+不在本 OWN）—— 实测 `advanced.owl` 的 `hasSelf` / `datatypeDefinition` / `equivalentProperty`
+在任何 error 报文里一次都不出现（`grep -c hasSelf` = 0）。这不是「静默丢公理」（整份文档被明确拒绝、
+没有一条公理被悄悄导入），但确实是「点名不全」；把闸门写成「必须全部点名」会在 D-4 修好之前把它判红，
+而 D-4 不在本 OWN ⇒ 本用例把它记成 **下界基线**，D-4 修好后基线随之抬升（回归即红）。
+**不许**把 AC-29b 的 L0 绿读成「点名完整」。
 
 ## 自陈边界（不许被读成更强的保障）
   · **L3 推理 / L4 GUI 不判**：本用例没有一条断言涉及分类、一致性求解、图形编辑器
@@ -55,6 +74,16 @@ SPEC = ("02 §19.3.0（L0/L1/L2 承诺，L3/L4 不承诺）、02 §19.3.1 第 1~
 
 # L3/L4 的边界写成**机检字段**，不只写在散文里（chk_not_promised 会核对它）。
 NOT_PROMISED = ["L3 语义（推理）", "L4 GUI"]
+
+# 「为什么不判」也落成字段（brief #401 要求 detail 写明理由）：散文里的理由会失传，字段不会。
+# L3 要拿「Protégé + HermiT/ELK 的一致性/分类结论」跟我们的比，而 NG-01 明确不做推理 ——
+# 我们这一侧没有可以拿来比的结论；L4（GUI 画布 / 类层次树 / DL Query / SPARQL tab）被
+# NG-04（headless）整类排除。强行判只有两条路：自己实现推理机（超出 v1）或拿别人的结论
+# 当自己的（造假）。所以是**承诺外**，不是「还没做」。
+NOT_PROMISED_REASON = (
+    "L3 要两侧同一问题各有一份结论才能比，而 NG-01 不做推理（这一侧没有可比的结论）；"
+    "L4 的 GUI 交互被 NG-04 headless 整类排除。强行判只能自建推理机或冒认他人结论 —— "
+    "记「承诺外」不是「未做」")
 
 # 02 §19.3.1 第 3/4 条：本体头 + 四类声明
 FOUR_KINDS = ",".join([
@@ -87,21 +116,34 @@ AXIOM_KEYS = ("axioms,classes,object_properties,data_properties,named_individual
 # ── 样本清单（① 规范位置 / ② 判据自证兜底，见模块文档）──
 SAMPLES = [
     {"name": "basic.owl", "fmt": "rdfxml", "allow_refusal": "0", "structures": "",
+     "named_baseline": "",
      "rdf_orig": True, "min_restrictions": 0,
      "what": "类 / 对象属性 / 数据属性 / 个体 / 断言（基础 RDF/XML 映射）"},
     {"name": "collections.owl", "fmt": "rdfxml", "allow_refusal": "1",
      "structures": "Collection,intersectionOf,unionOf,oneOf,parseType,Restriction",
+     "named_baseline": "Collection,oneOf",
      "rdf_orig": True, "min_restrictions": 4,
      "what": "`rdf:parseType=\"Collection\"` 的 intersectionOf/unionOf/oneOf + 基数约束；"
              "`hasPart`/`Impeller` 只在 restriction 里出现（隐式 IRI）"},
     {"name": "annotations.owl", "fmt": "rdfxml", "allow_refusal": "1",
      "structures": "xml:base,nodeID,imports,rdf:ID",
+     "named_baseline": "",
      "rdf_orig": True, "min_restrictions": 1,
      "what": "`xml:base` 相对 IRI + `rdf:nodeID` 空白节点 + `owl:imports` + `rdfs:label/comment`"},
+    {"name": "advanced.owl", "fmt": "rdfxml", "allow_refusal": "1",
+     "structures": ("oneOf,hasSelf,hasKey,NegativePropertyAssertion,AllDisjointProperties,"
+                    "equivalentProperty,datatypeDefinition,Datatype"),
+     "named_baseline": "oneOf,hasKey,NegativePropertyAssertion,AllDisjointProperties",
+     "rdf_orig": True, "min_restrictions": 1,
+     "what": "brief #398 / @fixtures 的 8 个新结构：类位置 `owl:oneOf`(parseType=Collection) / "
+             "`owl:hasSelf` / `owl:hasKey` / 负对象与负数据属性断言 / `owl:datatypeDefinition` / "
+             "`owl:equivalentProperty`(数据属性) / `owl:AllDisjointProperties`"},
     {"name": "basic.ttl", "fmt": "turtle", "allow_refusal": "0", "structures": "",
+     "named_baseline": "",
      "rdf_orig": True, "min_restrictions": 0,
      "what": "同一份本体的 Turtle 形态（Protégé 也可存 .ttl）"},
     {"name": "basic.ofn", "fmt": "functional", "allow_refusal": "0", "structures": "",
+     "named_baseline": "",
      "rdf_orig": False, "min_restrictions": 0,
      "what": "同一份本体的 Functional Syntax 形态（无 RDF 原文件 ⇒ 不判 restriction 条数）"},
 ]
@@ -158,6 +200,31 @@ def _steps_for(s):
                 ("all_codes_known",),
             ],
         },
+        # R4（确定性）：读**失败**的那一路也要逐字节可复现 —— 拒绝路径最容易出不确定
+        # （HashSet 迭代序、去重后再排序、时间戳/duration 混进报文）。同输入连跑两次比 stdout。
+        {
+            "id": "AC-29b/L0-%s 读路径确定性（同输入两次 import，stdout 逐字节相同）" % name,
+            "spec": "R4 确定性 + 02 §19.3「两次序列化逐字节相同」的读侧对应物：**读不动**时也要可复现——"
+                    "若同一份样本两次得到的报文不同（乱序/多余字段），用户报的缺陷就无法复现。样本 = %s" % fx,
+            "fixtures": [fx],
+            "argv": ["owl", "import", "--format", fmt, "--out", m1, "--json", src],
+            "exit": "any",
+            "checks": [("stdout_stable",)],
+        },
+        # 「点名」的棘轮：baseline 里的结构名必须仍出现在本次 error 报文里（回退即红）。
+        # 只对「允许明确拒绝且带下界」的样本生效；样本转可读时闸门空过。
+    ] + ([{
+            "id": "AC-29b/L0-%s 点名棘轮（报文必须仍点名 baseline 里的结构）" % name,
+            "spec": "02 §19.3.0 L0：「不可读的结构必须报确定码**且 message 写明缺哪一种结构**；"
+                    "不许崩溃、不许静默丢」。下界 = %s（`named_baseline`）—— 少一种就是点名覆盖回退。"
+                    "只判**下界不回退**，不声称「样本用到的每一种结构都被点名」（见模块文档的"
+                    "自陈边界与 D-4）。样本 = %s"
+                    % (s.get("named_baseline") or "（空）", fx),
+            "fixtures": [fx],
+            "argv": ["owl", "import", "--format", fmt, "--out", m1, "--json", src],
+            "exit": "any",
+            "checks": [("named_structures_cover", s["structures"], s.get("named_baseline") or "")],
+        }] if (s.get("named_baseline") or "").strip() else []) + [
         {
             "id": "AC-29b/L1-%s 规范形式第一圈（import → export functional）" % name,
             "spec": "02 §19.3.0 L1 的前置 + 02 §19.3「确定性序列化」：把同一模型写成规范形式，"
