@@ -6,12 +6,12 @@
 //! |---|---|
 //! | `initialize` | 返回协议版本、`tools` 能力、`serverInfo`，并在 `_meta.schema_tokens` 里贴 AC-12 的 schema 预算计数 |
 //! | `notifications/initialized` | 通知，不回包 |
-//! | `tools/list` | 十个工具的 JSON Schema（`src/tools.rs`） |
+//! | `tools/list` | 十二个工具的 JSON Schema（`src/tools.rs`） |
 //! | `tools/call` | 调一个工具：**参数/协议层失败**回 JSON-RPC `error`（`-32602`，信封在 `error.data`）；**执行期失败**回 `result` + `isError` + 03 §3.1 结构化信封 |
 //! | `ping` | 空回包 |
 //!
 //! 不实现 `resources/*`、`prompts/*`、`sampling`、网络传输：02 §13 明写「stdio，不监听网络」；
-//! 工具面 = 属性图五工具 + OWL 2 五工具（02 §19.7 双入口）。未实现的方法按 JSON-RPC
+//! 工具面 = 属性图五工具 + OWL 2 七工具 = 12（03 §5、02 §19.7 双入口）。未实现的方法按 JSON-RPC
 //! `-32601` 回，不假装成功。
 //!
 //! **不做推理**（NG-01）：不提供 `owl_reason` / `classify` / `consistency`。
@@ -169,6 +169,8 @@ impl Server {
             "owl_check" => self.session.owl_check(&arguments),
             "owl_profile" => self.session.owl_profile(&arguments),
             "owl_render" => self.session.owl_render(&arguments),
+            "owl_edit" => self.session.owl_edit(&arguments),
+            "owl_diff" => self.session.owl_diff(&arguments),
             other => Envelope::error(
                 Diagnostic::error(codes::MCP_001, format!("未知工具 `{other}`"))
                     .with_hint(format!("可用工具：{}", tools::NAMES.join(", "))),

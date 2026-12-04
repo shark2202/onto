@@ -208,7 +208,7 @@ fn 五个工具都返回结构化信封且_status_符合预期() {
     assert_eq!(budget, 1500);
     assert!(tokens <= budget, "schema {tokens} tokens 超预算 {budget}");
 
-    // tools/list：恰好十个工具，名字与顺序固定（属性图五工具 + OWL 2 五工具）
+    // tools/list：恰好十二个工具，名字与顺序固定（属性图五工具 + OWL 2 七工具）
     let tools = responses[1]["result"]["tools"].as_array().unwrap();
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
     assert_eq!(
@@ -223,7 +223,9 @@ fn 五个工具都返回结构化信封且_status_符合预期() {
             "owl_export",
             "owl_check",
             "owl_profile",
-            "owl_render"
+            "owl_render",
+            "owl_edit",
+            "owl_diff"
         ]
     );
     for tool in tools {
@@ -677,7 +679,7 @@ fn 四类非法输入都报_onto_mcp_001_且运行两次字节相同() {
         }
         // 最后 tools/list 仍然可用
         assert!(
-            responses[4]["result"]["tools"].as_array().is_some_and(|t| t.len() == 10),
+            responses[4]["result"]["tools"].as_array().is_some_and(|t| t.len() == 12),
             "非法输入之后 tools/list 必须仍然可用: {}",
             responses[4]
         );
@@ -788,7 +790,7 @@ fn owl_五工具都返回结构化信封且字段齐全() {
     let responses = parse_responses(&run.stdout);
     assert_eq!(responses.len(), frames.len());
 
-    // initialize：预算计数仍是 AC-12 的那个数（十个工具也没超）。
+    // initialize：预算计数仍是 AC-12 的那个数（十二个工具也没超 1500）。
     let tokens = responses[0]["result"]["_meta"]["schema_tokens"].as_u64().unwrap();
     assert!(tokens <= 1500, "schema_tokens={tokens}");
 
@@ -959,7 +961,7 @@ fn 推理工具不存在且未知工具不崩服务() {
     for forbidden in ["owl_reason", "classify", "consistency"] {
         assert!(!names.iter().any(|n| n == forbidden), "不许有 `{forbidden}`: {names:?}");
     }
-    assert_eq!(names.len(), 10, "工具面必须恰好十个: {names:?}");
+    assert_eq!(names.len(), 12, "工具面必须恰好十二个: {names:?}");
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1002,7 +1004,7 @@ fn owl_非法参数报_mcp_001_且越界不写字节() {
     let message = bad_view["diagnostics"][0]["message"].as_str().unwrap();
     assert!(message.contains("class-hierarchy"), "message={message}");
     // 服务没坏
-    assert_eq!(responses[6]["result"]["tools"].as_array().unwrap().len(), 10);
+    assert_eq!(responses[6]["result"]["tools"].as_array().unwrap().len(), 12);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -1037,3 +1039,251 @@ fn owl_render_两次运行哈希相同且无绝对路径() {
     assert_ne!(digests[0].0, digests[0].1, "两个视图的产物不该相同");
     let _ = fs::remove_dir_all(&root);
 }
+
+
+// ---------------------------------------------------------------------------
+// 11. OWL 2 编辑面（03 §5 的 `owl_edit` / `owl_diff`、02 §19.8、04 AC-31/AC-32）
+// ---------------------------------------------------------------------------
+
+/// 与 [`OWL_CLEAN`] **语义相同**、但前缀名/公理顺序/IRI 写法全不同（AC-32 第 1 条的样本）。
+const OWL_CLEAN_SAME: &str = r#"Prefix(ex:=<http://e/>)
+Ontology(<http://e/clean>
+Declaration(NamedIndividual(<http://e/i>))
+Declaration(DataProperty(<http://e/d>))
+Declaration(ObjectProperty(<http://e/p>))
+Declaration(Class(<http://e/B>))
+Declaration(Class(<http://e/A>))
+SubClassOf(<http://e/A> <http://e/B>)
+ObjectPropertyDomain(<http://e/p> <http://e/A>)
+ObjectPropertyRange(<http://e/p> <http://e/B>)
+DataPropertyDomain(<http://e/d> <http://e/A>)
+DataPropertyRange(<http://e/d> <http://www.w3.org/2001/XMLSchema#integer>)
+ClassAssertion(<http://e/A> <http://e/i>)
+)"#;
+
+/// `owl_edit` 的幂等（AC-31 第 1 条）、重命名完整性（第 3 条）、`out` 写盘可复现。
+#[test]
+fn owl_edit_幂等且重命名完整且写盘可复现() {
+    let root = temp_root("owl-edit");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    // 就地编辑会用 `write_functional_string` 回写，而它**只写全 IRI、不写 `Prefix(...)`**
+    // （02 §19.3 的写出契约）。所以「连做两次」的样本必须用全 IRI——用缩写的话第二次
+    // 读入时文档里已没有前缀声明，库会（正确地）报「前缀未声明」。缩写形态见下一条用例。
+    let add = vec![
+        "Declaration(Class(<http://e/C>))",
+        "SubClassOf(<http://e/A> <http://e/C>)",
+    ];
+    let frames = vec![
+        // 1/2：同一批 add 在**同一文件上**连做两次（就地编辑，`out` 指回 `path`）
+        tool_call(
+            1,
+            "owl_edit",
+            json!({ "path": path, "add": add, "out": path }),
+        ),
+        tool_call(
+            2,
+            "owl_edit",
+            json!({ "path": path, "add": add, "out": path }),
+        ),
+        // 3：remove 一条不存在的公理 ⇒ changed=false（幂等），且不落盘
+        tool_call(
+            3,
+            "owl_edit",
+            json!({ "path": path, "remove": ["SubClassOf(<http://e/No> <http://e/Such>)"] }),
+        ),
+        // 4：没有任何操作 ⇒ 参数层错误（不猜「什么都不做」）
+        tool_call(4, "owl_edit", json!({ "path": path })),
+        // 5：rename 形状错 ⇒ 参数层错误
+        tool_call(5, "owl_edit", json!({ "path": path, "rename": "http://e/p" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+
+    let first = envelope(&responses[0]);
+    assert_eq!(first["ok"], json!(true), "{first}");
+    assert_eq!(first["data"]["changed"], json!(true));
+    assert_eq!(first["data"]["affected"], json!(2));
+    assert_eq!(
+        first["data"]["outcomes"],
+        json!([{ "changed": true, "affected": 1 }, { "changed": true, "affected": 1 }])
+    );
+
+    let second = envelope(&responses[1]);
+    assert_eq!(second["data"]["changed"], json!(false), "重复 add 必须 false: {second}");
+    assert_eq!(second["data"]["affected"], json!(0));
+    assert_eq!(
+        second["data"]["outcomes"],
+        json!([{ "changed": false, "affected": 0 }, { "changed": false, "affected": 0 }])
+    );
+
+    // 幂等的字节判据：第二次的产物与第一次**逐字节相同**（文件没被改动），
+    // 且两次信封里的 sha256 是同一串（由系统 `shasum` 外部复核，不拿自己给自己背书）。
+    let e1 = fs::read(root.join(&path)).unwrap();
+    assert_eq!(
+        first["data"]["sha256"].as_str().unwrap(),
+        external_sha256(&e1),
+        "信封里的 sha256 必须校验真实字节"
+    );
+    assert_eq!(
+        first["data"]["sha256"], second["data"]["sha256"],
+        "幂等的 add 不该改变字节"
+    );
+    let text = String::from_utf8(e1.clone()).unwrap();
+    assert!(text.contains("Declaration(Class(<http://e/C>))"), "{text}");
+    assert!(text.contains("SubClassOf(<http://e/A> <http://e/C>)"), "{text}");
+    // 加进去的东西必须能被 **闭世界** 的 owl_import 读回（11 + 2 = 13 条公理）
+    let imported = tool_data(&root, "owl_import", json!({ "path": path }));
+    assert_eq!(imported["ok"], json!(true), "{imported}");
+    assert_eq!(imported["data"]["axioms"], json!(13));
+
+    let absent = envelope(&responses[2]);
+    assert_eq!(absent["data"]["changed"], json!(false), "{absent}");
+    assert_eq!(absent["data"]["affected"], json!(0));
+    assert!(absent["data"].get("out").is_none(), "没给 out 就不该写盘: {absent}");
+
+    // 4/5 是参数层错误（JSON-RPC error + error.data 信封），服务不坏。
+    for index in [3, 4] {
+        let data = error_envelope(&responses[index]);
+        assert_eq!(code_of(data), Some("ONTO-MCP-001"), "{}", responses[index]);
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `owl_edit` 的 `rename` 必须改到**所有**出现处（02 §19.8 的完整性判据），
+/// 处数由库层给（入口层不自己数一遍）。
+#[test]
+fn owl_edit_重命名改到所有出现处() {
+    let root = temp_root("owl-edit-rename");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let frames = vec![tool_call(
+        1,
+        "owl_edit",
+        json!({ "path": path, "rename": { "old": "http://e/p", "new": "http://e/q" }, "out": path }),
+    )];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    let renamed = envelope(&responses[0]);
+    assert_eq!(renamed["ok"], json!(true), "{renamed}");
+    assert_eq!(renamed["data"]["changed"], json!(true));
+    assert_eq!(
+        renamed["data"]["affected"], json!(3),
+        "`p` 出现三处（Declaration + domain + range）: {renamed}"
+    );
+    let text = fs::read_to_string(root.join(&path)).unwrap();
+    assert!(!text.contains("http://e/p>"), "旧 IRI 一处都不许剩: {text}");
+    assert_eq!(
+        text.matches("http://e/q>").count(),
+        3,
+        "新 IRI 必须到三处: {text}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `owl_edit` 接受**基文档声明过的前缀**（`SubClassOf(:A :C)`），但不自己展开 IRI：
+/// 搬运 `Prefix(...)` 给库的解析器，能不能解析由库判。`out` 省略 ⇒ 不写盘。
+#[test]
+fn owl_edit_沿用基文档的前缀声明且自己不做语法分析() {
+    let root = temp_root("owl-edit-prefix");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let frames = vec![
+        tool_call(
+            1,
+            "owl_edit",
+            json!({ "path": path, "add": ["Declaration(Class(:C))", "SubClassOf(:A :C)"] }),
+        ),
+        // 基文档没声明的前缀名 ⇒ 库报 PARSE-001（入口层不猜）
+        tool_call(
+            2,
+            "owl_edit",
+            json!({ "path": path, "add": ["SubClassOf(:A :nowhere)"] }),
+        ),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    let data = envelope(&responses[0]);
+    assert_eq!(data["ok"], json!(true), "基文档声明过 `:` 就该能解析: {data}");
+    assert_eq!(data["data"]["changed"], json!(true));
+    assert_eq!(data["data"]["affected"], json!(2));
+    assert!(data["data"].get("out").is_none(), "没给 out 就不写盘: {data}");
+    assert!(!root.join("out").exists(), "没给 out 不许创建 out/ 目录");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `owl_edit` 的 `add` 文本语法错 ⇒ 库的 PARSE 诊断原样透出（入口层不另写解析）。
+#[test]
+fn owl_edit_公理文本语法错走库诊断而不是自己解析() {
+    let root = temp_root("owl-edit-parse");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let frames = vec![tool_call(
+        1,
+        "owl_edit",
+        json!({ "path": path, "add": ["SubClassOf(:A :B"] }),
+    )];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    // 语法错是**执行期**失败（调用被执行了，读入失败），留在 result + isError。
+    let data = envelope(&responses[0]);
+    assert_eq!(data["ok"], json!(false), "{data}");
+    let code = code_of(data).expect("必须有诊断码");
+    assert_eq!(code, "ONTO-PARSE-001", "应当是库的语法诊断");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// `owl_diff` 的 AC-32：语义相同的两份文档 ⇒ `added`/`removed` 都空；真改一条 ⇒ 只报一条；
+/// 两次**独立进程**的 stdout 逐字节相同。
+#[test]
+fn owl_diff_语义相同为空_真改只报一条_两次字节相同() {
+    let root = temp_root("owl-diff");
+    let base = write_model(&root, "clean.ofn", OWL_CLEAN);
+    let same = write_model(&root, "same.ofn", OWL_CLEAN_SAME);
+    // 真改一条：在语义相同的基础上再加一条 `SubClassOf(:B :A)`（反向，确属新公理）。
+    let extra = OWL_CLEAN_SAME.replace(
+        "ClassAssertion(<http://e/A> <http://e/i>)\n)",
+        "ClassAssertion(<http://e/A> <http://e/i>)\nSubClassOf(<http://e/B> <http://e/A>)\n)",
+    );
+    assert!(extra.contains("SubClassOf(<http://e/B> <http://e/A>)"), "{extra}");
+    let changed = write_model(&root, "changed.ofn", &extra);
+
+    let mut stdouts: Vec<String> = Vec::new();
+    for _ in 0..2 {
+        let frames = vec![
+            tool_call(1, "owl_diff", json!({ "base": base, "ours": same })),
+            tool_call(2, "owl_diff", json!({ "base": base, "ours": changed })),
+        ];
+        let run = run_in(&root, &frames, &[]);
+        assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+        let responses = parse_responses(&run.stdout);
+        let equal = envelope(&responses[0]);
+        assert_eq!(equal["ok"], json!(true), "{equal}");
+        assert_eq!(equal["data"]["added"], json!([]), "语义相同不许报增: {equal}");
+        assert_eq!(equal["data"]["removed"], json!([]), "语义相同不许报删: {equal}");
+        assert_eq!(equal["data"]["total_changes"], json!(0), "{equal}");
+        assert_eq!(equal["data"]["annotations_added"], json!([]), "{equal}");
+
+        let real = envelope(&responses[1]);
+        let added = real["data"]["added"].as_array().unwrap();
+        assert_eq!(added.len(), 1, "只报真正增的那一条: {real}");
+        assert_eq!(real["data"]["removed"], json!([]));
+        assert!(
+            added[0]["kind"]["SubClassOf"].is_array(),
+            "added 里是公理本身: {}",
+            added[0]
+        );
+        stdouts.push(run.stdout);
+    }
+    assert_eq!(stdouts[0], stdouts[1], "两次独立进程的 stdout 必须逐字节相同");
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 小工具：在同一个 `--root` 上跑一次单工具调用并取整帧信封（`ok` + `data`）。
+fn tool_data(root: &Path, name: &str, arguments: Value) -> Value {
+    let run = run_in(root, &[tool_call(1, name, arguments)], &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+    envelope(&responses[0]).clone()
+}
+

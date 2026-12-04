@@ -1,8 +1,8 @@
-//! OWL 2 的五个 MCP 工具（03 §5「OWL 2 五工具」、02 §19.7 双入口、04 AC-30 同源）。
+//! OWL 2 的七个 MCP 工具（03 §5「OWL 2 七工具」、02 §19.7 双入口、04 AC-30 同源）。
 //!
 //! ## 同源（AC-30）—— 本模块最重要的约束
 //!
-//! 五个工具都**只调 `onto_owl` / `onto_render` 的公开库函数**，一行结构检查都不在这里重写：
+//! 七个工具都**只调 `onto_owl` / `onto_render` 的公开库函数**，一行结构检查都不在这里重写：
 //!
 //! | 工具 | 唯一依赖的库函数 |
 //! |---|---|
@@ -11,9 +11,15 @@
 //! | `owl_check` | `onto_owl::check::check_report` |
 //! | `owl_profile` | `onto_owl::profile::profile` |
 //! | `owl_render` | `onto_render::owl_views::render` |
+//! | `owl_edit` | `onto_owl::edit::apply_all`（`EditOp`） |
+//! | `owl_diff` | `onto_owl::diff::diff` |
 //!
 //! 同一份本体经 CLI 与 MCP 得到的**诊断集合**因此结构性一致：两个入口算的是同一次函数
 //! 调用的返回值，不是两套判据。谁要「再补一条检查」，请改 `onto-owl`，不要在入口层补。
+//!
+//! `owl_edit` 的「是否变更」也由库层算（`EditReport.changed`）：入口层若自己比较字节，
+//! 就会与 CLI 的幂等口径分叉（02 §19.8 的幂等判据定义在 `edit` 模块）。
+//!
 //!
 //! ## 不做推理（NG-01）
 //!
@@ -41,7 +47,9 @@ use serde_json::{json, Map, Value};
 use onto_core::api::{codes, Diagnostic, Envelope, OntoError};
 use onto_core::store::atomic_write;
 use onto_owl::check::check_report;
-use onto_owl::model::{AxiomKind, Entity, Ontology};
+use onto_owl::diff;
+use onto_owl::edit::{self, EditOp};
+use onto_owl::model::{Axiom, AxiomKind, Entity, Ontology};
 use onto_owl::profile;
 use onto_owl::syntax::{self, ReadOptions};
 use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, OwlView};
@@ -384,6 +392,333 @@ fn view_data(rendered: &owl_views::OwlRender) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// owl_edit
+// ---------------------------------------------------------------------------
+
+/// `owl_edit`：公理级编辑原语（02 §19.8、04 AC-31），返回**是否变更**。
+///
+/// # 为什么参数里多一个 `path`
+///
+/// 03 §5 的表格只列了 `add[]`、`remove[]`、`rename`、`out`，但编辑必须先有**基文档**
+/// （CLI 的 `onto owl edit` 同样以文件为位置参数）。`path` 是那一条的必然前提，已上板
+/// 请 @lead 裁决；其余键与表一字不差。
+///
+/// # 操作顺序（确定性）
+///
+/// `add[]` → `remove[]` → `rename`。重命名放最后，是因为调用方给的 `add`/`remove` 公理
+/// 文本按**改名前**的 IRI 写的（AC-31 的脚本形态就是先 add 再 rename）；反过来会让
+/// 「add 一条还没重命名的公理」静默改成新 IRI。
+///
+/// # `out` 省略时不写盘
+///
+/// 与 `owl_export` 不同，编辑的默认副作用不应是“每次都写文件”：幂等复核（AC-31 的
+/// “连做两次”）需要一个不落盘的形态。因此 `out` 缺省 = 纯计算，只回答 `changed`。
+///
+/// # `add[]` / `remove[]` 的公理文本与前缀
+///
+/// 每条是**一条** OWL 2 Functional Syntax 公理（不是整份文档）。文本里可以用基文档
+/// 声明过的前缀（`Prefix(:=<http://e/>)` ⇒ `SubClassOf(:A :B)`）：本模块把基文档里的
+/// `Prefix(…)` 原样搬给库的解析器，能不能解析、怎么展开由库判，入口层不碰 IRI。
+///
+/// **已知边界（如实）**：`write_functional_string` 只写全 IRI、不写 `Prefix(…)`（02 §19.3
+/// 的写出契约），所以**就地回写之后**文档里就没有前缀声明了，第二次再用缩写写 `add` 会得到
+/// 库的 `ONTO-PARSE-001 前缀未声明`（不是入口层拒绝）。要连做两次就用全 IRI：
+/// `SubClassOf(<http://e/A> <http://e/C>)`。这条对 CLI 的 `onto owl edit` 一样成立。
+///
+/// # 读入用 `require_declared: false`
+///
+/// 与 `owl_check` / `owl_profile` / `owl_render` 同口径：未声明 IRI 是 **check 的一类违规**，
+/// 不是读失败。若在这里先拦，带未声明 IRI 的文档就永远改不了（而 rename 正是修它的手段）。
+pub fn edit_axioms(sandbox: &Sandbox, args: &Value) -> Envelope {
+    let params = match Params::new(args) {
+        Ok(params) => params,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let path = match params.required_string("path") {
+        Ok(value) => value,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let add = match params.string_array("add") {
+        Ok(value) => value.unwrap_or_default(),
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let remove = match params.string_array("remove") {
+        Ok(value) => value.unwrap_or_default(),
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let out = match params.string("out") {
+        Ok(value) => value,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let rename = match rename_param(args) {
+        Ok(value) => value,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    if let Err(diagnostic) = params.reject_unknown(&["path", "add", "remove", "rename", "out"]) {
+        return Envelope::error(diagnostic);
+    }
+    if add.is_empty() && remove.is_empty() && rename.is_none() {
+        return Envelope::error(
+            Diagnostic::error(
+                codes::MCP_001,
+                "没有可执行的操作：`add` / `remove` / `rename` 至少给一个",
+            )
+            .with_hint("`{\"path\": \"m.ofn\", \"add\": [\"SubClassOf(:A :B)\"]}`"),
+        );
+    }
+
+    let (mut ontology, shown, text) = match read_ontology_text(sandbox, &path, false) {
+        Ok(triple) => triple,
+        Err(envelope) => return envelope,
+    };
+    // `add`/`remove` 的公理文本可以沿用**基文档里的前缀声明**（`Prefix(:=<…>)`）：
+    // 解析仍全部交给 `onto_owl::syntax`，这里只是把声明原样搬过去。
+    let prefixes = prefix_declarations(&text);
+
+    let mut ops: Vec<EditOp> = Vec::with_capacity(add.len() + remove.len() + 1);
+    for (index, source) in add.iter().enumerate() {
+        match parse_axiom(source, &prefixes, &format!("add[{index}]")) {
+            Ok(axiom) => ops.push(EditOp::Add(axiom)),
+            Err(diagnostics) => return Envelope::failure(diagnostics),
+        }
+    }
+    for (index, source) in remove.iter().enumerate() {
+        match parse_axiom(source, &prefixes, &format!("remove[{index}]")) {
+            Ok(axiom) => ops.push(EditOp::Remove(axiom)),
+            Err(diagnostics) => return Envelope::failure(diagnostics),
+        }
+    }
+    if let Some((old, new)) = rename {
+        ops.push(EditOp::Rename { old, new });
+    }
+
+    let report = match edit::apply_all(&mut ontology, &ops) {
+        Ok(report) => report,
+        Err(error) => return Envelope::error(error.into_diagnostic()),
+    };
+    let outcomes: Vec<Value> = report
+        .outcomes
+        .iter()
+        .map(|outcome| json!({ "changed": outcome.changed, "affected": outcome.affected }))
+        .collect();
+    let mut data = json!({
+        "path": shown,
+        "changed": report.changed,
+        "affected": report.affected,
+        "outcomes": outcomes,
+        "axioms": ontology.axioms.len(),
+    });
+
+    if let Some(out_rel) = out {
+        let text = match syntax::write_functional_string(&ontology) {
+            Ok(text) => text,
+            Err(diagnostics) => return Envelope::failure(diagnostics),
+        };
+        let bytes = text.into_bytes();
+        if bytes.len() > MAX_EXPORT_BYTES {
+            return Envelope::error(
+                Diagnostic::error(
+                    codes::LIMIT_001,
+                    format!("写出 {} 字节，超过上限 {MAX_EXPORT_BYTES} 字节", bytes.len()),
+                )
+                .with_hint("拆分本体后分次编辑"),
+            );
+        }
+        let target = match sandbox.output(&out_rel) {
+            Ok(path) => path,
+            Err(error) => return Envelope::error(error.into_diagnostic()),
+        };
+        if let Err(error) = atomic_write(&target, &bytes) {
+            return Envelope::error(error.into_diagnostic());
+        }
+        if let Some(object) = data.as_object_mut() {
+            object.insert("out".to_string(), json!(sandbox.display(&target)));
+            object.insert("bytes".to_string(), json!(bytes.len()));
+            object.insert("sha256".to_string(), json!(sha256::hex_digest(&bytes)));
+        }
+    }
+    Envelope::success(Some(data))
+}
+
+// ---------------------------------------------------------------------------
+// owl_diff
+// ---------------------------------------------------------------------------
+
+/// `owl_diff`：两份本体的**语义** diff（02 §19.8 末条、04 AC-32）。
+///
+/// `added` / `removed` 是**逻辑公理**桶（AC-32 的判据面，顺序由库固定）；注解断言与
+/// 本体级差异在 `annotations_added` / `annotations_removed` / `meta` 三个单独桶里，
+/// **不并进** `added`/`removed`（并进去就会把“没改逻辑”报成“改了”），也不丢。
+pub fn diff_ontologies(sandbox: &Sandbox, args: &Value) -> Envelope {
+    let params = match Params::new(args) {
+        Ok(params) => params,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let base = match params.required_string("base") {
+        Ok(value) => value,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    let ours = match params.required_string("ours") {
+        Ok(value) => value,
+        Err(diagnostic) => return Envelope::error(diagnostic),
+    };
+    if let Err(diagnostic) = params.reject_unknown(&["base", "ours"]) {
+        return Envelope::error(diagnostic);
+    }
+
+    // 两侧各自读入（不调 `diff_documents*`：那只能给一个 file 标签，err 会归错边）。
+    // `require_declared: false`：空白节点主体与未声明 IRI 是 check 的违规，不是读失败；
+    // 若在这里拦，“语义相同”的两份文档（一份用缩写一份用全 IRI）就永远比不了。
+    let (base_onto, base_shown, _) = match read_ontology_text(sandbox, &base, false) {
+        Ok(triple) => triple,
+        Err(envelope) => return envelope,
+    };
+    let (ours_onto, ours_shown, _) = match read_ontology_text(sandbox, &ours, false) {
+        Ok(triple) => triple,
+        Err(envelope) => return envelope,
+    };
+    let difference = diff::diff(&base_onto, &ours_onto);
+    let mut data = match serde_json::to_value(&difference) {
+        Ok(value) => value,
+        Err(error) => return Envelope::error(internal(error)),
+    };
+    if let Some(object) = data.as_object_mut() {
+        object.insert("base".to_string(), json!(base_shown));
+        object.insert("ours".to_string(), json!(ours_shown));
+        object.insert(
+            "total_changes".to_string(),
+            json!(difference.total_changes()),
+        );
+    }
+    Envelope::success(Some(data))
+}
+
+/// `rename` 参数：`{"old": "…", "new": "…"}`（03 §5 的单个 `rename`）。
+fn rename_param(args: &Value) -> Result<Option<(String, String)>, Diagnostic> {
+    let Some(value) = args.get("rename") else {
+        return Ok(None);
+    };
+    if value.is_null() {
+        return Ok(None);
+    }
+    let Some(object) = value.as_object() else {
+        return Err(Diagnostic::error(
+            codes::MCP_001,
+            "参数 `rename` 必须是 `{\"old\": …, \"new\": …}` 对象",
+        )
+        .with_hint("`{\"rename\": {\"old\": \"http://e/A\", \"new\": \"http://e/B\"}}`"));
+    };
+    for key in object.keys() {
+        if key != "old" && key != "new" {
+            return Err(Diagnostic::error(
+                codes::MCP_001,
+                format!("`rename` 的未知键 `{key}`"),
+            )
+            .with_hint("`rename` 只接受 `old` 与 `new`"));
+        }
+    }
+    let read = |key: &str| -> Result<String, Diagnostic> {
+        match object.get(key) {
+            Some(Value::String(text)) => Ok(text.clone()),
+            Some(other) => Err(Diagnostic::error(
+                codes::MCP_001,
+                format!("`rename.{key}` 必须是字符串，实际是 {}", kind_name(other)),
+            )),
+            None => Err(Diagnostic::error(
+                codes::MCP_001,
+                format!("`rename` 缺必填键 `{key}`"),
+            )
+            .with_hint("`rename` 的两个键 `old` / `new` 都是必填")),
+        }
+    };
+    let old = read("old")?;
+    let new = read("new")?;
+    Ok(Some((old, new)))
+}
+
+fn kind_name(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
+}
+
+/// 把**一条** Functional Syntax 公理文本解析成 [`Axiom`]。
+///
+/// 入口层不做语法分析：把公理包进一份最小文档（`Prefix(…)` 原样带上 + 一个临时本体 IRI）
+/// 再交给 `onto_owl::syntax`。判定、展开、诊断全部来自库函数（04 AC-30 同源）。
+///
+/// `label` 只进诊断的 `span.file`，便于用户定位是 `add[1]` 还是 `remove[0]` 写错了。
+fn parse_axiom(source: &str, prefixes: &[String], label: &str) -> Result<Axiom, Vec<Diagnostic>> {
+    let mut document = String::new();
+    for prefix in prefixes {
+        document.push_str(prefix.trim());
+        document.push('\n');
+    }
+    document.push_str("Ontology(<urn:onto:mcp:edit>\n");
+    document.push_str(source);
+    document.push_str("\n)\n");
+    let options = ReadOptions {
+        require_declared: false,
+    };
+    let parsed = syntax::read_functional_with_options(&document, label, &options)?;
+    if parsed.axioms.len() != 1 {
+        return Err(vec![Diagnostic::error(
+            codes::MCP_001,
+            format!(
+                "`{label}` 必须恰好是一条公理，解析出 {} 条",
+                parsed.axioms.len()
+            ),
+        )
+        .with_hint("一次只给一条，例如 `SubClassOf(<http://e/A> <http://e/B>)`")]);
+    }
+    Ok(parsed.axioms.into_iter().next().expect("长度已判为 1"))
+}
+
+/// 从源文档里取出 `Prefix(…)` 声明（原样文本，供 [`parse_axiom`] 用）。
+///
+/// 只是括号配平的**搬运**，不是语法分析：前缀是否合法、能不能展开，全部由库的解析器判。
+fn prefix_declarations(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut declarations = Vec::new();
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index..].starts_with(b"Prefix(") {
+            let start = index;
+            let mut depth = 0usize;
+            let mut cursor = index;
+            while cursor < bytes.len() {
+                match bytes[cursor] {
+                    b'(' => depth += 1,
+                    b')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            cursor += 1;
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+                cursor += 1;
+            }
+            if depth == 0 {
+                declarations.push(text[start..cursor].to_string());
+            }
+            index = cursor.max(index + 1);
+        } else {
+            index += 1;
+        }
+    }
+    declarations.sort();
+    declarations.dedup();
+    declarations
+}
+
+// ---------------------------------------------------------------------------
 // Ontology → OwlSignature（`onto-render` 的最小签名层）
 // ---------------------------------------------------------------------------
 
@@ -562,6 +897,16 @@ fn read_ontology(
     rel: &str,
     require_declared: bool,
 ) -> Result<(Ontology, String), Envelope> {
+    read_ontology_text(sandbox, rel, require_declared)
+        .map(|(ontology, shown, _)| (ontology, shown))
+}
+
+/// 同 [`read_ontology`]，但把源文本一并返回（`owl_edit` 要把它里的 `Prefix(…)` 带给解析器）。
+fn read_ontology_text(
+    sandbox: &Sandbox,
+    rel: &str,
+    require_declared: bool,
+) -> Result<(Ontology, String, String), Envelope> {
     let path = sandbox
         .input(rel)
         .map_err(|error| Envelope::error(error.into_diagnostic()))?;
@@ -591,7 +936,7 @@ fn read_ontology(
     })?;
     let options = ReadOptions { require_declared };
     match syntax::read_functional_with_options(&text, &shown, &options) {
-        Ok(ontology) => Ok((ontology, shown)),
+        Ok(ontology) => Ok((ontology, shown, text)),
         Err(diagnostics) => Err(Envelope::failure(diagnostics)),
     }
 }
