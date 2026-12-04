@@ -3,11 +3,11 @@
   "verdict": "FAIL",
   "title": "诊断码跨命令一致",
   "spec": "01 §七 AC-15；04 §三 AC-15；03 §4 码表；03 §8 spec --json；03 §2.3",
-  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "binary": "/Users/mac/本体论/onto-wt/acceptance/target/debug/onto",
   "steps": [
     {
       "id": "AC-15/S1 eval",
-      "cmd": "onto eval --json tests/fixtures/invalid/multi-code.onto",
+      "cmd": "onto --root target/acceptance/ac-15 eval --json work/multi-code.onto",
       "exit": 1,
       "status": "PASS",
       "spec": "eval --json 于 multi-code.onto：exit=1，同时报 REF-001 与 TYPE-001，无 PARSE 级联、无未知码",
@@ -41,7 +41,7 @@
     },
     {
       "id": "AC-15/S2 validate",
-      "cmd": "onto validate --json tests/fixtures/invalid/multi-code.onto",
+      "cmd": "onto --root target/acceptance/ac-15 validate --json work/multi-code.onto",
       "exit": 1,
       "status": "PASS",
       "spec": "validate --json 于同一文件：exit=1，报出**同一组**核心码（跨命令一致）",
@@ -75,7 +75,7 @@
     },
     {
       "id": "AC-15/S3 lint",
-      "cmd": "onto lint --json tests/fixtures/invalid/multi-code.onto",
+      "cmd": "onto --root target/acceptance/ac-15 lint --json work/multi-code.onto",
       "exit": 1,
       "status": "PASS",
       "spec": "lint --json 于同一文件：exit=1，报出**同一组**核心码（跨命令一致）",
@@ -109,7 +109,7 @@
     },
     {
       "id": "AC-15/S4 码表一致",
-      "cmd": "onto spec --json",
+      "cmd": "onto --root target/acceptance/ac-15 spec --json",
       "exit": 2,
       "status": "FAIL",
       "spec": "onto spec --json：exit=0，且必须列出前面三条命令**实际报出**的每一个码（03 §8：spec 是机读准绳 ⇒ 码表与实现一致）",

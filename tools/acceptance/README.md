@@ -59,6 +59,8 @@ tools/acceptance/
 期望出现/不出现的诊断码（`code_present` / `code_absent`）、以及结构性判定（`span.file/line/column`、
 `subject`、`hint`、环路径闭合、基数要求、跨命令码一致、sha256 不变、无临时文件）。
 
+`fixtures` 里的文件会被复制进 `<root>/work/`，所以 `argv` 只写 `{rel}/<文件名>`；写路径也用 `{rel}/…`。
+
 ## 关键判据口径（写给将来接手的人）
 
 - **退出码只认 03 §2.3 的语义。** `AC-01` 的 `exit: nonzero` 不是"非 0 就行"：
@@ -66,6 +68,30 @@ tools/acceptance/
 - **码表运行时从 03 §四 解析**，不手抄。解析到 0 条直接退出（空表会把任何码都判成已知码，是假绿）。
 - **AC-15 的"未知错误不伪装"** 实现为：任何 `diagnostics[].code` 必须在 03 §四 表内，且不得是
   `ONTO-INTERNAL-001`；"码表与实现一致"用 `onto spec --json`（03 §八：机读准绳）交叉。
+- **AC-04 只认机读尾缀**（裁决 15）：`ONTO-CYCLE-001` 的 `message` 必须以 `03 §3.2` 的
+  ` | path=<id> -> <id> -> … -> <id>` 结尾，检查器只按 `\ \|\ path=(.*)$` 提取后按 ` -> ` 切分，
+  **绝不解析自由文本**。缺尾缀 = `FAIL`（不是 NOT-RUN）：规格要求带，没带就是输出不合规。
 - **AC-07 不为凑 PASS 而替换判据**：导出两次字节一致是 AC-09 的确定性，不是同构；同构必须回读比对。
-- 所有命令在 fixture 的**临时副本**上跑（`tempfile.mkdtemp`），不改 `tests/fixtures/**`；
-  `ACCEPTANCE_KEEP_WORK=1` 可保留现场。
+  导出用 `--json` 调用（03 §1.1/§1.2 全局开关）：不带 `--json` 时输出是自由文本，就没法判码表。
+- 所有命令在 fixture 的**副本**上跑，不改 `tests/fixtures/**`；`ACCEPTANCE_KEEP_WORK=1` 可保留现场。
+
+### 工作根必须在 `--root` 之内（裁决 14）
+
+每条 AC 的工作根是 `target/acceptance/<ac>/`（在仓库内、被 `.gitignore` 覆盖），其下 `work/` 放 fixture 副本与全部输出：
+
+```
+target/acceptance/ac-11/          ← --root（显式传，每一条命令都带 --root）
+  work/snapshot-base.onto         ← fixture 副本（argv 写作 work/<名>，相对 --root）
+  work/snapshot.json              ← --out
+  .onto/                          ← CLI 自己的快照/事务状态，随 root 一起删掉
+```
+
+两条不可退让的点：
+
+1. **不用 `tempfile.mkdtemp()`**。它落在 `/var/folders/…`，`--out` 就在 `--root` 之外，会被沙箱按 AC-13
+   正确地报 `ONTO-SEC-001` —— 那是**取证路径非法**，不是实现有问题。沙箱不放宽，改的是取证方式。
+2. **不依赖 cwd 默认值**：`--root` 显式传给每一条命令（相对 REPO 传，verdict 里因此不出现本机绝对路径），
+   命令的 cwd 固定为 REPO，`argv` 里的路径一律用 `{rel}/<名>`（`{rel}` = `work`，相对 `--root`）。
+   `{work}` 只给检查器自己用（`os.path.isfile` 需要绝对路径）。
+
+附带收益：工作根固定且可预测 ⇒ 两次运行的报告与 `org/verdicts/*.json` **逐字节相同**（R4）。
