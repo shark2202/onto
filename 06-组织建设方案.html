@@ -651,10 +651,11 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>5</td><td>账本 <code>seq#18</code> 字段错位（type 里塞了整段消息、body 只剩 <code>[7]</code>）</td><td><strong>@monitor 首轮巡检</strong>（#84）</td><td>根因修复：<code>board_post</code> 加参数校验（type 封闭枚举 / channel 小写 / body 非空，拒绝时 rc=2 且不落盘），3 负例 1 正例实测；历史行不改写，只追加更正</td></tr>
     <tr><td>6</td><td>无 <code>from_canonical_bytes</code> ⇒ 快照读不回 Graph；同名方法遮蔽</td><td>@kernel-api 做 Q-11 时自己登记为遗留（#70）</td><td>裁决派 @graph / @tx-store（#76）</td></tr>
     <tr><td>7</td><td>06 所有权表引用 <code>crates/onto-export</code>，02 §17 从未登记</td><td>@lead 自查</td><td>补登 02 §17（<code>a84f207</code>）</td></tr>
+    <tr><td>8</td><td>W2g 首轮派工时漏了「成员把 worktree reset 到 main」→ 两个成员的基座停在各自旧分支，缺 W2c 的 <code>Schema.properties</code> / <code>Graph.assertions</code></td><td>@lead 自查（比对 <code>git branch --show-current</code> 与 <code>git log</code>），0 done 即 stop，未落任何提交</td><td>五个 worktree 全部 reset 后重发；并把 <code>git checkout -B w2g/&lt;成员&gt; main</code> 写进每个成员的 prompt（自愈式，不靠人记）</td></tr>
   </tbody>
 </table>
 
-<p class="dim">规律：<strong>7 条里有 6 条是成员或门禁抓到的，只有 1 条是我抓到的。</strong>
+<p class="dim">规律：<strong>8 条里有 6 条是成员或门禁抓到的，只有 2 条是我抓到的</strong>（#7 文档欠账、#8 worktree 基座过期）。
 这不是谦虚，是结构使然——协调者不在实现现场，现场的矛盾只能由现场的人上板。
 所以"成员有权上板报矛盾、且不会被当作不听话"是这个组织最贵的一条资产。</p>
 
