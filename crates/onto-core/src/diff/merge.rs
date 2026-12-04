@@ -17,6 +17,10 @@
 //!
 //! 冲突的两份形态：结构化（[`Conflict`]）与诊断（[`Conflict::to_diagnostic`]，
 //! 码固定 `ONTO-CONFLICT-001`，带 `subject` / 三方值 / 机读尾缀）。下游应读结构化字段。
+//!
+//! 冲突对象自带机读位置 [`Conflict::path`]（`entity:pv:Station/ST-1`，字段级再接
+//! `/properties.capacity`）。03 §2.2 只写了 `--json`／`--summary`，没有规定冲突位置字段；
+//! 没有它，「哪一处冲突」只能解析 message——那正是 03 §3.2 裁决 15 禁止的做法。
 
 use serde_json::{json, Map, Value};
 
@@ -40,10 +44,24 @@ pub struct Conflict {
 }
 
 impl Conflict {
+    /// 机读冲突位置：记录级 `<组>:<稳定 ID>`（如 `entity:pv:Station/ST-1`），
+    /// 字段级再接 `/<点分字段>`（如 `entity:pv:Device/D1/properties.capacity`）。
+    ///
+    /// 与诊断文本无关：判据读这个字段，不解析 message（03 §3.2 裁决 15）。
+    pub fn path(&self) -> String {
+        let head = format!("{}:{}", self.group.as_str(), self.id);
+        if self.field.is_empty() {
+            head
+        } else {
+            format!("{head}/{}", self.field)
+        }
+    }
+
     /// 结构形态（判据应读这个，不解析诊断文本）。
     pub fn to_json(&self) -> Value {
         json!({
             "code": codes::CONFLICT_001,
+            "path": self.path(),
             "group": self.group.as_str(),
             "id": self.id,
             "field": self.field,
