@@ -424,6 +424,11 @@ fn merge_same_field_conflict_reports_conflict_001() {
     assert_eq!(json["conflicts"][0]["base"], json!(100.0));
     assert_eq!(json["conflicts"][0]["ours"], json!(120.0));
     assert_eq!(json["conflicts"][0]["theirs"], json!(150.0));
+    // 机读位置（03 §2.2 未规定，brief #230 要求）：组 + 稳定 ID + 字段。
+    assert_eq!(
+        json["conflicts"][0]["path"],
+        "entity:pv:Device/D1/properties.capacity"
+    );
 
     // 诊断形态：码 + subject + 机读尾缀（三方值可机读）。
     let diagnostics = outcome.diagnostics();
@@ -442,6 +447,86 @@ fn merge_same_field_conflict_reports_conflict_001() {
         .hint
         .as_deref()
         .is_some_and(|hint| hint.contains("不自动选择赢家")));
+}
+
+// ---------------------------------------------------------------------------
+// 用例 8b：AC-10 —— 冲突对象的四字段齐（path/base/ours/theirs 均非空、可机读）
+// ---------------------------------------------------------------------------
+#[test]
+fn merge_conflict_object_carries_path_and_three_values() {
+    // (1) 字段级冲突（AC-10 的 fixtures/merge/{base,ours,theirs} 形态）：
+    //     path 必须是非空字符串（位置机读）；base/ours/theirs 必须真给值（非缺键、非 null）。
+    //     值的 JSON 类型跟随模型本身（字符串属性 ⇒ 字符串；数值属性 ⇒ 数值），
+    //     本模块不把数值类型化成文本，否则下游就不能按类型比较了。
+    let out = merge3(&base(), &ours(), &theirs()).unwrap();
+    let json = out.conflicts_json();
+    let item = &json["conflicts"][0];
+    let path = item["path"]
+        .as_str()
+        .unwrap_or_else(|| panic!("conflicts[0].path 必须是非空字符串：{item}"));
+    assert!(!path.trim().is_empty(), "conflicts[0].path 不得为空：{item}");
+    for key in ["base", "ours", "theirs"] {
+        assert!(
+            item.get(key).is_some_and(|value| !value.is_null()),
+            "conflicts[0].{key} 必须真给值（不得缺键/空）：{item}"
+        );
+    }
+    assert_eq!(item["base"], json!(100.0));
+    assert_eq!(item["ours"], json!(120.0));
+    assert_eq!(item["theirs"], json!(150.0));
+    assert_eq!(item["path"], "entity:pv:Device/D1/properties.capacity");
+
+    // (2) 记录级冲突（删/改交叉，field 为空）：path 仍非空，且不带 `/<字段>`。
+    let ours_side = graph_of(
+        schema(),
+        vec![
+            station("ST1", "ST-001", "海翼光伏"),
+            device("D1", "INV-001", "pv:Station/ST1", 100.0),
+        ],
+        vec![located_at("pv:located_at/1", "pv:Device/D1", "pv:Station/ST1")],
+        vec![json!({"subject": "pv:Device/D1", "predicate": "capacity", "value": 100.0})],
+    );
+    let theirs_side = graph_of(
+        schema(),
+        vec![
+            station("ST1", "ST-001", "海翼光伏"),
+            device("D1", "INV-001", "pv:Station/ST1", 100.0),
+            alarm("A1", "AL-001", 3),
+        ],
+        vec![
+            located_at("pv:located_at/1", "pv:Device/D1", "pv:Station/ST1"),
+            raises("pv:raises/1", "pv:Device/D1", "pv:Alarm/A1"),
+        ],
+        vec![json!({"subject": "pv:Device/D1", "predicate": "capacity", "value": 100.0})],
+    );
+    let out = merge3(&base(), &ours_side, &theirs_side).unwrap();
+    let json = out.conflicts_json();
+    let record_level = json["conflicts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|conflict| conflict["id"] == "pv:Alarm/A1")
+        .expect("删/改交叉必须报 pv:Alarm/A1 的冲突");
+    assert_eq!(record_level["field"], "");
+    assert_eq!(record_level["path"], "entity:pv:Alarm/A1");
+
+    // (3) 每条冲突的 path 唯一（path 是位置，不是种类）：重复即说明两处冲突无法区分。
+    let paths: Vec<String> = out
+        .conflicts
+        .iter()
+        .map(|conflict| conflict.path())
+        .collect();
+    let mut sorted = paths.clone();
+    sorted.sort_unstable();
+    sorted.dedup();
+    assert_eq!(sorted.len(), paths.len(), "冲突 path 必须两两不同：{paths:?}");
+
+    // (4) 确定性：同一个 merge3 跑两次，冲突 JSON 逐字节相同。
+    let again = merge3(&base(), &ours_side, &theirs_side).unwrap();
+    assert_eq!(
+        serde_json::to_string(&json).unwrap(),
+        serde_json::to_string(&again.conflicts_json()).unwrap()
+    );
 }
 
 // ---------------------------------------------------------------------------
