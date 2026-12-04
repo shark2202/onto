@@ -18,7 +18,7 @@ STEPS = [
         "spec": "validate --json 于一对一关系出现两个目标/两个源：exit=1、ONTO-CARD-001、"
                 "subject 指向冲突实例、诊断写明基数要求（n..m）",
         "fixtures": ["tests/fixtures/invalid/cardinality.onto"],
-        "argv": ["validate", "--json", "tests/fixtures/invalid/cardinality.onto"],
+        "argv": ["validate", "--json", "{rel}/cardinality.onto"],
         "exit": "eq:1",
         "checks": [
             ("code_present", "ONTO-CARD-001"),

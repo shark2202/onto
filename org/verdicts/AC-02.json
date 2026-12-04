@@ -7,7 +7,7 @@
   "steps": [
     {
       "id": "AC-02/S1",
-      "cmd": "onto validate --json tests/fixtures/invalid/dangling-ref.onto",
+      "cmd": "onto --root target/acceptance/ac-02 validate --json work/dangling-ref.onto",
       "exit": 1,
       "status": "PASS",
       "spec": "validate --json 于 D1 指向不存在的 ST9：exit=1、ONTO-REF-001、subject 指向源实体 D1、span 指向源位置、hint 给出修复方向、message 含缺失目标 ST9",

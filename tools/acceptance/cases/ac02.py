@@ -19,7 +19,7 @@ STEPS = [
         "spec": "validate --json 于 D1 指向不存在的 ST9：exit=1、ONTO-REF-001、"
                 "subject 指向源实体 D1、span 指向源位置、hint 给出修复方向、message 含缺失目标 ST9",
         "fixtures": ["tests/fixtures/invalid/dangling-ref.onto"],
-        "argv": ["validate", "--json", "tests/fixtures/invalid/dangling-ref.onto"],
+        "argv": ["validate", "--json", "{rel}/dangling-ref.onto"],
         "exit": "eq:1",
         "checks": [
             ("code_present", "ONTO-REF-001"),

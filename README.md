@@ -65,7 +65,25 @@ ERKE 是方法，`onto` 是工具。ERKE 里的本体、规则、证据、冲突
 
 ## 八、当前状态
 
-需求与设计草案 v0.1。尚未实现。验收判据已经写成可通过或不通过的条目，实现完成后由独立检查器验收；在检查器给出 PASS 之前，不把任何实现声明为完成。
+需求与设计 v0.1 已落地为可运行实现（P0 进行中）。验收判据已经写成可通过或不通过的条目，由独立检查器 `tools/acceptance/` 判定；**在检查器给出 PASS 之前，不把任何实现声明为完成**。
+
+| 项 | 现状 |
+|---|---|
+| crate | `onto-core`（schema / graph / version / store / tx / constraints / evidence / diagnostics）、`onto-lang`（lexer / parser / resolver / typecheck / lower）、`onto-export`（jsonld）、`onto-cli`（eval / validate / lint / tx / export）。`onto-render`、`onto-mcp` 仍是桩，属 P1 |
+| 规模 | 58 个 `.rs`；`cargo test --workspace` = **116 passed / 0 failed** |
+| 独立验收 | `bash tools/acceptance/run.sh` → 当前 **PASS=3 / FAIL=5 / NOT-RUN=0**（P0 八条 AC） |
+| P0 结论 | **未通过**。已 PASS：AC-01 解析错误定位、AC-02 悬空引用、AC-03 基数冲突；未过：AC-04 环路径机读形状、AC-05 断言缺证据、AC-07 JSON-LD 同构回读、AC-11 事务回滚取证、AC-15 码表一致（S4 依赖 `onto spec`） |
+| 已知有损 | 见 `05` Q-11～Q-14。`ONTO-LINT-008` 会对每个源文件命中至少一次（v1 表达不了的构造），因此本项目**只承诺"零 error"，不承诺"零诊断"** |
+
+复跑：
+
+```bash
+cargo build --workspace
+bash tools/acceptance/run.sh               # 八条 AC 的三态
+bash tools/acceptance/run.sh --case AC-01  # 单条
+```
+
+组织与协作记录：[06-组织建设方案.html](06-组织建设方案.html)、看板 `org/board.jsonl`、进度叙述 `org/narrative.md`。
 
 ## 九、许可与依赖
 

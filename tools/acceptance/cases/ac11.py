@@ -24,9 +24,7 @@ STEPS = [
         "id": "AC-11/S1 基线快照",
         "spec": "eval --out 于合法的 snapshot-base.onto：exit=0，产出快照文件，记录基线 sha256",
         "fixtures": ["tests/fixtures/tx/snapshot-base.onto"],
-        "stage": ["tests/fixtures/tx/snapshot-base.onto", "tests/fixtures/tx/illegal-write.onto"],
-        "cwd": "work",
-        "argv": ["eval", "--json", "--out", "{work}/snapshot.json", "snapshot-base.onto"],
+        "argv": ["eval", "--json", "--out", "{rel}/snapshot.json", "{rel}/snapshot-base.onto"],
         "exit": "eq:0",
         "track": "{work}/snapshot.json",
         "checks": [
@@ -38,7 +36,6 @@ STEPS = [
     {
         "id": "AC-11/S2 开启事务",
         "spec": "tx begin --json：exit=0；若返回事务标识则捕获（03 §2.2 支持 --id）",
-        "cwd": "work",
         "argv": ["tx", "begin", "--json"],
         "exit": "eq:0",
         "capture": {"tx_id": ["data.tx_id", "data.id", "tx_id"]},
@@ -50,8 +47,8 @@ STEPS = [
         "id": "AC-11/S3 写入非法数据被拒（崩溃点）",
         "spec": "在事务中写 illegal-write.onto：exit 非 0、报 KEY-001 或 REF-001、"
                 "且**失败不落盘**（快照 sha256 仍等于基线）—— 01 R-10 语义",
-        "cwd": "work",
-        "argv": ["eval", "--json", "--out", "{work}/snapshot.json", "illegal-write.onto"],
+        "fixtures": ["tests/fixtures/tx/illegal-write.onto"],
+        "argv": ["eval", "--json", "--out", "{rel}/snapshot.json", "{rel}/illegal-write.onto"],
         "exit": "nonzero",
         "track": "{work}/snapshot.json",
         "checks": [
@@ -64,7 +61,6 @@ STEPS = [
     {
         "id": "AC-11/S4 回滚",
         "spec": "tx rollback [--id <tx>] --json：exit=0",
-        "cwd": "work",
         "argv": ["tx", "rollback", "--json",
                  {"pair_if": "tx_id", "then": ["--id", "{tx_id}"], "else": []}],
         "exit": "eq:0",
@@ -76,8 +72,7 @@ STEPS = [
         "id": "AC-11/S5 回滚后核对",
         "spec": "回滚后：快照 sha256 与基线一致（04 AC-11 第一句）、无临时/锁文件残留（第二句）、"
                 "基线可重放（崩溃后快照可用）",
-        "cwd": "work",
-        "argv": ["eval", "--json", "--out", "{work}/replay.json", "snapshot-base.onto"],
+        "argv": ["eval", "--json", "--out", "{rel}/replay.json", "{rel}/snapshot-base.onto"],
         "exit": "eq:0",
         "track": "{work}/snapshot.json",
         "checks": [

@@ -18,7 +18,7 @@ STEPS = [
         "spec": "eval --json 于含语法错误的模型：exit 非 0（error 级诊断 ⇒ 03 §2.3 的 1）、"
                 "ONTO-PARSE-001、span.file/line/column 均给出",
         "fixtures": ["tests/fixtures/invalid/parse-error.onto"],
-        "argv": ["eval", "--json", "tests/fixtures/invalid/parse-error.onto"],
+        "argv": ["eval", "--json", "{rel}/parse-error.onto"],
         "exit": "nonzero",
         "checks": [
             ("code_present", "ONTO-PARSE-001"),

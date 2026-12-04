@@ -20,12 +20,15 @@ import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import traceback
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 CASES_DIR = os.path.join(REPO, "tools", "acceptance", "cases")
 VERDICTS_DIR = os.path.join(REPO, "org", "verdicts")
+# 每条 AC 一个工作根（裁决 14）：**必须落在 --root 之内**，且 --root 显式传入，不依赖 cwd 默认值。
+# 之所以不能建在 /var/folders/…（tempfile.mkdtemp）：那样 --out 就在 root 之外，会被沙箱按 AC-13
+# 正确地报 ONTO-SEC-001 —— 那是取证路径非法，不是实现有问题。沙箱不放宽，改的是取证方式。
+WORK_BASE_REL = os.path.join("target", "acceptance")
 SPEC_03 = os.path.join(REPO, "03-接口与命令.md")
 SPEC_04 = os.path.join(REPO, "04-验收与测试.md")
 CMD_TIMEOUT = 60
@@ -226,19 +229,63 @@ def chk_diag_count_at_least(ctx, step, rec, n):
     return len(ds) >= n, "diagnostics 条数=%d（要求 >=%d）" % (len(ds), n)
 
 
+# 03 §3.2 机读尾缀（裁决 15）：` | path=<id> -> <id> -> ... -> <id>`。
+# 下游只允许按 `\ \|\ path=(.*)$` 提取，再按 ` -> ` 切分；**不得解析 message 的自由文本部分**。
+CYCLE_PATH_SUFFIX = re.compile(r"\s\|\s*path=(.*)\Z", re.S)
+
+
 def chk_cycle_path_closed(ctx, step, rec, code):
-    """04 AC-04：输出完整环路径，顺序稳定。仅认 message 里的 A -> B -> ... -> A 闭合链。"""
+    """04 AC-04：输出完整环路径（首尾闭合），顺序稳定。
+
+    只认 03 §3.2 的机读尾缀；缺尾缀 = FAIL（不是"没测到"）。绝不解析 message 的自由文本，
+    否则话术一改判据就翻车（裁决 15 的原始事故：把"关系 … 但出现环 pv:Device/INV-001"当作路径首段）。
+    """
     if rec.envelope is None:
         return False, "无法判定：%s" % rec.parse_note
     d = diag_by_code(rec.envelope, code)
     if d is None:
         return False, "诊断 %s 未出现，无环路径可查" % code
     msg = d.get("message") or ""
-    parts = [p.strip() for p in re.split(r"\s*(?:->|→)\s*", msg)]
+    m = CYCLE_PATH_SUFFIX.search(msg)
+    if not m:
+        return False, ("message 缺 03 §3.2 机读尾缀 ' | path=<id> -> ... -> <id>'"
+                       "（不解析自由文本）: %r" % msg)
+    seg = (m.group(1) or "").strip()
+    parts = [p.strip() for p in seg.split("->")]
     if len(parts) < 3:
-        return False, "message 未给出环路径（仅 %d 段）: %r" % (len(parts), msg)
+        return False, "尾缀路径段数 %d < 3，不是环: %r" % (len(parts), seg)
+    if any(not p for p in parts):
+        return False, "尾缀路径含空段: %r" % seg
     closed = parts[0] == parts[-1]
-    return closed, "环路径 %d 段，首尾%s: %r" % (len(parts), "闭合" if closed else "不闭合", msg)
+    return closed, "尾缀环路径 %d 段，首尾%s: %r" % (len(parts), "闭合" if closed else "不闭合", seg)
+
+
+def chk_span_line_at_decl(ctx, step, rec, code, marker):
+    """03 §3.2：span 指到出问题的位置。这里核 harder 的一层：span.line 那一行，在被测文件原文里
+    必须含 marker（如 ac05 的 `assert`）。读的是**数据**（fixture 原文），不是实现源码。
+    看板裁决 18：这才是 AC-05 的真实严格度（而不是「subject 含断言名 A1」）。
+    """
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    d = diag_by_code(rec.envelope, code)
+    if d is None:
+        return False, "诊断 %s 未出现" % code
+    fx = (step.get("fixtures") or [None])[0]
+    if not fx:
+        return False, "用例未声明 fixtures，无法核对断言行（拒绝空判）"
+    path = os.path.join(REPO, fx)
+    try:
+        lines = open(path, encoding="utf-8").read().splitlines()
+    except OSError as e:
+        return False, "读 fixture 失败: %s" % e
+    line = (d.get("span") or {}).get("line")
+    if not isinstance(line, int) or isinstance(line, bool):
+        return False, "span.line 不是整数: %r" % (line,)
+    if not 1 <= line <= len(lines):
+        return False, "span.line=%d 超出 %s 的行数 %d" % (line, fx, len(lines))
+    text = lines[line - 1]
+    ok = marker in text
+    return ok, "span.line=%d 指向 %r（要求该行含 %r）" % (line, text.strip(), marker)
 
 
 def chk_cardinality_stated(ctx, step, rec, code):
@@ -329,8 +376,10 @@ def chk_sha_recorded(ctx, step, rec, key):
 
 
 def chk_no_temp_files(ctx, step, rec):
+    # 扫 **--root 全域**（含 work/ 与 CLI 自己建的 .onto/），不是只扫 work/：
+    # 只扫 work/ 会漏掉 root/.onto/ 下的锁与事务状态，那是把判据改松。
     junk = []
-    for root, _dirs, files in os.walk(ctx.work):
+    for root, _dirs, files in os.walk(ctx.root):
         for f in files:
             if f.endswith((".tmp", ".lock", ".partial", "~")) or f.startswith(".~"):
                 junk.append(os.path.join(root, f))
@@ -357,6 +406,7 @@ CHECKS = {
     "diag_field": chk_diag_field,
     "diag_count_at_least": chk_diag_count_at_least,
     "cycle_path_closed": chk_cycle_path_closed,
+    "span_line_at_decl": chk_span_line_at_decl,
     "cardinality_stated": chk_cardinality_stated,
     "subject_contains": chk_subject_contains,
     "codes_subset_of": chk_codes_subset_of,
@@ -377,7 +427,10 @@ class Ctx(object):
         self.binary = binary
         self.spec_codes = spec_codes
         self.selftest = selftest
-        self.work = None
+        self.root = None       # 绝对：<REPO>/target/acceptance/<ac>（--root 的目标）
+        self.root_rel = None   # 相对 REPO：target/acceptance/<ac>（argv 里显式传 --root 用）
+        self.work = None       # 绝对：<root>/work（fixture 副本与输出都住这里）
+        self.work_rel = None   # 相对 root：work（argv 里可移植的相对路径前缀）
         self.captures = {}
         self.sha = {}
         self.emitted_codes = []
@@ -386,7 +439,10 @@ class Ctx(object):
     def expand(self, s):
         if not isinstance(s, str):
             return s
-        out = s.replace("{work}", self.work or "").replace("{repo}", REPO)
+        out = (s.replace("{work}", self.work or "")
+                .replace("{rel}", self.work_rel or "")
+                .replace("{root}", self.root or "")
+                .replace("{repo}", REPO))
         for k, v in self.captures.items():
             out = out.replace("{%s}" % k, v)
         return out
@@ -417,7 +473,9 @@ def execute_step(ctx, step, rerun=False):
             raise NotRun("fixture 缺失: %s（tests/fixtures/** 属 @fixtures，不归检查器）" % fx)
     if step.get("needs_cmd") and not ctx.cmd_available(step["needs_cmd"]):
         raise NotRun("命令面不支持：%s（03 §2.1 未见入口）" % step["needs_cmd"])
-    argv = resolve_argv(ctx, step)
+    # 裁决 14：--root 显式传入（03 §1.1 全局参数），绝不让"cwd 默认值"参与判定。
+    # 用相对 REPO 的形式传，verdict 里就不会出现本机绝对路径（R4 跨机器可比）。
+    argv = ["--root", ctx.root_rel] + resolve_argv(ctx, step)
     cwd = ctx.work if step.get("cwd") == "work" else os.path.join(REPO, step.get("cwd") or ".")
     rec = run_cmd(ctx.binary, argv, cwd)
     if looks_unsupported(rec):
@@ -453,7 +511,14 @@ def run_case(mod, ctx):
     ac = mod.AC
     result = {"ac": ac, "title": getattr(mod, "TITLE", ""), "spec": getattr(mod, "SPEC", ""),
               "fixtures": [], "steps": [], "verdict": PASS}
-    ctx.work = tempfile.mkdtemp(prefix="ac-%s-" % ac.lower())
+    # 工作根建在 --root 之内：target/acceptance/<ac>/，下分 work/ 存 fixture 副本与输出。
+    # 命令的 cwd 固定为 REPO，路径一律相对 --root 解析（03 §1.1「所有相对路径以此为基准」）。
+    ctx.root_rel = os.path.join(WORK_BASE_REL, ac.lower())
+    ctx.root = os.path.join(REPO, ctx.root_rel)
+    ctx.work_rel = "work"
+    ctx.work = os.path.join(ctx.root, ctx.work_rel)
+    shutil.rmtree(ctx.root, ignore_errors=True)
+    os.makedirs(ctx.work)
     verdicts = []
     try:
         for step in mod.STEPS:
@@ -464,9 +529,12 @@ def run_case(mod, ctx):
                     sres["fixtures"] = step.get("fixtures", [])
                     if not os.path.isfile(os.path.join(REPO, fx)):
                         raise NotRun("fixture 缺失: %s" % fx)
-                for src in step.get("stage", []):
+                for src in step.get("fixtures", []) + step.get("stage", []):
+                    # fixture 副本落进 work/：argv 只写 work/<名>（相对 --root），不写仓库内路径，
+                    # 这样 CLI 的写入全部落在 work/ 里（含 .onto/），跑完随 root 一起删掉。
                     dst = os.path.join(ctx.work, os.path.basename(src))
-                    shutil.copy(os.path.join(REPO, src), dst)
+                    if not os.path.exists(dst):
+                        shutil.copy(os.path.join(REPO, src), dst)
                 rec = execute_step(ctx, step)
                 sres["cmd"] = rec.cmd_str()
                 sres["exit"] = rec.exit
@@ -504,7 +572,7 @@ def run_case(mod, ctx):
             result["steps"].append(sres)
     finally:
         if not os.environ.get("ACCEPTANCE_KEEP_WORK"):
-            shutil.rmtree(ctx.work, ignore_errors=True)
+            shutil.rmtree(ctx.root, ignore_errors=True)
     if FAIL in verdicts:
         result["verdict"] = FAIL
     elif NOTRUN in verdicts:
