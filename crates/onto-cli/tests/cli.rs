@@ -1154,7 +1154,7 @@ fn run_mcp(root: &Path, stdin: &str) -> (i32, String) {
 }
 
 #[test]
-fn p1_mcp_proxy_exposes_five_tools_within_schema_budget() {
+fn p1_mcp_proxy_exposes_all_tools_within_schema_budget() {
     let root = p1_root("p1-mcp");
     let frames = concat!(
         r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"cli-test","version":"0"}}}"#,
@@ -1173,7 +1173,16 @@ fn p1_mcp_proxy_exposes_five_tools_within_schema_budget() {
 
     let tools = responses[1]["result"]["tools"].as_array().expect("tools 必须是数组");
     let names: Vec<&str> = tools.iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, vec!["eval", "inspect", "tx", "query", "export"], "工具面固定五个（03 §5）");
+    // 03 §5：原有五工具 + OWL 七工具 = 12。当前实现 10 个 —— owl_edit / owl_diff
+    // （R-18 编辑面）尚未接线，缺口以断言形式留在代码里，不靠注释口头交代。
+    assert_eq!(
+        names,
+        vec![
+            "eval", "inspect", "tx", "query", "export",
+            "owl_import", "owl_export", "owl_check", "owl_profile", "owl_render",
+        ],
+        "MCP 工具面（03 §5）：当前 10 个，缺 owl_edit / owl_diff"
+    );
     let tokens = responses[0]["result"]["_meta"]["schema_tokens"].as_u64().unwrap();
     assert!(tokens <= 1500, "schema 预算 ≤1500 tokens（03 §5.6），实际 {tokens}");
     let _ = fs::remove_dir_all(&root);
