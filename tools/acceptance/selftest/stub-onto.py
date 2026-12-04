@@ -38,6 +38,43 @@ STUB_COUNTS = {
 DEFAULT_COUNTS = {"entities": 1, "relations": 0, "types": 1, "properties": 1, "assertions": 0}
 
 
+# ── 罐头 DDL（AC-08 用）
+# 一份**正确的** DDL 与两份**错的** DDL，用来证明 sql_ddl_safe 既会绿也会红。
+# 正确版的关键：恶意表名里的内部双引号按 SQL 规范双写成 `""`，于是整串被存成一个标识符。
+STUB_DDL_SQL = (
+    'CREATE TABLE "inj:Order" (\n"id" TEXT PRIMARY KEY,\n"order_no" TEXT,\n"table" TEXT\n);\n'
+    'CREATE TABLE "inj:Select" (\n"id" TEXT PRIMARY KEY,\n"from" TEXT,\n"where" TEXT\n);\n'
+)
+_DL_HEAD = 'CREATE TABLE "injld:Evil""';   # 正确转义的前半段：内部 " 双写为 ""
+_DL_TAIL = '" (\n"id" TEXT PRIMARY KEY,\n"col" TEXT\n);\n'
+STUB_DDL_LD_OTHER = (
+    'CREATE TABLE "injld:Hostile""Q" (\n"id" TEXT PRIMARY KEY,\n"Q""col" TEXT\n);\n'
+    'CREATE TABLE "injld:Hostile--C" (\n"id" TEXT PRIMARY KEY,\n"C--col" TEXT\n);\n'
+    'CREATE TABLE "injld:Hostile;S" (\n"id" TEXT PRIMARY KEY,\n"S;col" TEXT\n);\n'
+    'CREATE TABLE "injld:Hostile\\B" (\n"id" TEXT PRIMARY KEY,\n"B\\col" TEXT\n);\n'
+)
+
+
+def sql_ddl_for(path):
+    """按 fixture 名分发罐头 DDL；环境变量切换两种**错**的 DDL：
+      · ONTO_STUB_SQL_INJECT=1    ⇒ 引号提前闭合，注入真的被执行（表 pwned 出现）
+      · ONTO_STUB_SQL_TRUNCATE=1  ⇒ 恶意名被截断（复现「用正则切标识符」那一类缺陷：
+                                    表数对得上、注入表不存在，但整串名字找不回来）
+    """
+    name = os.path.basename(path or "")
+    if "ld-hostile" not in name:
+        return STUB_DDL_SQL
+    if os.environ.get("ONTO_STUB_SQL_INJECT"):
+        # 引号提前闭合：恶意名被截成 injld:Evil，后面的 CREATE TABLE pwned(x) 真的被执行。
+        # 两条都是**合法**语句，所以红的是 ③ 注入 / ② 表数量，而不是 ① 语法错误。
+        return ('CREATE TABLE "injld:Evil"(x);\nCREATE TABLE pwned(x);\n'
+                + STUB_DDL_LD_OTHER)
+    if os.environ.get("ONTO_STUB_SQL_TRUNCATE"):
+        return ('CREATE TABLE "injld:Evil" (\n"id" TEXT PRIMARY KEY,\n"col" TEXT\n);\n'
+                + STUB_DDL_LD_OTHER)
+    return _DL_HEAD + '; CREATE TABLE pwned(x); --' + _DL_TAIL + STUB_DDL_LD_OTHER
+
+
 def counts_for(path):
     """按 fixture 名分发。`.jsonld` = 回读侧：默认与源相同（正确往返）；
     ONTO_STUB_LOSSY=1 时故意让 properties/assertions 归零 —— 复现「导出静默丢属性定义与断言」
@@ -271,6 +308,21 @@ def main(argv):
         print(json.dumps({"codes": CODES}, ensure_ascii=False))
         return 0
     if verb == "export":
+        fmt = "jsonld"
+        for i, a in enumerate(argv):
+            if a == "--format" and i + 1 < len(argv):
+                fmt = argv[i + 1]
+        if fmt == "sql":
+            # AC-08 自证：DDL 是**结构化产物**，替身只负责证明「数据库当裁判」的判据会绿也会红。
+            if out:
+                dst = under_root(out)
+                d = os.path.dirname(dst)
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as f:
+                    f.write(sql_ddl_for(path))
+            print(json.dumps(env([]), ensure_ascii=False) if json_mode else "exported")
+            return 0
         if out:
             with open(under_root(out), "w", encoding="utf-8") as f:
                 json.dump({"@context": {}, "@graph": []}, f)

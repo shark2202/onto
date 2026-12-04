@@ -127,9 +127,32 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ⑰ P1 控制组：替身产出**正确转义**的恶意标识符 DDL ⇒ AC-08 必须 PASS"
+run_case "AC-08 控制组" "PASS=1" --case AC-08
+
+echo "== ⑱ P1 变红：引号提前闭合、注入真被执行 ⇒ AC-08 必须 FAIL 且点名「注入被执行」"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_SQL_INJECT=1 python3 "${acc}/check.py" --case AC-08 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "注入被执行" <<<"${outp}"; then
+  echo "  ok   注入被执行 ⇒ FAIL=1 exit=1（报「注入被执行」）"
+else
+  echo "  RED  注入被执行时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ⑲ P1 变红：恶意名被截断（表数对得上、无注入表）⇒ AC-08 必须 FAIL 且点名「整串标识符」"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_SQL_TRUNCATE=1 python3 "${acc}/check.py" --case AC-08 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "整串标识符 红" <<<"${outp}"; then
+  echo "  ok   标识符被截断 ⇒ FAIL=1 exit=1（报「④ 整串标识符 红」）"
+else
+  echo "  RED  标识符被截断时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 六工具 + SQL 注入/标识符截断），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"
