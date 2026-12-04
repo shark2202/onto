@@ -398,6 +398,176 @@ def chk_spec_contains_codes(ctx, step, rec):
     return True, "spec 列出实现实际报出的 %d 个码" % len(set(ctx.emitted_codes))
 
 
+# ─────────────────── AC-07 同构：五类计数 + 04 §3.2 的四项 ───────────────────
+#
+# 五类比对面（brief #174 点名）：entities / relations / types / properties / assertions。
+# 常量写死在这里，`counts_five` / `counts_equal` 都按它遍历 —— 谁也别想「从比对里删一项」
+# 而不改这个常量（改常量会同时改掉两条断言与它们的报错文案，评审看得见）。
+RT_COUNT_KEYS = ("entities", "relations", "types", "properties", "assertions")
+
+
+def _is_int(v):
+    return isinstance(v, int) and not isinstance(v, bool)
+
+
+def _short(s, n=160):
+    s = str(s)
+    return s if len(s) <= n else s[:n] + "…"
+
+
+def _counts_of(ctx, cap):
+    """从 capture_json 取一份五类计数。缺项/非整数 ⇒ (None, 理由)，绝不当 0 处理。"""
+    v = ctx.captures.get(cap)
+    if not isinstance(v, dict):
+        return None, "未捕获到 %s（应是 eval --json 的 data.counts，实际 %r）" % (cap, v)
+    miss = [k for k in RT_COUNT_KEYS if k not in v]
+    if miss:
+        return None, "%s 缺五类计数中的 %s（实际键=%s）—— 缺项无从判定，不按 0 处理" % (
+            cap, miss, sorted(v))
+    bad = [k for k in RT_COUNT_KEYS if not _is_int(v[k])]
+    if bad:
+        return None, "%s 的 %s 不是整数" % (cap, bad)
+    return dict((k, v[k]) for k in RT_COUNT_KEYS), None
+
+
+def chk_counts_five(ctx, step, rec, cap):
+    """五类计数必须齐全且为整数（缺一类 = 不可判定 ⇒ 红，不许静默跳过）。"""
+    counts, err = _counts_of(ctx, cap)
+    if counts is None:
+        return False, err
+    return True, "五类齐全: " + ", ".join("%s=%d" % (k, counts[k]) for k in RT_COUNT_KEYS)
+
+
+def chk_counts_equal(ctx, step, rec, cap_a, cap_b, nonzero=""):
+    """brief #174：五类计数逐项相等，**一项都不许从比对里删**。
+
+    `nonzero` = 本样本必须真带内容的类别。它挡住 0==0 的假绿：断言样本 `relations=0`、
+    属性样本 `assertions=0` 都是合法的 0，但若某类的**源侧**也是 0，那这一类根本没被观测到，
+    此时「相等」不构成同构证据。五类里每一类都必须被至少一个样本以非零源计数覆盖。
+    """
+    a, err = _counts_of(ctx, cap_a)
+    if a is None:
+        return False, err
+    b, err = _counts_of(ctx, cap_b)
+    if b is None:
+        return False, err
+    want = [x.strip() for x in (nonzero or "").split(",") if x.strip()]
+    unknown = [k for k in want if k not in RT_COUNT_KEYS]
+    if unknown:
+        return False, "用例把五类之外的类别写进 nonzero: %s（合法: %s）" % (unknown, list(RT_COUNT_KEYS))
+    zero = [k for k in want if a[k] == 0]
+    if zero:
+        return False, "源侧 %s 计数为 0 —— 该类别未被真正观测，0==0 不算同构" % zero
+    if a["entities"] <= 0:
+        return False, "源侧 entities=0：空图不构成同构证据（拒绝空对空）"
+    diff = ["%s %d→%d" % (k, a[k], b[k]) for k in RT_COUNT_KEYS if a[k] != b[k]]
+    if diff:
+        return False, "五类计数不等（%d/%d 项）: %s" % (len(diff), len(RT_COUNT_KEYS), "; ".join(diff))
+    return True, "五类逐项相等: " + ", ".join("%s=%d" % (k, a[k]) for k in RT_COUNT_KEYS)
+
+
+def chk_identity_equal(ctx, step, rec, cap_a, cap_b):
+    """04 §3.2 第一、二项：节点集合按标识、边集合按 (from,type,to)。
+
+    用 `eval --json` 的 `data.identity`（已由实现排序）做**集合**比较，不比顺序。
+    """
+    sides = []
+    for cap in (cap_a, cap_b):
+        v = ctx.captures.get(cap)
+        if not isinstance(v, dict):
+            return False, "未捕获到 %s（应是 eval --json 的 data.identity）" % cap
+        miss = [k for k in ("entities", "relations", "types") if not isinstance(v.get(k), list)]
+        if miss:
+            return False, "%s 缺 identity 的 %s" % (cap, miss)
+        sides.append(v)
+    a, b = sides
+    if len(a["entities"]) == 0:
+        return False, "源侧 identity.entities 为空：空对空不算同构"
+    diffs = []
+    for k in ("entities", "relations", "types"):
+        sa, sb = sorted(a[k]), sorted(b[k])
+        if sa != sb:
+            diffs.append("%s（源 %d / 回读 %d；源独有 %s；回读独有 %s）" % (
+                k, len(sa), len(sb),
+                _short([x for x in sa if x not in sb][:3]),
+                _short([x for x in sb if x not in sa][:3])))
+    if diffs:
+        return False, "04 §3.2 标识集合不一致: " + "; ".join(diffs)
+    return True, "identity 全等: entities=%d relations=%d types=%d" % (
+        len(a["entities"]), len(a["relations"]), len(a["types"]))
+
+
+SPAN_KEY = "span"
+
+
+def _strip_span(obj):
+    """比对前去掉源位置 `span`。
+
+    04 §3.2 的同构判定项只有四项：节点集合（按标识）、边集合（按 from,type,to）、每节点类型与
+    **属性值**、双时态字段。源位置不在其中：把 `span` 留在比对里，等于要求回读后行号列号也一模一样，
+    那是**过严**（会把合法的重新编号判成有损），不是更严。属性值、类型、双时态全部保留。
+    """
+    if isinstance(obj, dict):
+        return dict((k, _strip_span(v)) for k, v in obj.items() if k != SPAN_KEY)
+    if isinstance(obj, list):
+        return [_strip_span(x) for x in obj]
+    return obj
+
+
+def _snapshot_model(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            obj = json.load(f)
+    except OSError as e:
+        return None, "读不到 %s: %s" % (path, e)
+    except ValueError as e:
+        return None, "%s 不是可解析 JSON: %s" % (path, e)
+    m = obj.get("model") if isinstance(obj, dict) else None
+    if not isinstance(m, dict):
+        return None, "%s 缺 model 段（应是 eval --out 的规范快照）" % path
+    return m, None
+
+
+def _canon_list(xs):
+    """把一条列表规范化成**与顺序无关**的字符串集合（04 §3.2：属性顺序不影响判定）。"""
+    return sorted(json.dumps(_strip_span(x), ensure_ascii=False, sort_keys=True) for x in xs)
+
+
+def chk_snapshots_isomorphic(ctx, step, rec, path_a, path_b):
+    """04 §3.2 第三、四项的机读取证：两份规范快照的 `model` 里 entities / relations / assertions
+    逐条内容一致（节点类型、属性值、双时态都在实体里，去掉 span 后整条比）。
+
+    这条补的是「计数相等但内容漂移」的缝：节点数一样、属性值被改掉，计数比对看不出来。
+    已知边界（自陈）：**不做** `model.schema` 的内部结构比对（如 PropertyDef.datatype），
+    04 §3.2 只列四项；schema 层的**数量**损失由五类计数里的 types/properties 抓住。
+    """
+    pa, pb = ctx.expand(path_a), ctx.expand(path_b)
+    ma, ea = _snapshot_model(pa)
+    if ma is None:
+        return False, ea
+    mb, eb = _snapshot_model(pb)
+    if mb is None:
+        return False, eb
+    for m, nm in ((ma, "源"), (mb, "回读")):
+        for seg in ("entities", "relations", "assertions"):
+            if not isinstance(m.get(seg), list):
+                return False, "%s快照的 model.%s 不是数组（无从比对 04 §3.2）" % (nm, seg)
+    if len(ma["entities"]) == 0:
+        return False, "源快照 model.entities 为空：空对空不算同构"
+    diffs = []
+    for seg in ("entities", "relations", "assertions"):
+        ca, cb = _canon_list(ma[seg]), _canon_list(mb[seg])
+        if ca != cb:
+            diffs.append("%s（源 %d 条 / 回读 %d 条；源独有 %s；回读独有 %s）" % (
+                seg, len(ca), len(cb),
+                _short([x for x in ca if x not in cb][:2]),
+                _short([x for x in cb if x not in ca][:2])))
+    if diffs:
+        return False, "04 §3.2 图不同构（去掉 span 后仍不一致）: " + "; ".join(diffs)
+    return True, ("entities/relations/assertions 同构（去 span 后逐条一致）: %d 节点 / %d 边 / %d 断言"
+                  % (len(ma["entities"]), len(ma["relations"]), len(ma["assertions"])))
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -417,6 +587,10 @@ CHECKS = {
     "sha_recorded": chk_sha_recorded,
     "no_temp_files": chk_no_temp_files,
     "spec_contains_codes": chk_spec_contains_codes,
+    "counts_five": chk_counts_five,
+    "counts_equal": chk_counts_equal,
+    "identity_equal": chk_identity_equal,
+    "snapshots_isomorphic": chk_snapshots_isomorphic,
 }
 
 
@@ -444,7 +618,10 @@ class Ctx(object):
                 .replace("{root}", self.root or "")
                 .replace("{repo}", REPO))
         for k, v in self.captures.items():
-            out = out.replace("{%s}" % k, v)
+            # 只展字符串捕获：capture_json 存的是结构化值（counts/identity），它只供断言读取，
+            # 不参与 argv 拼接（当字符串插进命令行只会把判据弄成不可读）
+            if isinstance(v, str):
+                out = out.replace("{%s}" % k, v)
         return out
 
 
@@ -540,6 +717,27 @@ def run_case(mod, ctx):
                 sres["exit"] = rec.exit
                 ok, detail = check_exit(step, rec)
                 sres["items"].append({"what": "exit", "ok": ok, "detail": detail})
+                for cap, paths in (step.get("capture") or {}).items():
+                    val = None
+                    for p in paths:
+                        val = dig(rec.envelope or {}, p)
+                        if isinstance(val, str) and val:
+                            break
+                        val = None
+                    if val:
+                        ctx.captures[cap] = val
+                # capture_json：结构化捕获（dict/list）。**不参与 argv 展开**（argv 只认字符串 capture），
+                # 只供断言读取。五类计数/identity 是对象，用 capture 会被静默丢掉 ⇒ 单独开一个字段，
+                # 不动既有 capture 的字符串语义（AC-11 的 tx_id、AC-15 的码表都还按老规则工作）。
+                for cap, paths in (step.get("capture_json") or {}).items():
+                    val = None
+                    for p in paths:
+                        val = dig(rec.envelope or {}, p)
+                        if isinstance(val, (dict, list)):
+                            break
+                        val = None
+                    if val is not None:
+                        ctx.captures[cap] = val
                 for chk in step.get("checks", []):
                     name, args = chk[0], chk[1:]
                     fn = CHECKS.get(name)
@@ -554,15 +752,6 @@ def run_case(mod, ctx):
                         ok, detail = False, "断言异常（输入不合法？）: %s: %s" % (type(e).__name__, e)
                     sres["items"].append({"what": "%s(%s)" % (name, ", ".join(map(str, args))),
                                           "ok": ok, "detail": detail})
-                for cap, paths in (step.get("capture") or {}).items():
-                    val = None
-                    for p in paths:
-                        val = dig(rec.envelope or {}, p)
-                        if isinstance(val, str) and val:
-                            break
-                        val = None
-                    if val:
-                        ctx.captures[cap] = val
                 if any(not i["ok"] for i in sres["items"]):
                     sres["status"] = FAIL
             except NotRun as e:

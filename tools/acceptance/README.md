@@ -24,12 +24,15 @@ bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门�
 | `FAIL` | 命令跑到了，但输出与规格不符 | 任一断言红（含超时、输出非 JSON、出现表外码） |
 | `NOT-RUN` | **未观测到结论**，不是"没问题" | 见下 |
 
-`NOT-RUN` 的条件写死在 `check.py`，只有四种：
+`NOT-RUN` 的条件写死在 `check.py`，只有三种：
 
 1. `ontology` 二进制不存在（`ONTO_BIN` 未设置、PATH 无 `onto`、`target/{debug,release}/onto` 均缺失）；
 2. 该用例的前置 fixture 缺失（`tests/fixtures/**` 属 @fixtures，不归检查器）；
-3. 命令面不支持（`exit=2` 且 stderr 明说 unknown/unrecognized subcommand）—— 本轮 `onto-cli` 未上岗；
-4. 判据需要规格里**没有**的命令入口（如 AC-07 需要「JSON-LD → 图」回读入口，03 §2.1 命令表无此命令）。
+3. 命令面不支持（`exit=2` 且 stderr 明说 unknown/unrecognized subcommand）。
+
+第四条「判据需要规格里没有的命令入口」已删除：AC-07 曾因找 `import` / `inspect` 记 NOT-RUN，
+而 03 §2.1 已定「`eval` 按扩展名/内容自动识别 `.jsonld`」（裁决 12）——**规格有入口，是判据没跟上**。
+拿不到命令面就记 NOT-RUN 的写法会长期掩盖有损缺陷（AC-07 就是这样把「导出丢属性定义」藏了一整个阶段）。
 
 **"无法判定"一律记 `NOT-RUN`，不记 `PASS`**；`NOT-RUN` 也不记 `FAIL` —— 否则"没测到"就被伪装成"测过了"。
 
@@ -61,6 +64,10 @@ tools/acceptance/
 
 `fixtures` 里的文件会被复制进 `<root>/work/`，所以 `argv` 只写 `{rel}/<文件名>`；写路径也用 `{rel}/…`。
 
+`capture` 只接**字符串**（供后续 `argv` 模板用，如 `tx_id`）；结构化观测值（`data.counts`、`data.identity`）
+用 `capture_json` —— 它存 dict/list、**不参与 argv 展开**，只供 `counts_five` / `counts_equal` /
+`identity_equal` 这类断言读取。捕获在断言**之前**执行，所以同一个 step 可以先取本步计数再比对。
+
 ## 关键判据口径（写给将来接手的人）
 
 - **退出码只认 03 §2.3 的语义。** `AC-01` 的 `exit: nonzero` 不是"非 0 就行"：
@@ -73,6 +80,31 @@ tools/acceptance/
   **绝不解析自由文本**。缺尾缀 = `FAIL`（不是 NOT-RUN）：规格要求带，没带就是输出不合规。
 - **AC-07 不为凑 PASS 而替换判据**：导出两次字节一致是 AC-09 的确定性，不是同构；同构必须回读比对。
   导出用 `--json` 调用（03 §1.1/§1.2 全局开关）：不带 `--json` 时输出是自由文本，就没法判码表。
+
+### AC-07 同构判据（口径与边界）
+
+回读入口就是 `eval`（03 §2.1 自动识别 `.jsonld`，裁决 12）；**不依赖** `import` / `inspect`（命令表里没有，
+`inspect` 只是 03 §5.2 的 MCP 工具）。三个样本级判据：
+
+1. **五类计数逐项相等** —— `entities` / `relations` / `types` / `properties` / `assertions`，
+   取自 `eval --json` 的 `data.counts`。类别常量是 `check.py` 的 `RT_COUNT_KEYS`（唯一定义处），
+   `counts_five` 与 `counts_equal` 都按它遍历：想「从比对里删一项」必须改常量，评审看得见。
+2. **`data.identity` 全等** —— 节点按标识、边按 `(from,type,to)`、类型按限定名（04 §3.2 前两项）。
+3. **规范快照同构** —— 两份 `eval --out` 快照的 `model.entities / relations / assertions` 去 `span` 后逐条一致
+   （04 §3.2 的属性值与双时态都在实体里）。去 `span` 是**有据的放宽**：04 §3.2 的四项不含源位置，
+   把行号列号留在比对里会把合法的重新编号判成有损，那是过严。
+
+两条防假绿的门：
+
+- **拒绝空对空**：源侧 `entities=0` 直接 FAIL；
+- **`nonzero` 闸门**：每个样本声明「我必须真带哪几类」，某类**源侧**计数为 0 即 FAIL。
+  两个样本刻意分工（`pv.onto` 带 properties 11 / assertions 0；`assertions.onto` 带 properties 4 /
+  assertions 2），确保五类里每一类都被至少一个样本以非零源计数覆盖 —— 因为实测缺陷正好是
+  「properties 11→0」与「assertions 2→0」两种，单样本只能抓住一半。
+
+**自陈边界**：本用例**不比** `model.schema` 的内部结构（如 `PropertyDef.datatype`）——04 §3.2 只列四项；
+schema 层的**数量**损失由五类计数里的 `types` / `properties` 抓住。要覆盖 schema 内部结构需要新判据，
+不能靠嘴上说「schema 也对了」。
 - 所有命令在 fixture 的**副本**上跑，不改 `tests/fixtures/**`；`ACCEPTANCE_KEEP_WORK=1` 可保留现场。
 
 ### 工作根必须在 `--root` 之内（裁决 14）
