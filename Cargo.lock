@@ -56,6 +56,11 @@ version = "0.1.0"
 [[package]]
 name = "onto-render"
 version = "0.1.0"
+dependencies = [
+ "onto-core",
+ "onto-lang",
+ "serde_json",
+]
 
 [[package]]
 name = "proc-macro2"
