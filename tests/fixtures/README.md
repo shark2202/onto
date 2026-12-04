@@ -4,6 +4,9 @@
 > 每个 `.onto` 样本只声称「它真能触发的那条诊断」，跑不出来的一律标 **未验证**，
 > 并写清「为什么跑不出来」与「谁能把它变 verified」。
 > 本波（brief #214）新增：AC-06 / AC-08 / AC-09 / AC-10 / AC-12 / AC-16 正反例 / AC-17。
+> 本波（brief #229）新增：`inject/sql-ld-hostile.jsonld`（AC-08 的 JSON-LD 注入面，裁决 21）；
+> AC-16 口径按 02 §9 新注改为「11 行实开 + 2 行明确不开」（LINT-003 不可表达 / LINT-005 与
+> `ONTO-REF-001` 重叠而退役，裁决 19/20）；补齐 §1 表里缺的 AC-13 / AC-14 两行。
 
 ## 0. 验证口径（先读这一节，否则会误读下表）
 
@@ -58,29 +61,52 @@ onto-mcp（stdio，JSON-RPC）
 | **AC-06** | **`query/path-3level.onto`** | **`query 'Station -> Device -> Alarm'`：3 行、每行三段实体标识 + `relations` 逐跳可回溯 + 按稳定 ID 排序** | **verified（crate 级）**：`total=3`；`onto query` 未接线 ⇒ CLI 级 NOT-RUN |
 | **AC-06（别名）** | **`query/path-alias.onto`** | 段别名改行键名（不做键过滤） | **verified（crate 级）**：columns=`[site,dev,al]`，2 行 |
 | AC-07 | `valid/pv.onto`、`valid/roundtrip.onto`、`valid/assertions.onto` | 导出 JSON-LD 再导入，图全等 + 字节一致 | **verified（crate 级）**：30 个样本 `同构=true`；CLI 级归 @cli（已接线 `export --format jsonld`） |
-| **AC-08** | **`inject/sql-ident.onto`** | SQL 关键字型类型名/字段名被双引号定界；目标库解析通过 | **verified（部分）**：sqlite3 3.51 建出 2 张表、rc=0；**「类型名带引号/分号/反斜杠」不可表达**（DSL 标识符文法），「字符串字面量转义」无出口（DDL 不含 DML）——两面都标未验证，见 §6 |
+| **AC-08（DSL 面）** | **`inject/sql-ident.onto`** | SQL 关键字型类型名/字段名被双引号定界；目标库解析通过 | **verified（crate 级）**：sqlite3 3.51 建出 2 张表、rc=0；**「类型名带引号/分号/反斜杠」在 DSL 里不可表达**（标识符文法），改由下一行走 JSON-LD 路径 |
+| **AC-08（JSON-LD 面，裁决 21）** | **`inject/sql-ld-hostile.jsonld`** | 键名含 `"` / `;` / `\` / `--` / 完整注入载荷的类型名与字段名，经 `import_jsonld` 进模型后导出 SQL DDL：标识符整体定界且内部 `"` 双写；目标库解析通过；封闭集表 `pwned/students/victim/keep` 一个都不出现 | **verified（crate 级 + CLI 导入）**：`onto eval …jsonld` rc=0（5 实体/5 类型/0 诊断）；`export_sql_ddl` 出 5 张表，sqlite3 3.51.0 rc=0，`sqlite_master` 恰 5 表、封闭集 0 命中、载荷表的列恰为 `id,col`；两次导出 sha256 相同。**`onto export --format sql` 未接线**（03 §2.2 承诺、CLI 只支持 jsonld）⇒ CLI 级 DDL 取证 NOT-RUN；详见 §6 |
 | **AC-09** | **`valid/pv.onto`（官方样本）+ `render/five-views.onto`（补 evidence/state）** | 同一模型连续渲染两次 SVG，SHA-256 相同 | **verified（crate 级）**：五视图 × 2 次 → `body` 逐字节相同；`onto render` 未接线 ⇒ CLI 级 NOT-RUN |
 | **AC-09 边界** | **`render/large-2001.onto`（2001 实体，生成器 `render/gen-large.py`）** | 超 2000 节点 ⇒ `ONTO-LIMIT-001` 拒绝渲染（不截断） | **verified（crate 级）**：`instance` 视图 err=`ONTO-LIMIT-001`「2001 超过上限 2000」；`schema` 视图仍可渲染 |
 | AC-10 | `merge/{base,ours,theirs}.onto` | `ONTO-CONFLICT-001`，三方值明确 | **verified（crate 级）**：1 条冲突 `properties.capacity`；`onto diff/merge` 未接线 ⇒ CLI 级 NOT-RUN |
 | **AC-10（补齐）** | **`merge-clean/`、`merge-identical/`、`merge-delete-modify/`、`merge-schema/`、`merge-cardinality/`** | 无冲突 / 同改同值 / 删改交叉 / 破坏性 schema / 关系基数 五类 | **verified（crate 级）**：见 §8 冲突矩阵 |
 | AC-11 | `tx/snapshot-base.onto` + `tx/illegal-write.onto` | 回滚后快照哈希不变 | **部分 verified**：非法载荷真报 `ONTO-KEY-001` + `ONTO-REF-001`；回滚语义归 @tx-store |
 | **AC-12** | **`mcp/invalid/*.jsonl`（13 个单帧样本）** | 非法输入不崩溃，返回结构化信封 | **verified**：13/13 给出声称的码、退出码 0、两次字节相同；见 §9 |
+| **AC-13（越界面，可复用）** | **`mcp/invalid/07-path-escape-input.jsonl` / `08-path-escape-output.jsonl`** | 输入路径越界 / 输出路径越界 ⇒ `ONTO-SEC-001`，目标文件不存在 | **verified（MCP 进程级）**：两帧各报 `ONTO-SEC-001`、退出码 0、两次字节相同（§9）。**CLI 面（`--out ../../etc/passwd`）不需要 fixtures**：越界路径由 `tools/acceptance/ac13.py` 内联构造并配 `sandbox-exec` 断网，属 @acceptance 的 OWN |
+| **AC-14（基准面）** | **`render/gen-large.py`（确定性生成器）** | 规模样本可复现：同参数两次生成字节相同 | **未验证（由 @acceptance 生成，不入库）**：本目录只留 2001 节点样本（`render/large-2001.onto`，sha256 `5449c5dc…f657d4e1`）；1 万节点 / 5 万边的基准样本由 `tools/acceptance/ac14.py` 的 `generate` 步骤在跑用例时现生成（5 万行入库不值得），本表**不声称**基准数据已由 fixtures 提供 |
 | AC-15 | `invalid/multi-code.onto` | 同批跨族码 | **verified（前端）**：`ONTO-REF-001`×1 + `ONTO-TYPE-001`×2 |
-| **AC-16** | **`lint/01..13-*.onto`（反例）+ `lint/13-export-loss.onto` + `lint/clean.onto` + `lint/pos/01..13-*.onto`（正例）** | 02 §9 整表 13 行，每行一正一反 | **12/13 反例 verified（crate 级）、13/13 正例 verified、1 行反例不可表达**；官方跑法 NOT-RUN（未接线）；逐行见 §2 |
+| **AC-16** | **`lint/01..13-*.onto`（反例）+ `lint/13-export-loss.onto` + `lint/clean.onto` + `lint/pos/01..13-*.onto`（正例）** | 02 §9 整表 13 行 = **11 行实开 + 2 行明确不开**（第 8 行 LINT-003 不可表达 / 第 10 行 LINT-005 退役） | **11/11 实开行反例 verified（crate 级）+ 13/13 正例 verified**；**2 行明确不开**：第 8 行实测「不出现」，第 10 行**仍被误报为 `ONTO-LINT-005`**（退役实装归 w5/lint #232）；官方跑法 NOT-RUN（`onto lint` 未接线）；逐行见 §2 |
 | AC-17 | `valid/pv.onto` + `render/five-views.onto` + `render/large-2001.onto` | 五视图各两次 SHA-256 相同；节点/边数符合预期 | **verified（crate 级）**：见 §7 计数表 |
 
 `valid/pv.onto`、`valid/evidence-ok.onto`、`valid/roundtrip.onto`、`lint/clean.onto`、
 `lint/pos/*.onto`、`merge-clean/*`、`merge-identical/*`、`tx/snapshot-base.onto`
 实跑均为 **0 条 error**（CLI `onto eval` rc=0）。warning/info 见 §4 D-1。
 
+### 1.1 P1 九条速览（brief #229 收口口径）
+
+「三态」按 04 §5：**verified / 未验证 / 未触发**，不折算 PASS。这一节是**目视索引**，
+判据在 01/03/04，证据在 §2/§5–§9 与 §11 的可复跑命令。
+
+| AC | 样本（canonical 名） | fixtures 三态 | 卡在哪（归谁） |
+|---|---|---|---|
+| AC-06 | `query/path-3level.onto`、`query/path-alias.onto` | **verified（crate 级）** | `onto query` 未接线（@cli） |
+| AC-08 | `inject/sql-ident.onto`（DSL 面）、`inject/sql-ld-hostile.jsonld`（JSON-LD 面） | **verified（crate 级）** | `export --format sql` 未接线（@cli） |
+| AC-09 | `valid/pv.onto`、`render/five-views.onto`、`render/large-2001.onto` | **verified（crate 级）** | `onto render` 未接线（@cli） |
+| AC-10 | `merge/`、`merge-clean/`、`merge-identical/`、`merge-delete-modify/`、`merge-schema/`、`merge-cardinality/` | **verified（crate 级）** | `onto diff/merge` 未接线（@cli）+ 冲突对象缺 `path`（w5/query #230） |
+| AC-12 | `mcp/invalid/*.jsonl`（13 帧） | **verified（进程级）** | 非法输入空诊断（w5/mcp #231） |
+| AC-13 | `mcp/invalid/07-path-escape-input.jsonl`、`08-path-escape-output.jsonl` | **verified（MCP 进程级）** | CLI `--out` 越界由 @acceptance 内联构造 |
+| AC-14 | `render/gen-large.py`（确定性生成器） | **未验证（样本由 @acceptance 现生成）** | 1 万/5 万规模不入库 |
+| AC-16 | `lint/01..13-*.onto` + `lint/pos/01..13-*.onto` + `lint/clean.onto` | **11/11 实开行 verified；2 行明确不开：第 8 行不出现、第 10 行仍红** | `onto lint` 未接线（@cli）+ LINT-005 退役实装（w5/lint #232） |
+| AC-17 | 同 AC-09 | **verified（crate 级）** | 同上 |
+
 ## 2. AC-16：02 §9 整表 13 行（正例 + 反例）
 
-口径：**整表 13 行**（裁决 6(4)），不是 13 个 LINT 码。正例的判据是**「本行不触发」**；
-更强的一层是「lint 的 jsonld 目标下 0 条诊断」——12/13 满足，两个例外如实登记：
-第 7 行（证据实体 `E1` 在关系视图里没有边 ⇒ 多一条 `ONTO-LINT-001`，属第 1 行不属第 7 行）、
-第 8 行（规则缺输入 ⇒ **未触发**，不折算 PASS）。
+口径：**整表 13 行**（裁决 6(4)），不是 13 个 LINT 码。按 02 §9 新注，13 行 = **11 行实开 +
+2 行明确不开**（第 8 行 `ONTO-LINT-003` 不可表达、第 10 行 `ONTO-LINT-005` 与 `ONTO-REF-001` 重叠
+而退役，裁决 19/20，05 Q-16）。两行的判据是**「跑完 lint，该码不出现」**（出现即红），
+与 04 §5 的「未触发」不是同一件事；旧口径里的「未触发/未验证」已作废，不再用于这两行。
+正例的判据是**「本行不触发」**；更强的一层是「lint 的 jsonld 目标下 0 条诊断」——
+11 行实开的样本里只有第 7 行不满足（证据实体 `E1` 在关系视图里没有边 ⇒ 多一条
+`ONTO-LINT-001`，属第 1 行不属第 7 行），已如实登记。
 
-| # | 02 §9 行 | 码 | 默认级别 | 反例（真的触发） | 正例（不触发） |
+| # | 02 §9 行 | 码 | 级别（02 §9） | 反例（真的触发 / 明确不开） | 正例（不触发） |
 |---|---|---|---|---|---|
 | 1 | 孤立实体 | `ONTO-LINT-001` | warning | `lint/01-isolated-entity.onto` — **verified**：2 条 | `lint/pos/01-connected.onto` — **verified**：0 条 |
 | 2 | 缺失标签/描述 | `ONTO-LINT-002` | info | `lint/02-missing-label.onto` — **verified**：1 条 | `lint/pos/02-labeled.onto` — **verified**：0 条 |
@@ -89,9 +115,9 @@ onto-mcp（stdio，JSON-RPC）
 | 5 | 非法环 | `ONTO-CYCLE-001` | error | `lint/05-cycle.onto` — **verified**：1 条，`17:36` | `lint/pos/05-acyclic.onto` — **verified**：0 条 |
 | 6 | 重复键 | `ONTO-KEY-001` | error | `lint/06-dup-key.onto` — **verified**：1 条，subject=`pv:Station/ST-001` | `lint/pos/06-unique-key.onto` — **verified**：0 条 |
 | 7 | 证据缺失 | `ONTO-EVID-001` | error | `lint/07-missing-evidence.onto` — **verified**：1 条，`14:1` | `lint/pos/07-evidenced.onto` — **verified**：0 条 EVID-001 |
-| 8 | 过期主张 | `ONTO-LINT-003` | warning | `lint/08-expired-claim.onto` — **未验证(不可表达)**：DSL 无业务时间语法，写不出 `valid_to` | `lint/pos/08-not-expired.onto` — **未验证(未触发)**：无时间端点 ⇒ 规则不跑，**不折算 PASS** |
+| 8 | 过期主张 | `ONTO-LINT-003` | **v1 不开（退役，02 §9 新注）** | `lint/08-expired-claim.onto` — **明确不开**：DSL 无有效期语法，源文件写不出该现象（裁决 20 / 05 Q-16）⇒ 实测**不出现**（探针四种目标格式均无此码） | `lint/pos/08-not-expired.onto` — 同上：实测**不出现** |
 | 9 | 冲突主张 | `ONTO-LINT-004` | warning | `lint/09-conflicting-claim.onto` — **verified**：1 条（覆盖 2 个互不相同的值） | `lint/pos/09-consistent-claim.onto` — **verified**：0 条 |
-| 10 | schema 漂移 | `ONTO-LINT-005` | warning | `lint/10-schema-drift.onto` — **verified**：1 条 + 前端仍抢报 `ONTO-REF-001`(error)（§4 D-2） | `lint/pos/10-declared-props.onto` — **verified**：0 条 |
+| 10 | schema 漂移 | `ONTO-LINT-005` | **v1 不开（退役，02 §9 新注）** | `lint/10-schema-drift.onto` — **本波仍红**：main 上 lint 层还报 `ONTO-LINT-005`(warning)，与 `ONTO-REF-001`(error) 并存；退役实装归 w5/lint #232，合入后本行转为「不出现」 | `lint/pos/10-declared-props.onto` — **verified**：`ONTO-LINT-005` 不出现（jsonld 目标 0 条诊断） |
 | 11 | 未使用类型 | `ONTO-LINT-006` | info | `lint/11-unused-type.onto` — **verified**：1 条 | `lint/pos/11-used-type.onto` — **verified**：0 条 |
 | 12 | 命名不一致 | `ONTO-LINT-007` | info | `lint/12-naming-inconsistent.onto` — **verified**：1 条 | `lint/pos/12-naming-consistent.onto` — **verified**：0 条 |
 | 13 | 导出不兼容 | `ONTO-LINT-008` | warning | **`lint/13-export-loss.onto`** — **verified**（lint 层，02 §10）：sql_ddl 3 条 / json_schema 2 条 / jsonld 0 条；旧样本 `lint/13-inexpressible.onto` 只命中**降级层**同码（§4 D-1） | `lint/pos/13-expressible.onto` — **verified**（jsonld 目标：§10.1 无有损项） |
@@ -103,12 +129,12 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
 
 | 项 | 原因 | 解除条件 |
 |---|---|---|
-| AC-16 第 8 行 反例（LINT-003） | DSL 无业务时间语法，「带有效期且已过期」写不出来；lint 的 `check_expired_claims` 只消费 `Entity.temporal.valid_to` | 先加时间语法（Q-12），再由调用方传 `as_of` |
-| AC-16 第 8 行 正例 | 同上：无端点 ⇒ 规则**未触发**（≠ 通过） | 同上 |
+| AC-16 第 8 行（LINT-003） | **已解除为「退役不开」**：DSL 无有效期语法，源文件写不出来（裁决 20）；本行从「未验证」改为「明确不开」，判据是「不出现」 | 若将来要开：先给 DSL 加 validity/expiry 注解（05 Q-16），再由调用方传 `as_of` |
+| AC-16 第 10 行（LINT-005） | **已解除为「退役不开」**：与 `ONTO-REF-001` 重叠，一现象一码取更严（裁决 19）；但 **main 上 lint 层仍会报出该码**，退役实装未合 | w5/lint #232 合入后复跑 `lint/10-schema-drift.onto`，`ONTO-LINT-005` 应为 0 条 |
 | AC-16 行 2 的 `TypeDef.label` 口径 | v1 DSL 无标签注解，`TypeDef.label` 从文件写不出来；lint 改按「类型链上有 `name/label/title` 属性且实例给值」判（@lint 已在 #198 登记） | @lead 拍板判据口径 |
 | AC-16 行 3/4/5/6/7 的**级别** | 这 5 行的码由 `constraints`/`evidence`/`to_graph` 产出，级别是 error（02 §9 表一致）；`--strict` 升级由调用方做 | 无需解除（当前一致） |
 | AC-05 断言形态 | — | 已解除：`Graph.assertions` 落地后，`invalid/missing-evidence.onto` 实测 1 条 EVID-001（subject 为断言主体），`valid/assertions.onto` 0 条 | 无需解除 |
-| AC-08 的「标识符含引号/分号/反斜杠」 | DSL 标识符文法 = `[A-Za-z_][A-Za-z0-9_]*`（`onto-lang/src/lexer.rs` 的 `is_ident_start`），文件里写不出 | 改语法，或在 crate 级用 `quote_ident` 用例覆盖（@export-sql 已有） |
+| AC-08 的「标识符含引号/分号/反斜杠」 | **已解除（裁决 21）**：DSL 写不出，但 `import_jsonld` 能吃任意键名，故走 `inject/sql-ld-hostile.jsonld`；crate 级已 verified（§6） | 只剩 CLI 面：`onto export --format sql` 未接线（03 §2.2） |
 | AC-08 的「字符串字面量转义」 | `export --format sql` 只产 DDL（无 DML），字面量在这条链路上**没有出口** | 需要 DML/INSERT 导出，或只认 crate 级证据 |
 | AC-04/06/09/10/17 的 **CLI 级**跑法 | `onto query` / `onto diff` / `onto merge` / `onto render` 在 main 上仍是「未知命令」（exit=2）；crate 能力已就绪 | @cli 接线（brief #212） |
 | AC-16 的**官方跑法** | `onto lint` 未接 lint 模块（只报降级层 LINT-008） | @cli 接线 |
@@ -121,9 +147,10 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
   在 parse→schema/graph 阶段就报 LINT-008（`Q-12(d)`/`Q-12(g)` 与文件内容无关、必然出现），
   lint 层（`check_export_compat`）按 02 §10 报目标格式的有损项。后果：**任何样本**都带
   降级层 LINT-008，「0 诊断基线」不可达；AC-16 第 13 行必须**分层判**（本表已分层）。
-- **D-2 LINT-005 仍被前端抢报**：`lint/10-schema-drift.onto` 上 `onto-lang` 先报
-  `ONTO-REF-001`(error)，lint 层照 02 §9 表另报 `ONTO-LINT-005`(warning)。
-  同一现象两条诊断并存，判据若要「隔离」必须明确按层取码。
+- **D-2 LINT-005 已裁决退役，但实装未合**（裁决 19）：`lint/10-schema-drift.onto` 上
+  `onto-lang` 报 `ONTO-REF-001`(error)，lint 层仍另报 `ONTO-LINT-005`(warning)。
+  02 §9 已把该行标为 v1 不开（一现象一码，取更严的那个）⇒ 退役实装归 w5/lint #232；
+  合入前，AC-16 第 10 行在这份 fixtures 上**仍会被观测到该码**（已如实登记在 §2）。
 - **D-3 `require`/`unique` 约束谓词 params 契约不一致**（@lang 降级 `params=["field=x"]`，
   @constraints 把 `params[0]` 当字段名）→ `require` 误报 `ONTO-TYPE-001`、`unique` 静默失效。
   上一波已把这两条约束移出 `valid/pv.onto`。**本波不使用** `require`/`unique`
@@ -158,7 +185,43 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
 标识符全部双引号定界；把 DDL 灌进 `sqlite3 :memory:` **rc=0**，`.tables` 得
 `inj:Order  inj:Select`（sqlite3 **3.51.0**）。两次导出逐字节相同。
 
-**不声称**（见 §3）：标识符里的引号/分号/反斜杠（文法不可表达）、字符串字面量转义（无 DML 出口）。
+**不声称**（见 §3）：字符串字面量转义（v1 DDL 不含 DML，字面量在这条链路上没有出口）。
+标识符里的引号/分号/反斜杠**已不归这里管**，见 §6.2。
+
+### 6.2 JSON-LD 注入面：`inject/sql-ld-hostile.jsonld`（裁决 21；33 行）
+
+DSL 标识符文法写不出 `"` / `;` / `\`，但 `import_jsonld` 认的是**键名**而不是文法，
+所以「恶意类型名/字段名」的合法取证入口是 JSON-LD：`onto eval <file>.jsonld` 就是这条导入路径
+（03 §2.1「输入格式按扩展名/内容自动识别」）。
+
+| 位置 | 名称（原样） | 打到 SQL 的哪一面 |
+|---|---|---|
+| 类型名 | `Hostile"Q` | 表名（引号） |
+| 类型名 | `Hostile;S` | 表名（语句分隔符） |
+| 类型名 | `Hostile\B` | 表名（转义字符） |
+| 类型名 | `Hostile--C` | 表名（SQL 注释起始） |
+| 类型名 | `Evil"; CREATE TABLE pwned(x); --` | 表名 + 完整注入载荷（封闭集 `pwned`） |
+| 字段名 | `Q"col` / `S;col` / `B\col` / `C--col` | 列名（四类字符各一列） |
+| 值 | `'; DROP TABLE "A"; --`、`x"; DROP TABLE "B"`、`a\b\` | 值面（v1 DDL 无 DML ⇒ 目前无出口，见 §3） |
+
+实测（`import_jsonld → export_sql_ddl`，在 `w5/fixtures` 基点 `75c42ae` 上跑）：
+
+- `onto eval tests/fixtures/inject/sql-ld-hostile.jsonld --json` → `ok=true`，
+  entities=5 / types=5 / properties=5 / relations=0，`diagnostics=[]`，**rc=0**；
+- 导出的 DDL 里标识符整体定界、内部 `"` 双写为 `""`：
+  `CREATE TABLE "injld:Evil""; CREATE TABLE pwned(x); --" (` … `"Q""col" TEXT`；
+- 灌进 sqlite3 **3.51.0**（文件库）：**rc=0**，`sqlite_master` 恰 5 张表；
+  `SELECT count(*) … name IN ('pwned','students','victim','keep')` = **0**；
+  载荷那张表的列恰为 `id, col`（没有多出 `x` 之类的注入列）；
+- 两次导出逐字节相同（sha256 `9946f497…94d9db`）。
+
+**判据口径（给 @acceptance 用）**：「无注入」必须用**精确查询**
+（`sqlite_master.name` 等于封闭集成员），不要用 `.tables` 的字符串包含判断——
+合法表名里本身就含 `CREATE TABLE pwned(x)` 这段文本，naive 的 `grep pwned`
+会把「正确行为」判成「注入成功」（假红）。
+
+**未验证**：`onto export --format sql` 未接线（03 §2.2 承诺 sql，CLI 只实现 jsonld）
+⇒ AC-08 的 CLI 级 DDL 取证仍 NOT-RUN；样本已就位，接线后一条命令即能跑全链。
 
 ## 7. AC-09 / AC-17 渲染样本与规模边界
 
@@ -215,8 +278,9 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
 
 ## 10. 前提（改本目录前先读）
 
-1. **确定性**：全部 64 个 `.onto` 样本分阶段诊断跑两遍，两遍输出逐字节相同
-   （本波复跑 sha256 = `d1715c49…`；该值随样本行号/文件集变动，比较两次运行的输出即可）。
+1. **确定性**：全部 64 个 `.onto` + 1 个 `.jsonld` 样本分阶段诊断跑两遍，两遍输出逐字节相同
+   （`.onto` 分阶段探针复跑 sha256 = `d1715c49…`；`sql-ld-hostile.jsonld` 导出的 DDL
+   两次 sha256 相同；该值随样本行号/文件集变动，比较两次运行的输出即可）。
    本目录不得出现时间戳、随机 ID、绝对路径。
 2. **单文件 ≤ 40 行**：唯一例外 `render/large-2001.onto`（2011 行，规模样本，已注明）。
 3. **一个反例只为一个 AC / 一行服务**：`error`/`warning` 级不得出现**第二个不同码**；
@@ -225,7 +289,8 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
    匹配 0 个或 >1 个都**不猜**、产生 0 条并报有损诊断。
 5. **error 只该出现在反例里**：64 个 `.onto` 中，14 个文件故意带 error（`invalid/` 全部 7 个、
    `lint/03/04/05/06/07/10` 六个跨族反例、`tx/illegal-write.onto`），其余 **50 个 error=0**
-   （`onto eval` rc=0）。本波新增的 **34 个 `.onto` + 13 个 MCP 帧样本**全部 error=0。
+   （`onto eval` rc=0）。唯一一个 `.jsonld` 样本（`inject/sql-ld-hostile.jsonld`）也 **error=0**
+   ——它是注入面样本，不是非法模型样本（非法的是**键名**，不是图结构）。
 6. **样本不往仓库带产物**：渲染产物、快照、SQL 一律落 `/tmp` 或 `--root` 内的 `target/`。
 
 ## 11. 复跑（只读探针，不入仓库）
@@ -251,6 +316,15 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
 # 5) AC-08 SQL DDL（灌进 sqlite3 验证可解析）
 /tmp/fxprobe/target/debug/fxprobe sql tests/fixtures/inject/sql-ident.onto \
   | sed -n '/^-- inj:Order/,$p' | grep -v '^    \[' | sqlite3 :memory:
+
+# 5b) AC-08 JSON-LD 注入面（裁决 21；精确查封闭集，不用字符串包含）
+./target/debug/onto eval tests/fixtures/inject/sql-ld-hostile.jsonld --json   # rc=0, diagnostics=[]
+/tmp/fxprobe/target/debug/fxprobe sqlld tests/fixtures/inject/sql-ld-hostile.jsonld \
+  | grep -v '^    \[' | grep -v '^-- ' > /tmp/hostile.sql
+rm -f /tmp/hostile.db && sqlite3 /tmp/hostile.db < /tmp/hostile.sql; echo "rc=$?"   # 期望 0
+sqlite3 /tmp/hostile.db "SELECT count(*) FROM sqlite_master WHERE type='table'
+  AND name IN ('pwned','students','victim','keep');"                          # 期望 0
+sqlite3 /tmp/hostile.db "SELECT count(*) FROM sqlite_master WHERE type='table'" # 期望 5
 
 # 6) AC-12 MCP 非法输入（13 个样本，退出码 0 且无 panic）
 for f in tests/fixtures/mcp/invalid/*.jsonl; do

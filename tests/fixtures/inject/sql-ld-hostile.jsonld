@@ -1,0 +1,33 @@
+{
+  "@context": {"@vocab": "https://onto.example/vocab#", "onto": "https://onto.example/onto#", "prov": "http://www.w3.org/ns/prov#", "xsd": "http://www.w3.org/2001/XMLSchema#"},
+  "@graph": [
+    {"@id": "injld:A/O-1", "@type": "injld:Hostile\"Q", "onto:kind": "entity", "onto:key": "O-1", "name": "O", "Q\"col": "'; DROP TABLE \"A\"; --"},
+    {"@id": "injld:B/O-2", "@type": "injld:Hostile;S", "onto:kind": "entity", "onto:key": "O-2", "name": "O", "S;col": "x\"; DROP TABLE \"B\""},
+    {"@id": "injld:C/O-3", "@type": "injld:Hostile\\B", "onto:kind": "entity", "onto:key": "O-3", "name": "O", "B\\col": "a\\b\\"},
+    {"@id": "injld:D/O-4", "@type": "injld:Hostile--C", "onto:kind": "entity", "onto:key": "O-4", "name": "O", "C--col": "1; -- trailing"},
+    {"@id": "injld:E/O-5", "@type": "injld:Evil\"; CREATE TABLE pwned(x); --", "onto:kind": "entity", "onto:key": "O-5", "name": "O", "col": "'; CREATE TABLE pwned(x); --"}
+  ],
+  "onto:assertions": [],
+  "onto:schema": {
+    "defaultNamespace": "injld",
+    "namespaces": [
+      {"id": "injld", "prefix": "injld", "iriBase": "urn:onto:injld:"}
+    ],
+    "types": [
+      {"id": "injld:Hostile\"Q", "name": "Hostile\"Q", "kind": "entity", "label": null, "description": null, "parent": null, "abstract": false},
+      {"id": "injld:Hostile;S", "name": "Hostile;S", "kind": "entity", "label": null, "description": null, "parent": null, "abstract": false},
+      {"id": "injld:Hostile\\B", "name": "Hostile\\B", "kind": "entity", "label": null, "description": null, "parent": null, "abstract": false},
+      {"id": "injld:Hostile--C", "name": "Hostile--C", "kind": "entity", "label": null, "description": null, "parent": null, "abstract": false},
+      {"id": "injld:Evil\"; CREATE TABLE pwned(x); --", "name": "Evil\"; CREATE TABLE pwned(x); --", "kind": "entity", "label": null, "description": null, "parent": null, "abstract": false}
+    ],
+    "properties": [
+      {"id": "injld:Hostile\"Q.Q\"col", "name": "Q\"col", "owner_type": "injld:Hostile\"Q", "datatype": "string", "range": null, "required": false, "unique": false, "unit": null, "enum_values": []},
+      {"id": "injld:Hostile;S.S;col", "name": "S;col", "owner_type": "injld:Hostile;S", "datatype": "string", "range": null, "required": false, "unique": false, "unit": null, "enum_values": []},
+      {"id": "injld:Hostile\\B.B\\col", "name": "B\\col", "owner_type": "injld:Hostile\\B", "datatype": "string", "range": null, "required": false, "unique": false, "unit": null, "enum_values": []},
+      {"id": "injld:Hostile--C.C--col", "name": "C--col", "owner_type": "injld:Hostile--C", "datatype": "string", "range": null, "required": false, "unique": false, "unit": null, "enum_values": []},
+      {"id": "injld:Evil\"; CREATE TABLE pwned(x); --.col", "name": "col", "owner_type": "injld:Evil\"; CREATE TABLE pwned(x); --", "datatype": "string", "range": null, "required": false, "unique": false, "unit": null, "enum_values": []}
+    ],
+    "relations": [],
+    "constraints": []
+  }
+}
