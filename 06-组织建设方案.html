@@ -632,7 +632,11 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>W1 隔离后</td><td>@lang / @graph / @tx-store / @diagnostics</td><td>4 条分支（<code>469e1d0</code> <code>95bde1f</code> <code>69dd676</code> <code>e761dc6</code>）</td><td><strong>0</strong></td><td>45</td></tr>
     <tr><td>W1.5 收口</td><td>@lang</td><td>码回退 + 接缝提案（<code>aafafa9</code>，#33）</td><td>0</td><td>45</td></tr>
     <tr><td>W2a</td><td>6 成员（含 Q-11 接口收口、lowering、约束、证据、JSON-LD、fixtures）</td><td>6 条分支（<code>101c01d</code>…<code>8ef001c</code>）</td><td><strong>0</strong></td><td>45 → <strong>85</strong></td></tr>
-    <tr><td>W2c/W2d/W3</td><td>@graph / @fixtures / @acceptance</td><td><em>本轮仍在跑，不以"进行中"记成功</em></td><td>—</td><td>—</td></tr>
+    <tr><td>W2c 结构收口</td><td>@graph</td><td><code>Schema.properties</code> + <code>Graph.assertions</code> + <code>from_canonical_bytes</code> + 声明级 <code>span</code>（<code>627544d</code>）</td><td>0</td><td>85 → 93</td></tr>
+    <tr><td>W2d 样本</td><td>@fixtures</td><td>31 个 fixture + AC→文件映射表（<code>dcb0f9b</code>）</td><td>0</td><td>93</td></tr>
+    <tr><td>W2d 实现</td><td>@lang / @cli / @tx-store</td><td>lowering 适配新结构、CLI 四命令（1194 行）、消除同名遮蔽（<code>e9e1912</code> <code>cf411ff</code> <code>2a04a23</code>）</td><td><strong>1</strong>（语义冲突而非 diff 冲突：<code>load_bytes</code> 改名后调用点静默绑到 trait 方法）</td><td>93 → 116</td></tr>
+    <tr><td>W3 验收器</td><td>@acceptance</td><td>八条 AC 独立检查器 + 变异自证（<code>1cd5501</code>）</td><td>0</td><td><strong>首次真 verdict：PASS=3 / FAIL=5 / NOT-RUN=0</strong></td></tr>
+    <tr><td>W2g 修复</td><td>5 成员</td><td><em>进行中。首轮因 worktree 基座过期作废（缺陷 #8），重发后不以"进行中"记成功</em></td><td>—</td><td>—</td></tr>
   </tbody>
 </table>
 
