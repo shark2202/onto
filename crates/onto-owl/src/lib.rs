@@ -7,6 +7,7 @@ pub mod check;
 pub mod diff;
 pub mod edit;
 pub mod model;
+pub mod owlxml;
 pub mod profile;
 pub mod rdfxml;
 pub mod syntax;
