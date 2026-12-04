@@ -1,77 +1,142 @@
 {
   "ac": "AC-11",
-  "verdict": "NOT-RUN",
+  "verdict": "FAIL",
   "title": "事务回滚与原子写入",
   "spec": "01 §七 AC-11；01 R-10；04 §三 AC-11；03 §2.2/§2.3/§5.3",
-  "binary": null,
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-11/S1 基线快照",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto eval --json --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json snapshot-base.onto",
+      "exit": 5,
+      "status": "FAIL",
       "spec": "eval --out 于合法的 snapshot-base.onto：exit=0，产出快照文件，记录基线 sha256",
       "evidence": [
         {
-          "what": "run",
+          "what": "exit",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "exit=5（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/snapshot.json)",
+          "ok": false,
+          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json 不存在或为空"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "1 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "sha_recorded(baseline)",
+          "ok": false,
+          "detail": "待跟踪文件不存在: /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json"
         }
       ]
     },
     {
       "id": "AC-11/S2 开启事务",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto tx begin --json",
+      "exit": 0,
+      "status": "PASS",
       "spec": "tx begin --json：exit=0；若返回事务标识则捕获（03 §2.2 支持 --id）",
       "evidence": [
         {
-          "what": "run",
-          "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
         }
       ]
     },
     {
       "id": "AC-11/S3 写入非法数据被拒（崩溃点）",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto eval --json --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json illegal-write.onto",
+      "exit": 1,
+      "status": "FAIL",
       "spec": "在事务中写 illegal-write.onto：exit 非 0、报 KEY-001 或 REF-001、且**失败不落盘**（快照 sha256 仍等于基线）—— 01 R-10 语义",
       "evidence": [
         {
-          "what": "run",
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=1（非 0 且属于校验失败语义）"
+        },
+        {
+          "what": "any_code_in(['ONTO-KEY-001', 'ONTO-REF-001'])",
+          "ok": true,
+          "detail": "命中 ['ONTO-REF-001', 'ONTO-KEY-001']（期望至少一个来自 ['ONTO-KEY-001', 'ONTO-REF-001']；实际 ['ONTO-REF-001', 'ONTO-LINT-008', 'ONTO-LINT-008', 'ONTO-LINT-008', 'ONTO-LINT-008', 'ONTO-KEY-001', 'ONTO-LINT-008']）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "7 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "sha_recorded(unchanged)",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "待跟踪文件不存在: /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json"
         }
       ]
     },
     {
       "id": "AC-11/S4 回滚",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto tx rollback --json --id tx-0001",
+      "exit": 0,
+      "status": "PASS",
       "spec": "tx rollback [--id <tx>] --json：exit=0",
       "evidence": [
         {
-          "what": "run",
-          "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
         }
       ]
     },
     {
       "id": "AC-11/S5 回滚后核对",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto eval --json --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/replay.json snapshot-base.onto",
+      "exit": 5,
+      "status": "FAIL",
       "spec": "回滚后：快照 sha256 与基线一致（04 AC-11 第一句）、无临时/锁文件残留（第二句）、基线可重放（崩溃后快照可用）",
       "evidence": [
         {
-          "what": "run",
+          "what": "exit",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "exit=5（期望 0）"
+        },
+        {
+          "what": "sha_recorded(unchanged)",
+          "ok": false,
+          "detail": "待跟踪文件不存在: /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/snapshot.json"
+        },
+        {
+          "what": "no_temp_files()",
+          "ok": true,
+          "detail": "无临时/锁文件残留"
+        },
+        {
+          "what": "file_exists({work}/replay.json)",
+          "ok": false,
+          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-11-yqbdmma3/replay.json 不存在或为空"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "1 条诊断全部在 03 §4 码表内"
         }
       ]
     }

@@ -1,21 +1,51 @@
 {
   "ac": "AC-03",
-  "verdict": "NOT-RUN",
+  "verdict": "PASS",
   "title": "基数冲突",
   "spec": "01 §七 AC-03；04 §三 AC-03；03 §2.3；03 §3.2（CARD-001 示例）",
-  "binary": null,
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-03/S1",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto validate --json tests/fixtures/invalid/cardinality.onto",
+      "exit": 1,
+      "status": "PASS",
       "spec": "validate --json 于一对一关系出现两个目标/两个源：exit=1、ONTO-CARD-001、subject 指向冲突实例、诊断写明基数要求（n..m）",
       "evidence": [
         {
-          "what": "run",
-          "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=1（期望 1）"
+        },
+        {
+          "what": "code_present(ONTO-CARD-001)",
+          "ok": true,
+          "detail": "出现 ONTO-CARD-001"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "6 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "diag_field(ONTO-CARD-001, severity, eq:error)",
+          "ok": true,
+          "detail": "ONTO-CARD-001.severity = 'error'（期望 'error'）"
+        },
+        {
+          "what": "diag_field(ONTO-CARD-001, subject, str_nonempty)",
+          "ok": true,
+          "detail": "ONTO-CARD-001.subject = 'pv:Device/INV-001'"
+        },
+        {
+          "what": "cardinality_stated(ONTO-CARD-001)",
+          "ok": true,
+          "detail": "基数要求出现: '1..1'"
         }
       ]
     }

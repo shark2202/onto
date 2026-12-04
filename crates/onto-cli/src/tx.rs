@@ -193,7 +193,7 @@ pub fn begin(sb: &Sandbox, id: &str) -> Result<TxState, OntoError> {
     with_lock(sb, |storage| {
         fs::create_dir_all(tx_dir(sb))
             .map_err(|e| OntoError::io(format!("建事务目录失败: {e}")))?;
-        let base = FileStorage::load_bytes(storage)?;
+        let base = storage.read_snapshot_bytes()?;
         if let Some(bytes) = &base {
             atomic_write(&base_path(sb, id), bytes)?;
         }
@@ -229,7 +229,7 @@ pub fn write(sb: &Sandbox, id: &str, bytes: &[u8]) -> Result<String, OntoError> 
 pub fn commit(sb: &Sandbox, id: &str) -> Result<(Option<String>, Option<String>), OntoError> {
     let state = load_state(sb, id)?;
     with_lock(sb, |storage| {
-        let current = FileStorage::load_bytes(storage)?;
+        let current = storage.read_snapshot_bytes()?;
         if state.staged_hash.is_some() {
             if let Some(bytes) = &current {
                 changes::append_change(
@@ -266,7 +266,7 @@ pub fn rollback(sb: &Sandbox, id: &str) -> Result<(Option<String>, Option<String
                 }
             }
         }
-        let after = FileStorage::load_bytes(storage)?;
+        let after = storage.read_snapshot_bytes()?;
         clear_state(sb, id)?;
         Ok((state.base_hash.clone(), after.as_deref().map(content_hash)))
     })

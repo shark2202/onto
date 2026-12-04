@@ -1,21 +1,71 @@
 {
   "ac": "AC-02",
-  "verdict": "NOT-RUN",
+  "verdict": "PASS",
   "title": "悬空引用",
   "spec": "01 §七 AC-02；04 §三 AC-02；03 §2.3；03 §3.2",
-  "binary": null,
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-02/S1",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto validate --json tests/fixtures/invalid/dangling-ref.onto",
+      "exit": 1,
+      "status": "PASS",
       "spec": "validate --json 于 D1 指向不存在的 ST9：exit=1、ONTO-REF-001、subject 指向源实体 D1、span 指向源位置、hint 给出修复方向、message 含缺失目标 ST9",
       "evidence": [
         {
-          "what": "run",
-          "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=1（期望 1）"
+        },
+        {
+          "what": "code_present(ONTO-REF-001)",
+          "ok": true,
+          "detail": "出现 ONTO-REF-001"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "6 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "diag_field(ONTO-REF-001, severity, eq:error)",
+          "ok": true,
+          "detail": "ONTO-REF-001.severity = 'error'（期望 'error'）"
+        },
+        {
+          "what": "subject_contains(ONTO-REF-001, D1)",
+          "ok": true,
+          "detail": "ONTO-REF-001.subject = 'D1.station'（要求指向源实体，含 'D1'）"
+        },
+        {
+          "what": "diag_field(ONTO-REF-001, span.file, contains:dangling-ref.onto)",
+          "ok": true,
+          "detail": "ONTO-REF-001.span.file 含 'dangling-ref.onto' → 是"
+        },
+        {
+          "what": "diag_field(ONTO-REF-001, span.line, int_pos)",
+          "ok": true,
+          "detail": "ONTO-REF-001.span.line = 29"
+        },
+        {
+          "what": "diag_field(ONTO-REF-001, span.column, int_pos)",
+          "ok": true,
+          "detail": "ONTO-REF-001.span.column = 3"
+        },
+        {
+          "what": "diag_field(ONTO-REF-001, hint, str_nonempty)",
+          "ok": true,
+          "detail": "ONTO-REF-001.hint = '实体引用必须指向本文件或已导入模型里的 `entity`'"
+        },
+        {
+          "what": "diag_field(ONTO-REF-001, message, contains:ST9)",
+          "ok": true,
+          "detail": "ONTO-REF-001.message 含 'ST9' → 是"
         }
       ]
     }

@@ -1,21 +1,51 @@
 {
   "ac": "AC-04",
-  "verdict": "NOT-RUN",
+  "verdict": "FAIL",
   "title": "非法环与环路径",
   "spec": "01 §七 AC-04；04 §三 AC-04；04 §9.1 确定性；03 §2.3",
-  "binary": null,
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-04/S1",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto validate --json tests/fixtures/invalid/cycle.onto",
+      "exit": 1,
+      "status": "FAIL",
       "spec": "validate --json 于 part_of 成环：exit=1、ONTO-CYCLE-001、message 给出闭合环路径、重复运行 diagnostics 序列一致",
       "evidence": [
         {
-          "what": "run",
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=1（期望 1）"
+        },
+        {
+          "what": "code_present(ONTO-CYCLE-001)",
+          "ok": true,
+          "detail": "出现 ONTO-CYCLE-001"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "5 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "diag_field(ONTO-CYCLE-001, severity, eq:error)",
+          "ok": true,
+          "detail": "ONTO-CYCLE-001.severity = 'error'（期望 'error'）"
+        },
+        {
+          "what": "cycle_path_closed(ONTO-CYCLE-001)",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "环路径 4 段，首尾不闭合: '关系 pv:part_of 声明为无环，但出现环 pv:Device/INV-001 -> pv:Device/INV-002 -> pv:Device/INV-003 -> pv:Device/INV-001'"
+        },
+        {
+          "what": "diagnostics_stable()",
+          "ok": true,
+          "detail": "两次运行 diagnostics 字节一致"
         }
       ]
     }

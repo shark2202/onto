@@ -1,21 +1,41 @@
 {
   "ac": "AC-07",
-  "verdict": "NOT-RUN",
+  "verdict": "FAIL",
   "title": "JSON-LD 回读同构",
   "spec": "01 §七 AC-07；04 §三 AC-07；04 §3.2 同构判定；03 §2.2 export；缺 import 入口见 03 §2.1",
-  "binary": null,
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
   "steps": [
     {
       "id": "AC-07/S1 导出",
-      "cmd": null,
-      "exit": null,
-      "status": "NOT-RUN",
+      "cmd": "onto export --format jsonld --out /var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-07-gk3h5d_3/a.jsonld tests/fixtures/valid/pv.onto",
+      "exit": 5,
+      "status": "FAIL",
       "spec": "export --format jsonld --out 于 valid/pv.onto：exit=0、产出文件存在且是可解析 JSON",
       "evidence": [
         {
-          "what": "run",
+          "what": "exit",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "exit=5（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/a.jsonld)",
+          "ok": false,
+          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-07-gk3h5d_3/a.jsonld 不存在或为空"
+        },
+        {
+          "what": "file_json({work}/a.jsonld)",
+          "ok": false,
+          "detail": "/var/folders/fx/_9b3wvr91jq2f28pmwr7p7sc0000gn/T/ac-ac-07-gk3h5d_3/a.jsonld 不存在"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": false,
+          "detail": "无法判定：stdout 不是可解析的 JSON（03 §1.2 违反）"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
         }
       ]
     },
@@ -29,7 +49,7 @@
         {
           "what": "run",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "命令面不支持：import（03 §2.1 未见入口）"
         }
       ]
     },
@@ -43,7 +63,7 @@
         {
           "what": "run",
           "ok": false,
-          "detail": "ontology 二进制不存在（ONTO_BIN 未设置、PATH 无 onto、target/{debug,release}/onto 均缺失）"
+          "detail": "命令面不支持：inspect（03 §2.1 未见入口）"
         }
       ]
     }
