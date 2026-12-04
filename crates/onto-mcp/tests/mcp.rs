@@ -136,6 +136,46 @@ fn code_of(envelope: &Value) -> Option<&str> {
     envelope["diagnostics"][0]["code"].as_str()
 }
 
+/// **参数/协议层**失败的响应：JSON-RPC `error` 成员 + `error.data` 里的完整信封。
+///
+/// 03 §4 对 `ONTO-MCP-001` 的定义是「工具参数不合法**或**协议错误」——调用没被执行，
+/// 所以它在 `error` 而不在 `result`；03 §5.6 「所有错误返回 diagnostics」由 `error.data`
+/// 满足（信封一字不少）。执行期失败（SEC/IO/LIMIT/STORE…）仍走 `result` + `isError`，
+/// 那由 `envelope()` 管。
+fn error_envelope(response: &Value) -> &Value {
+    assert!(
+        response.get("result").is_none(),
+        "协议层错误不许同时给 result（JSON-RPC 2.0）: {response}"
+    );
+    let error = &response["error"];
+    assert!(
+        error["code"].is_i64(),
+        "参数不合法必须是 JSON-RPC error 帧: {response}"
+    );
+    let data = &error["data"];
+    assert_eq!(
+        data["code"],
+        json!("ONTO-MCP-001"),
+        "error.data.code 必须是 03 §4 的协议层码: {response}"
+    );
+    assert_eq!(data["ok"], json!(false), "信封 ok 必须为 false: {response}");
+    assert!(
+        data["diagnostics"].is_array(),
+        "error.data 必须仍带结构化诊断（03 §5.6）: {response}"
+    );
+    assert!(
+        !data["diagnostics"].as_array().unwrap().is_empty(),
+        "不许返回空诊断数组（R4 丢弃必报）: {response}"
+    );
+    assert!(data["meta"]["tool"].is_string(), "信封必须有 meta.tool: {response}");
+    assert_eq!(
+        data["diagnostics"][0]["severity"],
+        json!("error"),
+        "ONTO-MCP-001 的默认级别是 error（03 §4）: {response}"
+    );
+    data
+}
+
 // ---------------------------------------------------------------------------
 // 1. 五个工具都返回结构化信封（AC-12 主判据）
 // ---------------------------------------------------------------------------
@@ -255,29 +295,37 @@ fn 非法输入返回结构化错误且进程继续服务() {
     // 每帧都有响应，最后一帧是 ping 的 {} ⇒ 进程还活着
     assert_eq!(responses.len(), lines.len(), "响应数应等于帧数: {responses:#?}");
 
-    // 帧层错误码
+    // 帧层错误码（这三个也是「协议错误」⇒ error.data.code 必须是 ONTO-MCP-001）
     assert_eq!(responses[0]["error"]["code"], json!(-32700));
     assert_eq!(responses[1]["error"]["code"], json!(-32600));
     assert_eq!(responses[2]["error"]["code"], json!(-32600));
     assert_eq!(responses[3]["error"]["code"], json!(-32601));
-
-    // 工具层错误：结构化信封 + ONTO-MCP-001，且 ok=false
-    for response in &responses[4..9] {
-        let envelope = envelope(response);
-        assert_eq!(envelope["ok"], json!(false), "应当失败: {envelope}");
+    for index in 0..4 {
+        assert_eq!(
+            responses[index]["error"]["data"]["code"],
+            json!("ONTO-MCP-001"),
+            "帧层错误也要带 03 §4 的协议层码（含「JSON 解析失败」这一类）: {}",
+            responses[index]
+        );
         assert!(
-            code_of(envelope).is_some_and(|code| code.starts_with("ONTO-")),
-            "诊断码必须是 ONTO-* : {envelope}"
+            responses[index]["error"]["data"]["diagnostics"]
+                .as_array()
+                .is_some_and(|d| !d.is_empty()),
+            "帧层错误也必须带结构化诊断: {}",
+            responses[index]
         );
     }
-    // 具体码：未知工具 / 参数冲突 / 类型错 / 缺必填 / 路径越界
-    assert_eq!(code_of(envelope(&responses[4])), Some("ONTO-MCP-001"));
-    assert_eq!(code_of(envelope(&responses[5])), Some("ONTO-MCP-001"));
-    assert_eq!(code_of(envelope(&responses[6])), Some("ONTO-MCP-001"));
-    assert_eq!(code_of(envelope(&responses[7])), Some("ONTO-MCP-001"));
-    // 越界写：沙箱先于"快照是否存在"判定是失败的，两条都是真诊断；
-    // 这里断言必须是 SEC-001 或 IO-001（快照不存在），且一个字节都没写到沙箱外
-    let escape_code = code_of(envelope(&responses[8])).unwrap();
+
+    // 参数层错误四类（未知工具 / 参数冲突 / 类型错 / 缺必填）：协议帧 + ONTO-MCP-001
+    for response in &responses[4..8] {
+        let envelope = error_envelope(response);
+        assert_eq!(code_of(envelope), Some("ONTO-MCP-001"));
+    }
+    // 越界写：是**执行期**失败（沙箱先于"快照是否存在"判定），留在 result + isError。
+    // 两条都是真诊断：SEC-001 或 IO-001（快照不存在），且一个字节都没写到沙箱外。
+    let escape = envelope(&responses[8]);
+    assert_eq!(escape["ok"], json!(false), "应当失败: {escape}");
+    let escape_code = code_of(escape).unwrap();
     assert!(
         escape_code == "ONTO-SEC-001" || escape_code == "ONTO-IO-001",
         "越界导出诊断码: {escape_code}"
@@ -521,7 +569,7 @@ fn 查询三种_format_一致且超_limit_报码() {
     let table = envelope(&responses[2]);
     assert!(table["data"]["text"].as_str().unwrap().starts_with("Station\tDevice\tAlarm"));
 
-    assert_eq!(code_of(envelope(&responses[3])), Some("ONTO-MCP-001"), "limit=0 必须报参数错误");
+    assert_eq!(code_of(error_envelope(&responses[3])), Some("ONTO-MCP-001"), "limit=0 必须报参数错误");
     assert_eq!(code_of(envelope(&responses[4])), Some("ONTO-QUERY-001"), "坏路径必须报查询错误");
     assert_eq!(envelope(&responses[5])["ok"], json!(true), "键限定应当照常命中");
     assert_eq!(
@@ -547,7 +595,7 @@ fn 未知参数与未知导出格式都被显式拒绝() {
     ];
     let run = run_in(&root, &frames, &[]);
     let responses = parse_responses(&run.stdout);
-    let unknown_param = envelope(&responses[0]);
+    let unknown_param = error_envelope(&responses[0]);
     assert_eq!(code_of(unknown_param), Some("ONTO-MCP-001"));
     assert!(
         unknown_param["diagnostics"][0]["message"]
@@ -556,13 +604,68 @@ fn 未知参数与未知导出格式都被显式拒绝() {
             .contains("typo"),
         "诊断必须点名未知参数: {unknown_param}"
     );
-    let unsupported = envelope(&responses[1]);
+    let unsupported = error_envelope(&responses[1]);
     assert_eq!(code_of(unsupported), Some("ONTO-MCP-001"));
     assert!(
         !root.join("out/a.sql").exists(),
         "被拒绝的导出不许留下文件"
     );
     let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 11. AC-12/S3 四类非法输入：每类都报 ONTO-MCP-001(error)，且不吐栈、不崩、确定性
+// ---------------------------------------------------------------------------
+
+#[test]
+fn 四类非法输入都报_onto_mcp_001_且运行两次字节相同() {
+    // 四类（brief #231 点名）：① JSON 解析失败 ② 参数类型错 ③ 缺必填 ④ 未知工具
+    let lines = vec![
+        "{这不是 JSON".to_string(),
+        tool_call(2, "eval", json!({ "source": 42 })).to_string(),
+        tool_call(3, "inspect", json!({})).to_string(),
+        tool_call(4, "__no_such_tool__", json!({})).to_string(),
+        // 连接必须还活着
+        request(5, "tools/list", json!({})).to_string(),
+    ];
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        let root = temp_root("four-classes");
+        let run = run_lines_in(&root, &lines, &[]);
+        assert_eq!(run.code, 0, "不许以非 0 退出（不崩）: {}", run.stderr);
+        assert!(!run.stderr.contains("panicked"), "不许吐栈: {}", run.stderr);
+        let responses = parse_responses(&run.stdout);
+        assert_eq!(responses.len(), lines.len());
+        for (index, kind) in ["JSON 解析失败", "参数类型错", "缺必填", "未知工具"]
+            .iter()
+            .enumerate()
+        {
+            let envelope = error_envelope(&responses[index]);
+            assert_eq!(
+                code_of(envelope),
+                Some("ONTO-MCP-001"),
+                "{kind} 必须报 ONTO-MCP-001: {}",
+                responses[index]
+            );
+            assert!(
+                envelope["diagnostics"][0]["message"]
+                    .as_str()
+                    .is_some_and(|m| !m.trim().is_empty()),
+                "{kind} 的诊断必须有可读说明（不能是空消息）: {}",
+                responses[index]
+            );
+        }
+        // 最后 tools/list 仍然可用
+        assert!(
+            responses[4]["result"]["tools"].as_array().is_some_and(|t| t.len() == 5),
+            "非法输入之后 tools/list 必须仍然可用: {}",
+            responses[4]
+        );
+        outputs.push(run.stdout.clone());
+        let _ = fs::remove_dir_all(&root);
+    }
+    // R5：两次运行 stdout 逐字节相同（错误帧也一样，无时间戳/随机 ID）
+    assert_eq!(outputs[0], outputs[1], "错误帧也必须确定性: 两次输出不同");
 }
 
 /// 用系统工具算 sha256（**外部**复核，不拿自己的实现给自己背书）。

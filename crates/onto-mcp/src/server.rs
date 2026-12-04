@@ -1,17 +1,20 @@
 //! JSON-RPC/MCP 层：方法分发 + stdio 循环（03 §5、02 第十三节）。
 //!
-//! 支持的方法只有四个（MCP 的最小面）：
+//! 支持的方法只有五个（MCP 的最小面）：
 //!
 //! | 方法 | 说明 |
 //! |---|---|
 //! | `initialize` | 返回协议版本、`tools` 能力、`serverInfo`，并在 `_meta.schema_tokens` 里贴 AC-12 的 schema 预算计数 |
 //! | `notifications/initialized` | 通知，不回包 |
 //! | `tools/list` | 五个工具的 JSON Schema（`src/tools.rs`） |
-//! | `tools/call` | 调一个工具，结果 = 03 §3.1 结构化信封 |
+//! | `tools/call` | 调一个工具：**参数/协议层失败**回 JSON-RPC `error`（`-32602`，信封在 `error.data`）；**执行期失败**回 `result` + `isError` + 03 §3.1 结构化信封 |
 //! | `ping` | 空回包 |
 //!
 //! 不实现 `resources/*`、`prompts/*`、`sampling`、网络传输：02 §13 明写「stdio，不监听网络，
 //! 工具面控制在五个」。未实现的方法按 JSON-RPC `-32601` 回，不假装成功。
+//!
+//! 错误归属见 `src/protocol.rs` 模块头的「错误分层」：分界是**调用有没有被执行**，
+//! 两种形态都保留 `diagnostics`（03 §5.6），一条也不静默丢（R4）。
 
 use std::io::{BufRead, Write};
 
@@ -82,7 +85,24 @@ impl Server {
                 if let Err(error) = self.log.record("tools/call", tool.as_deref(), &envelope.diagnostics, ok) {
                     eprintln!("onto-mcp: 日志写入失败（调用结果不受影响）: {error}");
                 }
-                Some(protocol::success(id, tool_result(&envelope)))
+                // 参数/协议层失败 ⇒ 调用**没有执行**，归 JSON-RPC `error`（`-32602`），
+                // 信封放进 `error.data`（03 §4/§5.6，见 `protocol.rs` 的错误分层）。
+                // 工具执行失败（SEC/IO/LIMIT/STORE…）⇒ 调用**执行了**，走 `result` + `isError`。
+                if is_protocol_error(&envelope) {
+                    let message = envelope
+                        .diagnostics
+                        .first()
+                        .map(|diagnostic| diagnostic.message.as_str())
+                        .unwrap_or("工具参数不合法");
+                    Some(protocol::error_frame_envelope(
+                        id,
+                        rpc::INVALID_PARAMS,
+                        message,
+                        &envelope,
+                    ))
+                } else {
+                    Some(protocol::success(id, tool_result(&envelope)))
+                }
             }
             "notifications/initialized" | "shutdown" | "exit" => {
                 self.log.record(&frame.method, None, &[], true).ok();
@@ -207,6 +227,21 @@ fn tool_result(envelope: &Envelope) -> Value {
     })
 }
 
+/// 这封信封是「参数不合法或协议错误」吗？
+///
+/// 判据故意写成**只看码**而不是看某个 `kind` 字段：03 §4 的 `ONTO-MCP-001` 的语义
+/// 就是「工具参数不合法或协议错误」，所以「失败诊断全是 MCP-001」⇔ 调用没被执行。
+/// 一旦信封里混进 `ONTO-SEC-001`/`ONTO-IO-001` 之类，说明执行真的发生了，
+/// 那就是工具执行失败，必须留在 `result` 里（那才是 agent 能读到的执行结果）。
+fn is_protocol_error(envelope: &Envelope) -> bool {
+    !envelope.ok
+        && !envelope.diagnostics.is_empty()
+        && envelope
+            .diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic.code == codes::MCP_001)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -266,20 +301,43 @@ mod tests {
     }
 
     #[test]
-    fn tool_call_without_params_returns_structured_envelope() {
+    fn tool_call_without_params_is_a_protocol_error_frame() {
         let (mut server, root) = server("noparams");
         let frame = protocol::parse_frame(
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{}}"#,
         )
         .unwrap();
         let response = server.handle_frame(frame).unwrap();
-        let result = &response["result"];
-        assert_eq!(result["isError"], json!(true));
-        let envelope = &result["structuredContent"];
+        // 参数不合法 ⇒ 调用没被执行 ⇒ JSON-RPC `error`（-32602），信封在 `error.data`。
+        assert!(response.get("result").is_none(), "不许同时给 result: {response}");
+        let error = &response["error"];
+        assert_eq!(error["code"], json!(rpc::INVALID_PARAMS));
+        assert_eq!(error["data"]["code"], json!(codes::MCP_001));
+        let envelope = &error["data"];
         assert_eq!(envelope["ok"], json!(false));
         assert_eq!(envelope["diagnostics"][0]["code"], json!(codes::MCP_001));
+        assert!(envelope["meta"]["tool"].is_string(), "信封仍要带 meta: {envelope}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn execution_failure_stays_in_result_as_iserr() {
+        let (mut server, root) = server("exec");
+        // 越界路径是**执行期**错误（SEC-001），必须留在 result + isError，而不是变成协议错误。
+        let frame = protocol::parse_frame(
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"eval","arguments":{"files":["../../etc/passwd"]}}}"#,
+        )
+        .unwrap();
+        let response = server.handle_frame(frame).unwrap();
+        assert_eq!(response["result"]["isError"], json!(true), "{response}");
+        let envelope = &response["result"]["structuredContent"];
+        assert_eq!(envelope["ok"], json!(false));
+        assert_eq!(envelope["diagnostics"][0]["code"], json!(codes::SEC_001));
         // content[0].text 与 structuredContent 是同一份 JSON
-        let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+        let text: Value = serde_json::from_str(
+            response["result"]["content"][0]["text"].as_str().unwrap(),
+        )
+        .unwrap();
         assert_eq!(&text, envelope);
         let _ = std::fs::remove_dir_all(&root);
     }
