@@ -45,7 +45,7 @@
         {
           "what": "span_line_at_decl(ONTO-EVID-001, assert)",
           "ok": true,
-          "detail": "span.line=19 指向 'assert A1: Station.code = \"ST-001\" @status(\"verified\")'（要求该行含 'assert'）"
+          "detail": "span.line=20 指向 'assert A1: Station.code = \"ST-001\" @status(\"verified\")'（要求该行含 'assert'）"
         }
       ]
     },

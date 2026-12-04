@@ -1,0 +1,484 @@
+{
+  "ac": "AC-17",
+  "verdict": "PASS",
+  "title": "五视图渲染",
+  "spec": "04 §三 AC-17；03 §2.2 render；04 §八 SVG；04 §9.1｜待 03 补写：data.stats{nodes,edges,layers}",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-17/S0 基线计数（instance 视图的下界来源）",
+      "cmd": "onto --root target/acceptance/ac-17 eval --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "eval --json 于 pv.onto：exit=0，五类计数齐全 —— 作为 instance 视图「不得比模型少」的下界",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "counts_five(pv_counts)",
+          "ok": true,
+          "detail": "五类齐全: entities=3, relations=2, types=3, properties=11, assertions=0"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/schema 第一次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view schema --out work/schema-a.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view schema --out schema-a.svg：exit=0；产物可被 XML 解析；不含时间戳/UUID/PID/绝对路径；stats.nodes > 0（有内容样本不得渲染成空）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/schema-a.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/schema-a.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/schema-a.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=120"
+        },
+        {
+          "what": "file_text_clean({work}/schema-a.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 14（应为 >0 整数）"
+        },
+        {
+          "what": "data_field(stats.edges, int_nonneg)",
+          "ok": true,
+          "detail": "data.stats.edges = 13（应为 >=0 整数）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/schema 第二次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view schema --out work/schema-b.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view schema --out schema-b.svg：exit=0；与第一次产物**逐字节相同**（sha256）——04 AC-17 第 3 句",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/schema-b.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/schema-b.svg 存在且非空"
+        },
+        {
+          "what": "sha_equal({work}/schema-a.svg, {work}/schema-b.svg)",
+          "ok": true,
+          "detail": "两次产物逐字节相同 sha256=a2b6fdd56fe817d4…（10141 B）"
+        },
+        {
+          "what": "xml_parses({work}/schema-b.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=120"
+        },
+        {
+          "what": "file_text_clean({work}/schema-b.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 14（应为 >0 整数）"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/instance 第一次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view instance --out work/instance-a.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view instance --out instance-a.svg：exit=0；产物可被 XML 解析；不含时间戳/UUID/PID/绝对路径；stats.nodes > 0（有内容样本不得渲染成空）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/instance-a.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/instance-a.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/instance-a.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=39"
+        },
+        {
+          "what": "file_text_clean({work}/instance-a.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 3（应为 >0 整数）"
+        },
+        {
+          "what": "data_field(stats.edges, int_nonneg)",
+          "ok": true,
+          "detail": "data.stats.edges = 2（应为 >=0 整数）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/instance 第二次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view instance --out work/instance-b.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view instance --out instance-b.svg：exit=0；与第一次产物**逐字节相同**（sha256）——04 AC-17 第 3 句",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/instance-b.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/instance-b.svg 存在且非空"
+        },
+        {
+          "what": "sha_equal({work}/instance-a.svg, {work}/instance-b.svg)",
+          "ok": true,
+          "detail": "两次产物逐字节相同 sha256=d01d55c4417c65ca…（3720 B）"
+        },
+        {
+          "what": "xml_parses({work}/instance-b.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=39"
+        },
+        {
+          "what": "file_text_clean({work}/instance-b.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 3（应为 >0 整数）"
+        },
+        {
+          "what": "render_covers(pv_counts, entities)",
+          "ok": true,
+          "detail": "stats.nodes=3 ≥ 模型 entities=3；stats={'edges': 2, 'layers': 2, 'nodes': 3}"
+        },
+        {
+          "what": "render_covers(pv_counts, relations)",
+          "ok": true,
+          "detail": "stats.edges=2 ≥ 模型 relations=2；stats={'edges': 2, 'layers': 2, 'nodes': 3}"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/evidence 第一次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view evidence --out work/evidence-a.svg --json work/assertions.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view evidence --out evidence-a.svg：exit=0；产物可被 XML 解析；不含时间戳/UUID/PID/绝对路径；stats.nodes > 0（有内容样本不得渲染成空）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/evidence-a.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/evidence-a.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/evidence-a.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=36"
+        },
+        {
+          "what": "file_text_clean({work}/evidence-a.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 4（应为 >0 整数）"
+        },
+        {
+          "what": "data_field(stats.edges, int_nonneg)",
+          "ok": true,
+          "detail": "data.stats.edges = 3（应为 >=0 整数）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/evidence 第二次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view evidence --out work/evidence-b.svg --json work/assertions.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view evidence --out evidence-b.svg：exit=0；与第一次产物**逐字节相同**（sha256）——04 AC-17 第 3 句",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/evidence-b.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/evidence-b.svg 存在且非空"
+        },
+        {
+          "what": "sha_equal({work}/evidence-a.svg, {work}/evidence-b.svg)",
+          "ok": true,
+          "detail": "两次产物逐字节相同 sha256=0f09c7028468b045…（3493 B）"
+        },
+        {
+          "what": "xml_parses({work}/evidence-b.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=36"
+        },
+        {
+          "what": "file_text_clean({work}/evidence-b.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 4（应为 >0 整数）"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/state 第一次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view state --out work/state-a.svg --json work/evidence-ok.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view state --out state-a.svg：exit=0；产物可被 XML 解析；不含时间戳/UUID/PID/绝对路径；stats.nodes > 0（有内容样本不得渲染成空）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/state-a.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/state-a.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/state-a.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=21"
+        },
+        {
+          "what": "file_text_clean({work}/state-a.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 2（应为 >0 整数）"
+        },
+        {
+          "what": "data_field(stats.edges, int_nonneg)",
+          "ok": true,
+          "detail": "data.stats.edges = 1（应为 >=0 整数）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/state 第二次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view state --out work/state-b.svg --json work/evidence-ok.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view state --out state-b.svg：exit=0；与第一次产物**逐字节相同**（sha256）——04 AC-17 第 3 句",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/state-b.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/state-b.svg 存在且非空"
+        },
+        {
+          "what": "sha_equal({work}/state-a.svg, {work}/state-b.svg)",
+          "ok": true,
+          "detail": "两次产物逐字节相同 sha256=2a401c0c2901531b…（2133 B）"
+        },
+        {
+          "what": "xml_parses({work}/state-b.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=21"
+        },
+        {
+          "what": "file_text_clean({work}/state-b.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 2（应为 >0 整数）"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/impact 第一次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view impact --out work/impact-a.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view impact --out impact-a.svg：exit=0；产物可被 XML 解析；不含时间戳/UUID/PID/绝对路径；stats.nodes > 0（有内容样本不得渲染成空）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/impact-a.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/impact-a.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/impact-a.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=103"
+        },
+        {
+          "what": "file_text_clean({work}/impact-a.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 16（应为 >0 整数）"
+        },
+        {
+          "what": "data_field(stats.edges, int_nonneg)",
+          "ok": true,
+          "detail": "data.stats.edges = 15（应为 >=0 整数）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-17/impact 第二次",
+      "cmd": "onto --root target/acceptance/ac-17 render --view impact --out work/impact-b.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view impact --out impact-b.svg：exit=0；与第一次产物**逐字节相同**（sha256）——04 AC-17 第 3 句",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/impact-b.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-17/work/impact-b.svg 存在且非空"
+        },
+        {
+          "what": "sha_equal({work}/impact-a.svg, {work}/impact-b.svg)",
+          "ok": true,
+          "detail": "两次产物逐字节相同 sha256=206f7218a152ff59…（9207 B）"
+        },
+        {
+          "what": "xml_parses({work}/impact-b.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=103"
+        },
+        {
+          "what": "file_text_clean({work}/impact-b.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 16（应为 >0 整数）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

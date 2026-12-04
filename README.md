@@ -70,8 +70,8 @@ ERKE 是方法，`onto` 是工具。ERKE 里的本体、规则、证据、冲突
 | 项 | 现状 |
 |---|---|
 | crate | `onto-core`（schema / graph / version / store / tx / constraints / evidence / diagnostics / query / diff / lint）、`onto-lang`（lexer / parser / resolver / typecheck / lower）、`onto-export`（jsonld / sql / shacl）、`onto-render`（layered layout / SVG / Mermaid）、`onto-cli`（eval / validate / lint / spec / tx / export）、`onto-mcp`（stdio 五工具） |
-| 规模 | `cargo test --workspace` = **258 passed / 0 failed** |
-| 独立验收 | `bash tools/acceptance/run.sh` → P0 **PASS=8 / FAIL=0 / NOT-RUN=0**（干净重建复验，检查器 rc=0）。P1 九条 AC 尚未出 verdict |
+| 规模 | `cargo test --workspace` = **271 passed / 0 failed** |
+| 独立验收 | `bash tools/acceptance/run.sh` → 全量 **PASS=12 / FAIL=3 / NOT-RUN=2**。其中 P0 八条 **8/0/0 全 PASS**（干净重建复验）；P1 九条中 4 PASS（AC-09 SVG 确定性 / AC-13 断网与越界 / AC-14 基准 / AC-17 五视图）、3 FAIL（AC-10 diff 冲突缺 path / AC-12 MCP 非法输入 / AC-16 lint 口径）、2 NOT-RUN（AC-06 / AC-08 取证路径） |
 | P0 结论 | **通过**（04 §十二 第一条）。逐条证据路径见 `04 §12.1`。**P0 通过 ≠ 功能全部正确**：`require`/`unique` 等约束谓词语义目前无 AC 覆盖 |
 | 打包 | 单文件 release 二进制 **964,688 字节（0.92 MiB）**，目标 ≤ 10 MB；依赖 **0 个 copyleft**。详见 [BENCH.md](BENCH.md)、[LICENSE-AUDIT.md](LICENSE-AUDIT.md) |
 | 已知有损 | 见 `05` Q-11～Q-14。`ONTO-LINT-008` 会对每个源文件命中至少一次（v1 表达不了的构造），因此本项目**只承诺"零 error"，不承诺"零诊断"** |

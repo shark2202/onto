@@ -1,0 +1,83 @@
+{
+  "ac": "AC-09",
+  "verdict": "PASS",
+  "title": "SVG 确定性",
+  "spec": "04 §三 AC-09；04 §3.1 字节一致；04 §9.1 确定性输出；04 §八 SVG；03 §2.1/§2.2 render",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-09/S1 第一次渲染",
+      "cmd": "onto --root target/acceptance/ac-09 render --view schema --out work/a.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view schema --out a.svg：exit=0；产物存在、可被 XML 解析器读取、不含时间戳/UUID/PID/绝对路径",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/a.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-09/work/a.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/a.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=120"
+        },
+        {
+          "what": "file_text_clean({work}/a.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-09/S2 第二次渲染并比 SHA-256",
+      "cmd": "onto --root target/acceptance/ac-09 render --view schema --out work/b.svg --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view schema --out b.svg：exit=0；a.svg 与 b.svg 逐字节相同（04 §3.1）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/b.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-09/work/b.svg 存在且非空"
+        },
+        {
+          "what": "sha_equal({work}/a.svg, {work}/b.svg)",
+          "ok": true,
+          "detail": "两次产物逐字节相同 sha256=a2b6fdd56fe817d4…（10141 B）"
+        },
+        {
+          "what": "xml_parses({work}/b.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=120"
+        },
+        {
+          "what": "file_text_clean({work}/b.svg, deterministic-output)",
+          "ok": true,
+          "detail": "无时间戳/UUID/PID/绝对路径"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

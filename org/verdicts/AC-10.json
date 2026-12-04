@@ -1,0 +1,88 @@
+{
+  "ac": "AC-10",
+  "verdict": "FAIL",
+  "title": "diff 与三方合并",
+  "spec": "04 §三 AC-10；03 §2.1/§2.2 diff·merge；03 §2.3 退出码 4；03 §3.1；03 §4 CONFLICT-001｜待 03 补写：data.changes[*].{kind,id} 与 data.conflicts[*].{path,base,ours,theirs}",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-10/S1 diff 按稳定 ID 列增删改",
+      "cmd": "onto --root target/acceptance/ac-10 diff work/base.onto work/ours.onto --json",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "diff base ours --json：exit=0；data.changes 非空；每项带 kind（∈ added/removed/modified）与 id（稳定标识）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "list_objects_have_fields(changes, kind,id)",
+          "ok": true,
+          "detail": "2 项均带 ['kind', 'id']；首项={'fields': [{'base': '100.0', 'field': 'properties.capacity', 'target': '120.0'}], 'group': 'entity', 'id': 'pv:Device/INV-001', 'kind': 'modified'}"
+        },
+        {
+          "what": "list_objects_field_in(changes, kind, added,removed,modified)",
+          "ok": true,
+          "detail": "kind 取值均在 ['added', 'modified', 'removed'] 内（实际 ['added', 'modified']）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-10/S2 三方合并冲突：退出码 4 + CONFLICT-001 + 三方值",
+      "cmd": "onto --root target/acceptance/ac-10 merge work/base.onto work/ours.onto work/theirs.onto --out work/merged.onto --json",
+      "exit": 4,
+      "status": "FAIL",
+      "spec": "merge base ours theirs --out merged.onto --json：exit=4（03 §2.3）；报 ONTO-CONFLICT-001(error)；data.conflicts 每项带 path/base/ours/theirs",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=4（期望 4）"
+        },
+        {
+          "what": "code_present(ONTO-CONFLICT-001)",
+          "ok": true,
+          "detail": "出现 ONTO-CONFLICT-001"
+        },
+        {
+          "what": "diag_field(ONTO-CONFLICT-001, severity, eq:error)",
+          "ok": true,
+          "detail": "ONTO-CONFLICT-001.severity = 'error'（期望 'error'）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "1 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "list_objects_have_fields(conflicts, path,base,ours,theirs)",
+          "ok": false,
+          "detail": "1/1 项不合格: [\"第0项缺/空 ['path']\"]"
+        },
+        {
+          "what": "file_absent({work}/merged.onto)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-10/work/merged.onto 未产出（符合）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

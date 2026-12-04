@@ -1,0 +1,18 @@
+{
+  "ac": "AC-03",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "note": "计时随机器负载逐次不同，故与 verdict 分开落盘；判据不读本文件。",
+  "targets_ms": {
+    "AC-14/S2": 2000,
+    "AC-14/S3": 500,
+    "AC-14/S5": 3000
+  },
+  "steps": [
+    {
+      "label": "AC-03/S1",
+      "wall_ms": 3.1,
+      "exit": 1,
+      "cmd": "onto --root target/acceptance/ac-03 validate --json work/cardinality.onto"
+    }
+  ]
+}

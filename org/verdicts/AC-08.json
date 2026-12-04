@@ -1,0 +1,38 @@
+{
+  "ac": "AC-08",
+  "verdict": "NOT-RUN",
+  "title": "SQL 转义与注入",
+  "spec": "04 §三 AC-08；04 §八 SQL DDL；04 §十 SQL 注入；03 §2.1/§2.2 export",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-08/S1 导出 DDL",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "export --format sql：exit=0，产出非空 DDL 文件",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "fixture 缺失: tests/fixtures/invalid/sql-malicious.onto"
+        }
+      ]
+    },
+    {
+      "id": "AC-08/S2 目标数据库解析 + 无注入",
+      "cmd": null,
+      "exit": null,
+      "status": "NOT-RUN",
+      "spec": "同一份 DDL：建立体执行（sqlite3）成功；CREATE TABLE 条数 == 建出表数；注入目标表名不出现；每条表名以双引号定界",
+      "evidence": [
+        {
+          "what": "run",
+          "ok": false,
+          "detail": "fixture 缺失: tests/fixtures/invalid/sql-malicious.onto"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

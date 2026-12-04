@@ -1,0 +1,117 @@
+{
+  "ac": "AC-12",
+  "verdict": "FAIL",
+  "title": "MCP 五工具与预算",
+  "spec": "04 §三 AC-12；03 §五（5.1–5.6）；03 §4 ONTO-MCP-001；03 §2.1 mcp｜待 03 补写：token 计量口径与「结构化信封」的字段判据",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-12/S1 工具面与 schema 预算",
+      "cmd": "onto mcp",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "initialize + tools/list：工具面恰为五个（03 §五）；五个工具 schema 总量 ≤1500 tokens（03 §5.6，口径见文件头 ①）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "mcp_tools(eval,inspect,tx,query,export)",
+          "ok": true,
+          "detail": "工具面恰为五个: ['eval', 'export', 'inspect', 'query', 'tx']"
+        },
+        {
+          "what": "mcp_budget(1500)",
+          "ok": true,
+          "detail": "五个工具 schema 2421 B ≈ 807 tokens（上限 1500，口径 ceil(bytes/3) 上界）"
+        },
+        {
+          "what": "data_field(schema_bytes, int_pos)",
+          "ok": true,
+          "detail": "data.schema_bytes = 2421（应为 >0 整数）"
+        },
+        {
+          "what": "data_field(schema_tokens, int_pos)",
+          "ok": true,
+          "detail": "data.schema_tokens = 807（应为 >0 整数）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        }
+      ]
+    },
+    {
+      "id": "AC-12/S2 五个工具各调一次都返回结构化信封",
+      "cmd": "onto mcp",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "依次调用 eval / inspect / tx / query / export（inspect·query·export 用 eval 返回的 model_id）：5/5 次 result 含 ok 与 diagnostics；连接在最后仍可用",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "mcp_envelopes(5)",
+          "ok": true,
+          "detail": "5/5 次调用返回结构化信封（含 ok 与 diagnostics，03 §5.6）"
+        },
+        {
+          "what": "mcp_alive()",
+          "ok": true,
+          "detail": "非法输入之后 tools/list 仍然可用（连接没崩）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        }
+      ]
+    },
+    {
+      "id": "AC-12/S3 非法输入不崩溃（报 ONTO-MCP-001）",
+      "cmd": "onto mcp",
+      "exit": 0,
+      "status": "FAIL",
+      "spec": "三次非法调用（source 类型错 / 未知工具名 / 非法 tx action）必须各报 ONTO-MCP-001（03 §4/§5.6）；且之后 tools/list 仍可用（不抛裸异常、连接不崩）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "code_present(ONTO-MCP-001)",
+          "ok": false,
+          "detail": "未出现 ONTO-MCP-001（实际 codes=[]）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "mcp_alive()",
+          "ok": true,
+          "detail": "非法输入之后 tools/list 仍然可用（连接没崩）"
+        },
+        {
+          "what": "data_field(calls_ok, int_nonneg)",
+          "ok": true,
+          "detail": "data.calls_ok = 0（应为 >=0 整数）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

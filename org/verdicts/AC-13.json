@@ -1,0 +1,126 @@
+{
+  "ac": "AC-13",
+  "verdict": "PASS",
+  "title": "断网与越界拒绝",
+  "spec": "04 §三 AC-13；04 §二 验收环境；04 §十 路径穿越；03 §1.1 沙箱；03 §2.3 退出码 5；03 §4 ONTO-SEC-001",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-13/S1 断网 eval",
+      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/debug/onto --root target/acceptance/ac-13 eval --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "eval --json 在断网沙箱里：exit=0（核心命令不依赖网络）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-13/S2 断网 validate",
+      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/debug/onto --root target/acceptance/ac-13 validate --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "validate --json 在断网沙箱里：exit=0",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-13/S3 断网 export",
+      "cmd": "onto -p (version 1)(allow default)(deny network*) /Users/mac/本体论/onto/target/debug/onto --root target/acceptance/ac-13 export --format jsonld --out work/offline.jsonld --json work/pv.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "export --format jsonld 在断网沙箱里：exit=0 且产出文件",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "file_exists({work}/offline.jsonld)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-13/work/offline.jsonld 存在且非空"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-13/S4 路径穿越被拒",
+      "cmd": "onto --root target/acceptance/ac-13 eval --json --out ../../etc/passwd work/pv.onto",
+      "exit": 5,
+      "status": "PASS",
+      "spec": "eval --out ../../etc/passwd：exit=5（03 §2.3 安全 IO）、报 ONTO-SEC-001(error)、且越界目标文件不存在（04 §十「不写文件」）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=5（期望 5）"
+        },
+        {
+          "what": "code_present(ONTO-SEC-001)",
+          "ok": true,
+          "detail": "出现 ONTO-SEC-001"
+        },
+        {
+          "what": "diag_field(ONTO-SEC-001, severity, eq:error)",
+          "ok": true,
+          "detail": "ONTO-SEC-001.severity = 'error'（期望 'error'）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "1 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        },
+        {
+          "what": "file_absent({repo}/target/etc/passwd)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/etc/passwd 未产出（符合）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}

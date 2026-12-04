@@ -1,0 +1,160 @@
+{
+  "ac": "AC-14",
+  "verdict": "PASS",
+  "title": "基准记录",
+  "spec": "04 §三 AC-14；01 N-01；04 §9.2 确定性/性能；04 §八 跨格式",
+  "binary": "/Users/mac/本体论/onto/target/debug/onto",
+  "steps": [
+    {
+      "id": "AC-14/S1 生成 1 万节点/5 万边样本",
+      "cmd": "onto generate scale-10k50k",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "确定性生成规模样本（1000 Station + 3000 Device + 6000 Alarm = 10000 节点；located_at 3000 + raises 47000 = 50000 边），落在 --root 之内",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "data_field(nodes, int_eq:10000)",
+          "ok": true,
+          "detail": "data.nodes = 10000（应等于 10000）"
+        },
+        {
+          "what": "data_field(edges, int_eq:50000)",
+          "ok": true,
+          "detail": "data.edges = 50000（应等于 50000）"
+        },
+        {
+          "what": "data_field(bytes, int_pos)",
+          "ok": true,
+          "detail": "data.bytes = 959403（应为 >0 整数）"
+        }
+      ]
+    },
+    {
+      "id": "AC-14/S2 校验 1 万节点/5 万边",
+      "cmd": "onto --root target/acceptance/ac-14 validate --json work/scale-10k50k.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "validate --json：exit=0（规模合法）；耗时与 N-01 的 2000 ms 比较并记录",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "bench_under(AC-14/S2, 2000)",
+          "ok": true,
+          "detail": "AC-14/S2 对 N-01 目标 2000 ms（数字见 AC-14.bench.json）（非 release 构建：仅记录，不参与 N-01 比对；复跑用 target/release/onto）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-14/S3 三跳路径查询 1 万节点/5 万边",
+      "cmd": "onto --root target/acceptance/ac-14 query Station -> Device -> Alarm --format json --limit 200000 --json work/scale-10k50k.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "query 'Station -> Device -> Alarm' --format json：exit=0、结果行非空；耗时与 N-01 的 500 ms 比较并记录（行数即 04 §9.2 的「结果行数」）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "bench_under(AC-14/S3, 500)",
+          "ok": true,
+          "detail": "AC-14/S3 对 N-01 目标 500 ms（数字见 AC-14.bench.json）（非 release 构建：仅记录，不参与 N-01 比对；复跑用 target/release/onto）"
+        },
+        {
+          "what": "data_field(rows, list_nonempty)",
+          "ok": true,
+          "detail": "data.rows = [{'Alarm': 'pv:Alarm/A-00000', 'Device': 'pv:Device/D-00000', 'Station': 'pv:Station/S-00000', 'relations': ['pv:located…（应为非空数组）"
+        },
+        {
+          "what": "all_codes_known()",
+          "ok": true,
+          "detail": "0 条诊断全部在 03 §4 码表内"
+        },
+        {
+          "what": "no_internal()",
+          "ok": true,
+          "detail": "无 ONTO-INTERNAL-001"
+        }
+      ]
+    },
+    {
+      "id": "AC-14/S4 生成渲染规模样本（2000 节点/5000 边）",
+      "cmd": "onto generate scale-2k5k",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "确定性生成 200 + 600 + 1200 = 2000 节点、600 + 4400 = 5000 边（04 §9.2 渲染场景）",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "data_field(nodes, int_eq:2000)",
+          "ok": true,
+          "detail": "data.nodes = 2000（应等于 2000）"
+        },
+        {
+          "what": "data_field(edges, int_eq:5000)",
+          "ok": true,
+          "detail": "data.edges = 5000（应等于 5000）"
+        }
+      ]
+    },
+    {
+      "id": "AC-14/S5 渲染 2000 节点/5000 边",
+      "cmd": "onto --root target/acceptance/ac-14 render --view instance --out work/big.svg --json work/scale-2k5k.onto",
+      "exit": 0,
+      "status": "PASS",
+      "spec": "render --view instance：exit=0、产物非空；耗时与 N-01 的 3000 ms 比较并记录",
+      "evidence": [
+        {
+          "what": "exit",
+          "ok": true,
+          "detail": "exit=0（期望 0）"
+        },
+        {
+          "what": "bench_under(AC-14/S5, 3000)",
+          "ok": true,
+          "detail": "AC-14/S5 对 N-01 目标 3000 ms（数字见 AC-14.bench.json）（未超限）"
+        },
+        {
+          "what": "file_exists({work}/big.svg)",
+          "ok": true,
+          "detail": "/Users/mac/本体论/onto/target/acceptance/ac-14/work/big.svg 存在且非空"
+        },
+        {
+          "what": "xml_parses({work}/big.svg)",
+          "ok": true,
+          "detail": "XML 解析通过：根=<svg> 元素数=24609"
+        },
+        {
+          "what": "data_field(stats.nodes, int_pos)",
+          "ok": true,
+          "detail": "data.stats.nodes = 2000（应为 >0 整数）"
+        }
+      ]
+    }
+  ],
+  "note": "NOT-RUN 绝不折算 PASS；判据只认命令+退出码+输出（04 一、验收原则）。"
+}
