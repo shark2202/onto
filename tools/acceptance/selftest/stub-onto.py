@@ -109,6 +109,22 @@ def d(code, msg, span, subject=None, hint=None, severity="error"):
     return out
 
 
+def _first_line_containing(path, needle):
+    """fixture 里第一个含 needle 的行号（1 基）。
+
+    替身**不硬编码行号**：判据要求「span 落到断言行」，而行号随 fixture 演进（@fixtures 一改
+    注释就漂）。硬编码会让控制组因为**替身陈旧**变红——那是自证失效，不是判据在起作用。
+    """
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            for i, line in enumerate(fh, 1):
+                if needle in line:
+                    return i
+    except OSError:
+        pass
+    return 1
+
+
 def by_fixture(verb, path):
     name = os.path.basename(path or "")
     span = {"file": name, "line": 17, "column": 1}
@@ -130,9 +146,11 @@ def by_fixture(verb, path):
         return 1, [d("ONTO-CYCLE-001", "关系 part_of 成环: " + path_tail + tail,
                      {"file": name, "line": 27, "column": 3}, "pv:Device/D1", "打断环")]
     if name == "missing-evidence.onto" and verb == "lint":
-        # 判据口径（裁决 18）：subject = 实体稳定标识，span 落到断言行（fixture 第 19 行 `assert A1: …`）。
+        # 判据口径（裁决 18）：subject = 实体稳定标识，span 落到断言行（fixture 里的 `assert A1: …`）。
+        # 行号从文件现取，不写死（fixture 改一行注释就会漂）。
+        line = _first_line_containing(path, "assert A1:")
         return 1, [d("ONTO-EVID-001", "断言 A1 状态 verified 但缺少证据",
-                     {"file": name, "line": 19, "column": 1}, "pv:Station/ST-001", "补 @evidence")]
+                     {"file": name, "line": line, "column": 1}, "pv:Station/ST-001", "补 @evidence")]
     if name == "evidence-ok.onto" and verb == "lint":
         return 0, []
     if name == "multi-code.onto":
@@ -296,7 +314,8 @@ def main(argv):
     if verb == "mcp":
         return mcp_loop(sys.stdin, sys.stdout)
     if verb in ("eval", "validate", "lint"):
-        code, diags = by_fixture(verb, path)
+        # 传 --root 解析后的**真路径**：by_fixture 里的行号要从文件现取（不硬编码）。
+        code, diags = by_fixture(verb, under_root(path) if path else path)
         data = {}
         if verb == "eval" and path:
             counts = counts_for(path)
