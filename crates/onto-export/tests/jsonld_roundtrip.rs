@@ -14,16 +14,15 @@ use onto_core::schema::{
 };
 use onto_core::version::Bitemporal;
 use onto_export::jsonld::{
-    context, export_jsonld, export_jsonld_bytes, import_jsonld, ASSERTIONS_KEY, SCHEMA_KEY,
+    context_for, export_jsonld, export_jsonld_bytes, import_jsonld, Vocabulary, ASSERTIONS_KEY,
+    META_KEY, SCHEMA_KEY,
 };
 
 fn demo_schema() -> Schema {
     let mut schema = Schema::new("pv");
-    schema.add_namespace(Namespace::new(
-        "pv",
-        "pv",
-        "https://example.com/pv/",
-    ));
+    // W11：`@context` 由模型命名空间生成，占位域名（example.com 等）被 AC-22 明令禁止，
+    // 所以样本用确定性的 URN 基座（不是占位域名，也不依赖网络解析）。
+    schema.add_namespace(Namespace::new("pv", "pv", "urn:onto:pv:"));
     schema.add_type(TypeDef::new("pv:Station", "Station", TypeKind::Entity));
     let mut device_type = TypeDef::new("pv:Device", "Device", TypeKind::Entity);
     device_type.label = Some("设备".into());
@@ -183,7 +182,14 @@ fn export_covers_schema_and_instances() {
     let graph = demo_graph();
     let document = parse_document(&graph);
 
-    assert_eq!(document["@context"], context(), "@context 必须是固定常量");
+    assert_eq!(
+        document["@context"],
+        context_for(&Vocabulary::from_schema(&demo_schema()).unwrap()),
+        "@context 必须由模型命名空间生成（AC-22）"
+    );
+    assert_eq!(document["@context"]["@version"], json!(1.1));
+    assert_eq!(document["@context"]["pv"], json!("urn:onto:pv:"));
+    assert_eq!(document[META_KEY]["format"], json!("jsonld"), "文件头必须声明格式");
     assert_eq!(
         document[SCHEMA_KEY]["defaultNamespace"],
         json!("pv"),
@@ -212,8 +218,9 @@ fn export_covers_schema_and_instances() {
         .expect("关系实例必须出现在 @graph 里");
     assert_eq!(edge["@type"], json!("located_at"));
     assert_eq!(edge["onto:kind"], json!("relation"));
-    assert_eq!(edge["onto:from"], json!("pv:Device/D1"));
-    assert_eq!(edge["onto:to"], json!("pv:Station/ST1"));
+    // W11：端点写成节点引用（`{"@id": …}`），JSON-LD expansion 才产得出真正的边。
+    assert_eq!(edge["onto:from"], json!({"@id": "pv:Device/D1"}));
+    assert_eq!(edge["onto:to"], json!({"@id": "pv:Station/ST1"}));
     assert_eq!(edge["since"], json!("2023-06"), "关系属性映射为谓词");
 
     // 实体：属性平铺为谓词，元数据走 onto:*。
@@ -229,35 +236,42 @@ fn export_covers_schema_and_instances() {
     assert_eq!(device_node["onto:label"], json!(["设备-D1"]));
     assert_eq!(device_node["onto:status"], json!("active"));
     assert_eq!(device_node["prov:wasDerivedFrom"], json!(["ev:001"]));
-    assert_eq!(device_node["onto:validFrom"], json!("2024-01-01T00:00:00Z"));
+    assert_eq!(device_node["time:hasBeginning"], json!("2024-01-01T00:00:00Z"));
     assert_eq!(device_node["onto:txFrom"], json!("2024-01-02T00:00:00Z"));
     assert_eq!(device_node["onto:span"]["file"], json!("model.onto"));
     assert_eq!(device_node["onto:span"]["column"], json!(5));
     assert_eq!(device_node["onto:span"]["len"], json!(4));
     assert!(
-        device_node.get("onto:validTo").is_none(),
+        device_node.get("time:hasEnd").is_none(),
         "未声明的时态字段不写出，避免伪造事实"
     );
 }
 
-// DONE 2：@context 固定 —— 是内联常量对象，不是指向网络的 URL。
+// DONE 2：@context 由模型生成 —— 内联对象（不指向网络），且随模型命名空间变化。
 #[test]
-fn context_is_fixed_and_offline() {
-    let expected = json!({
-        "@vocab": "https://onto.example/vocab#",
-        "onto": "https://onto.example/onto#",
-        "prov": "http://www.w3.org/ns/prov#",
-        "xsd": "http://www.w3.org/2001/XMLSchema#",
-    });
-    assert_eq!(context(), expected);
+fn context_is_generated_from_model_and_offline() {
+    let vocabulary = Vocabulary::from_schema(&demo_schema()).unwrap();
+    let expected = context_for(&vocabulary);
+    assert!(expected.is_object(), "@context 必须是内联对象；字符串（远程上下文）会引入网络依赖");
+    assert_eq!(expected["@version"], json!(1.1), "AC-22：必须声明 JSON-LD 1.1");
+    assert_eq!(
+        expected["@vocab"], json!("urn:onto:pv:"),
+        "AC-22：@vocab = 默认命名空间的 iri_base"
+    );
 
+    // 断言「随模型变化」而不是「固定常量」：换一个 schema 就必须换一份 @context，
+    // 否则「每个前缀映射到它自己的 IRI」这条无法成立。
+    let mut other = Schema::new("ops");
+    other.add_namespace(Namespace::new("ops", "ops", "urn:onto:ops:"));
+    let other_context = context_for(&Vocabulary::from_schema(&other).unwrap());
+    assert_eq!(other_context["@vocab"], json!("urn:onto:ops:"));
+    assert_eq!(other_context["ops"], json!("urn:onto:ops:"));
+    assert_ne!(other_context, expected, "@context 必须随模型命名空间变化");
+
+    // 同一模型的空图与有实例图：@context 相同（只由 schema 决定，与实例无关）。
     let empty = parse_document(&Graph::new(demo_schema()));
     let full = parse_document(&demo_graph());
-    assert_eq!(empty["@context"], full["@context"], "同一 @context 不随图变化");
-    assert!(
-        expected.is_object(),
-        "@context 必须是内联对象；字符串（远程上下文）会引入网络依赖"
-    );
+    assert_eq!(empty["@context"], full["@context"], "同一 @context 不随实例变化");
 }
 
 // DONE 3：确定性 —— 同输入两次导出字节完全一致；插入顺序不影响字节。
