@@ -15,4 +15,7 @@ onto-lang = { path = "../onto-lang" }
 onto-export = { path = "../onto-export" }
 # P1 渲染接线（brief #212）：`render --view X` 与 `export --format svg|mermaid`。
 onto-render = { path = "../onto-render" }
+# W14 OWL 2 入口（brief #320）：`onto owl import|export|check|profile|render`。
+# 只**调**这个 crate 的函数（02 §19.7 双入口同源）：检查/判定/读写一律不在这里重写。
+onto-owl = { path = "../onto-owl" }
 serde_json = "1"

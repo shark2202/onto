@@ -119,6 +119,7 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
 /// 已实现的能力小结，用于用法错误提示（不假装更多）。
 pub fn implemented_summary() -> &'static str {
     "eval / validate / lint / query / diff / merge / mcp / spec / \
+     owl import|export|check|profile|render / \
      tx begin|write|commit|rollback / \
      export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... \
      （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary）"

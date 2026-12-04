@@ -1,0 +1,824 @@
+//! `onto owl` 命令面：OWL 2 的**编辑面 + 结构校验 + 交换**（02 §19、03 §2.2 的五条 `owl *`）。
+//!
+//! 边界（02 §19.1、NG-01）：**不做推理**。没有 `owl_reason` / `classify` / `consistency`，
+//! 本模块也不含任何闭包/求解/分类代码。要推理就 `onto owl export --format functional`
+//! 交给 ELK/HermiT。
+//!
+//! # 判据只在库里（04 AC-30 的一半）
+//!
+//! 本模块**没有任何一条检查逻辑**：`check` 只调 [`onto_owl::check::check_report`]，
+//! `profile` 只调 [`onto_owl::profile::profile`]，读写只调 [`onto_owl::syntax`]，
+//! 视图只调 [`onto_render::owl_views`]。入口层做的事只有四件——
+//! 解析参数、读文件、把库的返回值放进 03 §3.1 信封、按 03 §2.3 给退出码。
+//! 这样 CLI 与 MCP 才是**同一诊断集合**（同源同信封）。用例
+//! `owl_check_diagnostics_are_the_library_set` 直接拿库的返回值逐条比 CLI 的 stdout：
+//! 谁在入口层私加一条检查，它就红。
+//!
+//! # 格式
+//!
+//! 03 §2.2 列了 `functional / rdfxml / turtle` 三个值。**只有 `functional` 是有实现的**：
+//! `crates/onto-owl/src/rdfxml.rs`、`turtle.rs` 在当前 main 上是 1 行空模块（RDF 侧属
+//! @owl-rdf 的 OWN）。所以本入口对这两个值**显式拒绝**（用法错误、退出码 2），
+//! 而不是读成空本体、也不是导出成半份产物——那两种都是 R3 禁止的静默丢。
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+
+use serde_json::{json, Value};
+
+use onto_core::api::{codes, Diagnostic, OntoError};
+use onto_core::store::{atomic_write, content_hash};
+use onto_owl::check::{self, CheckKind};
+use onto_owl::model::{AxiomKind, ClassExpression, Entity, Ontology, PropertyExpression};
+use onto_owl::profile;
+use onto_owl::syntax;
+use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, OwlView, SubClassOf};
+
+use crate::args::Args;
+use crate::output::Out;
+use crate::sandbox::Sandbox;
+
+/// 03 §2.2 的 `owl *` 格式取值（顺序即提示串顺序）。
+pub const FORMATS: [&str; 3] = ["functional", "rdfxml", "turtle"];
+
+/// OWL 2 序列化格式（03 §2.2）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Format {
+    /// W3C OWL 2 Functional Syntax（`.ofn`）。**唯一已实现**的一侧。
+    Functional,
+    /// RDF/XML（`.owl` / `.rdfxml`）。库侧未实现（@owl-rdf）。
+    Rdfxml,
+    /// Turtle（`.ttl`）。库侧未实现（@owl-rdf）。
+    Turtle,
+}
+
+impl Format {
+    /// `--format` 的取值（附常见别名；大小写不敏感）。
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "functional" | "func" | "ofn" => Some(Self::Functional),
+            "rdfxml" | "rdf-xml" | "rdf" | "xml" | "owl" => Some(Self::Rdfxml),
+            "turtle" | "ttl" => Some(Self::Turtle),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Functional => "functional",
+            Self::Rdfxml => "rdfxml",
+            Self::Turtle => "turtle",
+        }
+    }
+
+    /// 按扩展名判定（03 §2.2：不写 `--format` 时靠扩展名）。
+    ///
+    /// 无扩展名/未知扩展名返回 `None`，由入口层报用法错误——**不猜**成 functional
+    /// （猜错就是把一份 RDF/XML 当 Functional Syntax 解析，然后报一堆 PARSE-001）。
+    pub fn from_path(rel: &str) -> Option<Self> {
+        let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+        let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase())?;
+        match ext.as_str() {
+            "ofn" | "func" | "functional" => Some(Self::Functional),
+            "owl" | "rdfxml" | "rdf" | "xml" => Some(Self::Rdfxml),
+            "ttl" | "turtle" => Some(Self::Turtle),
+            _ => None,
+        }
+    }
+}
+
+/// 未实现格式的**显式**拒绝消息（含归属与可用替代，不假装成功）。
+fn unavailable(format: Format, direction: &str) -> String {
+    format!(
+        "`--format {}` 的{direction}实现放在 crates/onto-owl/src/{}.rs（@owl-rdf 的 OWN），\
+         当前 main 上仍是 1 行空模块：入口层显式拒绝，不假装成功（R3 丢弃必报）。\
+         现可用：`--format functional`（OWL 2 规范语法，往返保真度最高）",
+        format.as_str(),
+        format.as_str()
+    )
+}
+
+/// 只有 Functional Syntax 两端都实现了。
+fn ensure_supported(format: Format, direction: &str) -> Result<(), String> {
+    match format {
+        Format::Functional => Ok(()),
+        other => Err(unavailable(other, direction)),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 载入
+// ---------------------------------------------------------------------------
+
+/// 载入失败：IO/沙箱错（`OntoError`）与「文法层没读动」（诊断集合）必须分开——
+/// 后者要把**全部**诊断交回去，只报第一条就等于丢信息（R3）。
+enum LoadError {
+    Onto(OntoError),
+    Diagnostics(Vec<Diagnostic>),
+}
+
+fn emit_load_error(out: &Out, error: LoadError, strict: bool) -> i32 {
+    match error {
+        LoadError::Onto(error) => crate::fail(out, error),
+        LoadError::Diagnostics(diagnostics) => {
+            crate::finish(out, None, escalate(diagnostics, strict))
+        }
+    }
+}
+
+/// 读入模式（`ReadOptions::require_declared` 的两个口径，02 §19.3）。
+///
+/// **为什么必须有两个**：未声明 IRI 在两条命令面里是两件不同的事——
+///
+/// - `import` / `export` 是**交换**：产物要被 Protégé/OWL API 打开（02 §19.3.1 第 4 条
+///   要求显式 `Declaration`）。所以这里保持闭世界默认（`true`）：未声明 ⇒ `ONTO-REF-001`
+///   ⇒ 退出码 1，**不偷偷补声明**。
+/// - `check` / `profile` / `render` 是**诊断/看**：未声明 IRI 是 `check` 的**第 5 类**
+///   （`check_undeclared_iris` ⇒ `ONTO-REF-001`，带 subject/hint，04 AC-26 要按类取证）。
+///   读入层若先拦下来，这一类就**永远不可达**（用户只看到一条读失败、其它四类一条也看不见）。
+///   所以走 `true` ⇒ `false`，让库里那份检查自己报。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadMode {
+    /// 闭世界：未声明 IRI 在读入层就是 error（import/export）。
+    ClosedWorld,
+    /// 未声明 IRI 交给 `check` / `profile` 判定（check/profile/render）。
+    DeferUndeclared,
+}
+
+impl ReadMode {
+    fn options(self) -> syntax::ReadOptions {
+        match self {
+            Self::ClosedWorld => syntax::ReadOptions::default(),
+            Self::DeferUndeclared => syntax::ReadOptions {
+                require_declared: false,
+            },
+        }
+    }
+}
+
+/// 读一个 Functional Syntax 文档（`.ofn`）。
+///
+/// 入口层不拦、不改、不补声明：未声明 IRI 的处置由 [`ReadMode`] 决定。
+fn load_functional(
+    sb: &Sandbox,
+    rel: &str,
+    mode: ReadMode,
+) -> Result<(Ontology, String), LoadError> {
+    let path = sb.input(rel).map_err(LoadError::Onto)?;
+    let shown = sb.display(&path);
+    let text = fs::read_to_string(&path).map_err(|e| {
+        LoadError::Onto(
+            OntoError::io(format!("读文件 {shown} 失败: {e}"))
+                .with_hint("OWL 2 文档必须是 UTF-8 文本；路径相对 --root 解析"),
+        )
+    })?;
+    match syntax::read_functional_with_options(&text, &shown, &mode.options()) {
+        Ok(onto) => Ok((onto, shown)),
+        Err(diagnostics) => Err(LoadError::Diagnostics(diagnostics)),
+    }
+}
+
+/// `--strict`：warning 升级为 error（03 §2.3）。只改严重级，不改条数/内容。
+fn escalate(diagnostics: Vec<Diagnostic>, strict: bool) -> Vec<Diagnostic> {
+    if strict {
+        diagnostics.into_iter().map(Diagnostic::escalated).collect()
+    } else {
+        diagnostics
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 入口分派
+// ---------------------------------------------------------------------------
+
+/// `onto owl <动作> ...`（03 §2.2）。
+pub fn cmd_owl(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    match args.positionals.first().map(String::as_str) {
+        Some("import") => cmd_import(args, out, sb),
+        Some("export") => cmd_export(args, out, sb),
+        Some("check") => cmd_check(args, out, sb),
+        Some("profile") => cmd_profile(args, out, sb),
+        Some("render") => cmd_render(args, out, sb),
+        Some(other) => crate::usage(&format!(
+            "未知 owl 动作 `{other}`：import | export | check | profile | render（03 §2.2）"
+        )),
+        None => crate::usage("owl 需要一个动作：import | export | check | profile | render"),
+    }
+}
+
+/// 目标格式：`--format` 优先，否则按扩展名；都不行就是用法错误（退出码 2）。
+fn resolve_format(args: &Args, rel: &str) -> Result<Format, String> {
+    match args.opt("format") {
+        Some(text) => Format::parse(text).ok_or_else(|| {
+            format!(
+                "未知 --format `{text}`：{}（03 §2.2）",
+                FORMATS.join(" | ")
+            )
+        }),
+        None => Format::from_path(rel).ok_or_else(|| {
+            format!(
+                "无法从扩展名判定 `{rel}` 的 OWL 格式；请显式给 --format {}（03 §2.2）",
+                FORMATS.join(" | ")
+            )
+        }),
+    }
+}
+
+/// `OntologySummary` → 信封里的 `counts`（字段名即库的类型字段，键序由 serde 固定）。
+fn counts_of(onto: &Ontology) -> Value {
+    // `OntologySummary` 实现了 Serialize，直接序列化：入口层不重抄一遍字段表，
+    // 否则库加一个计数就要在 CLI 里补一次（那正是两边分叉的起点）。
+    serde_json::to_value(onto.summary()).unwrap_or_else(|_| json!({}))
+}
+
+/// `owl import`：读入 OWL 2 本体，报计数；`--out` 时落一份**规范化** Functional Syntax。
+///
+/// 「规范化」= 库的 `read_functional` 读出即 `canonicalize()`（公理按
+/// `(类型, 主语, 谓词, 对象)` 排序），因此 `import --out a.ofn` 的产物与输入顺序无关，
+/// 也是 `owl export --format functional` 的输入形态。
+fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    let Some(rel) = args.positionals.get(1) else {
+        return crate::usage(
+            "owl import 需要一个 OWL 2 源文件：onto owl import <file.ofn> [--format functional] [--out <path>]",
+        );
+    };
+    let format = match resolve_format(args, rel) {
+        Ok(format) => format,
+        Err(message) => return crate::usage(&message),
+    };
+    if let Err(message) = ensure_supported(format, "读入") {
+        return crate::usage(&message);
+    }
+    let (onto, shown) = match load_functional(sb, rel, ReadMode::ClosedWorld) {
+        Ok(pair) => pair,
+        Err(error) => return emit_load_error(out, error, args.has("strict")),
+    };
+
+    let mut data = json!({
+        "source": shown,
+        "format": format.as_str(),
+        "ontology": onto.iri,
+        "version_iri": onto.version_iri,
+        "imports": onto.imports,
+        "counts": counts_of(&onto),
+    });
+
+    if let Some(out_rel) = args.opt("out") {
+        let target = match sb.output(out_rel) {
+            Ok(path) => path,
+            Err(error) => return crate::fail(out, error),
+        };
+        // 写失败（空/相对 IRI 等）由库报 EXPORT-001：一条不丢地交回信封，不落地半份产物。
+        let text = match syntax::write_functional_string(&onto) {
+            Ok(text) => text,
+            Err(diagnostics) => {
+                return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
+            }
+        };
+        let bytes = text.into_bytes();
+        if let Err(error) = atomic_write(&target, &bytes) {
+            return crate::fail(out, error);
+        }
+        data["path"] = json!(sb.display(&target));
+        data["bytes"] = json!(bytes.len());
+        data["hash"] = json!(content_hash(&bytes));
+    }
+
+    crate::finish(out, Some(data), Vec::new())
+}
+
+/// `owl export`：把一个 OWL 2 文档写成目标格式（`--format functional`）。
+///
+/// 源格式按扩展名判定；`rdfxml`/`turtle` 作为**源**也需要 RDF 侧读入，故同样显式拒绝。
+fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    let Some(text) = args.opt("format") else {
+        return crate::usage(&format!(
+            "owl export 需要 --format：{}（03 §2.2）",
+            FORMATS.join(" | ")
+        ));
+    };
+    let target_format = match Format::parse(text) {
+        Some(format) => format,
+        None => {
+            return crate::usage(&format!(
+                "未知 --format `{text}`：{}（03 §2.2）",
+                FORMATS.join(" | ")
+            ))
+        }
+    };
+    if let Err(message) = ensure_supported(target_format, "写出") {
+        return crate::usage(&message);
+    }
+    let Some(rel) = args.positionals.get(1) else {
+        return crate::usage(
+            "owl export 需要一个 OWL 2 源文件：onto owl export --format functional <file.ofn> [--out <path>]",
+        );
+    };
+    // 源侧也要能读：扩展名是 .owl/.ttl 就走 RDF 读入（未实现）⇒ 显式拒绝，
+    // 不把 RDF/XML 当 Functional Syntax 硬解（那会得到一串无意义的 PARSE-001）。
+    if let Some(source_format) = Format::from_path(rel) {
+        if let Err(message) = ensure_supported(source_format, "读入") {
+            return crate::usage(&message);
+        }
+    }
+    let (onto, shown) = match load_functional(sb, rel, ReadMode::ClosedWorld) {
+        Ok(pair) => pair,
+        Err(error) => return emit_load_error(out, error, args.has("strict")),
+    };
+    let out_rel = args
+        .opt("out")
+        .map(str::to_owned)
+        .unwrap_or_else(|| default_out(target_format));
+    let target = match sb.output(&out_rel) {
+        Ok(path) => path,
+        Err(error) => return crate::fail(out, error),
+    };
+    let text = match syntax::write_functional_string(&onto) {
+        Ok(text) => text,
+        Err(diagnostics) => {
+            return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
+        }
+    };
+    let bytes = text.into_bytes();
+    if let Err(error) = atomic_write(&target, &bytes) {
+        return crate::fail(out, error);
+    }
+    crate::finish(
+        out,
+        Some(json!({
+            "source": shown,
+            "format": target_format.as_str(),
+            "path": sb.display(&target),
+            "bytes": bytes.len(),
+            "hash": content_hash(&bytes),
+            "counts": counts_of(&onto),
+        })),
+        Vec::new(),
+    )
+}
+
+/// 默认输出文件名（沿用 `out/model.<ext>` 惯例）。
+fn default_out(format: Format) -> String {
+    match format {
+        Format::Functional => "out/model.ofn".to_string(),
+        Format::Rdfxml => "out/model.owl".to_string(),
+        Format::Turtle => "out/model.ttl".to_string(),
+    }
+}
+
+/// `owl check`：DL **结构**校验五类（02 §19.4）。
+///
+/// 诊断集合**原样**来自 `onto_owl::check::check_report`；本函数只补类别计数
+/// （`ONTO-TYPE-001` 同时承载 non-simple 与 punning，只靠码分不开这两类）。
+fn cmd_check(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    let Some(rel) = args.positionals.get(1) else {
+        return crate::usage("owl check 需要一个 OWL 2 源文件：onto owl check <file.ofn> [--json]");
+    };
+    let format = match resolve_format(args, rel) {
+        Ok(format) => format,
+        Err(message) => return crate::usage(&message),
+    };
+    if let Err(message) = ensure_supported(format, "读入") {
+        return crate::usage(&message);
+    }
+    let (onto, shown) = match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+        Ok(pair) => pair,
+        Err(error) => return emit_load_error(out, error, args.has("strict")),
+    };
+
+    let report = check::check_report(&onto);
+    let clean = report.is_clean();
+    let mut by_kind = serde_json::Map::new();
+    for kind in CheckKind::ALL {
+        by_kind.insert(kind.as_str().to_string(), json!(report.count(kind)));
+    }
+    by_kind.insert("total".to_string(), json!(report.violations.len()));
+    let diagnostics = escalate(report.into_diagnostics(), args.has("strict"));
+
+    crate::finish_with(
+        out,
+        Some(json!({
+            "source": shown,
+            "format": format.as_str(),
+            "ontology": onto.iri,
+            "clean": clean,
+            "counts": Value::Object(by_kind),
+        })),
+        diagnostics,
+        // 退出码按库的判定（`is_clean`）：有违规即 1（AC-26），不按“有没有 error 级”二次推断。
+        Some(if clean { 0 } else { 1 }),
+    )
+}
+
+/// `owl profile`：EL / QL / RL / DL / Full 的**语法片段**判定（02 §19.5）。
+///
+/// 输出必带「只判语法，不判蕴含」这句（`profile::SCOPE_NOTICE`，AC-27 逐字校验）。
+/// profile 违规是**分类结论的数据**（`{rule, profile, feature, message}`），
+/// 不是 `ONTO-*` 诊断，因此不进 `diagnostics`、也不改退出码——判定成功就是 0。
+fn cmd_profile(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    let Some(rel) = args.positionals.get(1) else {
+        return crate::usage("owl profile 需要一个 OWL 2 源文件：onto owl profile <file.ofn> [--json]");
+    };
+    let format = match resolve_format(args, rel) {
+        Ok(format) => format,
+        Err(message) => return crate::usage(&message),
+    };
+    if let Err(message) = ensure_supported(format, "读入") {
+        return crate::usage(&message);
+    }
+    let (onto, shown) = match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+        Ok(pair) => pair,
+        Err(error) => return emit_load_error(out, error, args.has("strict")),
+    };
+
+    let report = profile::profile(&onto);
+    let rules: Vec<&str> = report.rules().into_iter().map(|rule| rule.as_str()).collect();
+    let violations = serde_json::to_value(&report.violations).unwrap_or_else(|_| json!([]));
+    crate::finish(
+        out,
+        Some(json!({
+            "source": shown,
+            "format": format.as_str(),
+            "ontology": onto.iri,
+            "profile": report.profile.as_str(),
+            "violations": violations,
+            // 原样带上库的边界声明，**不删不改**（AC-27：不得让人把“属于 EL”读成“能推理”）。
+            "scope_notice": report.scope_notice,
+            "counts": {"violations": report.violations.len(), "rules": rules},
+        })),
+        // profile 不做判定性失败：语法读不动已在上一步（退出码 1）结束。
+        Vec::new(),
+    )
+}
+
+/// `owl render`：类层次 / 属性矩阵两个只读视图（02 §19.6）。
+///
+/// 视图的输入是 [`OwlSignature`]（@owl-render 的最小签名层），由本函数从 `AxiomKind`
+/// 映射过去——**这就是入口层的全部工作**，布局与产物都在 `onto_render::owl_views`。
+fn cmd_render(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+    let view_text = args.opt("view").unwrap_or("class-hierarchy");
+    let view = match OwlView::parse(view_text) {
+        Some(view) => view,
+        None => {
+            return crate::usage(&format!(
+                "--view 只接受 class-hierarchy / property-matrix（02 §19.6），收到 `{view_text}`"
+            ))
+        }
+    };
+    let Some(rel) = args.positionals.get(1) else {
+        return crate::usage(
+            "owl render 需要一个 OWL 2 源文件：onto owl render --view class-hierarchy|property-matrix <file.ofn> [--out <path.svg>]",
+        );
+    };
+    let format = match resolve_format(args, rel) {
+        Ok(format) => format,
+        Err(message) => return crate::usage(&message),
+    };
+    if let Err(message) = ensure_supported(format, "读入") {
+        return crate::usage(&message);
+    }
+    let (onto, shown) = match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+        Ok(pair) => pair,
+        Err(error) => return emit_load_error(out, error, args.has("strict")),
+    };
+
+    let (signature, mapping) = signature_of(&onto);
+    let rendered = match owl_views::render(&signature, view) {
+        Ok(rendered) => rendered,
+        // 唯一的 Err 是 ONTO-LIMIT-001（拒绝、不截断）：按 03 §2.3 归退出码 5。
+        Err(diagnostic) => {
+            let exit = crate::exit_for_code(&diagnostic.code);
+            return crate::finish_with(out, None, vec![diagnostic], Some(exit));
+        }
+    };
+
+    let out_rel = args
+        .opt("out")
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("out/owl.{}.svg", view.as_str()));
+    let target = match sb.output(&out_rel) {
+        Ok(path) => path,
+        Err(error) => return crate::fail(out, error),
+    };
+    let bytes = rendered.body.clone().into_bytes();
+    if let Err(error) = atomic_write(&target, &bytes) {
+        return crate::fail(out, error);
+    }
+
+    let mut data = json!({
+        "source": shown,
+        "format": format.as_str(),
+        "view": view.as_str(),
+        "path": sb.display(&target),
+        "bytes": bytes.len(),
+        "hash": content_hash(&bytes),
+        "stats": {
+            "nodes": rendered.stats.nodes,
+            "edges": rendered.stats.edges,
+            "layers": rendered.stats.layers,
+        },
+        // 两个视图都报视图作用域（02 §19.6）：这里说话的是**视图**，不是推理。
+        "scope": "只读视图：类层次是 SubClassOf 的图上可达闭包，属性矩阵是按公理逐条展开的 domain×range 网格；不含分类、不含一致性、不推等价（NG-01）",
+    });
+    if let Some(hierarchy) = &rendered.hierarchy {
+        data["classes"] = json!(hierarchy.classes.len());
+        data["class_edges"] = json!(hierarchy.edges.len());
+    }
+    if let Some(matrix) = &rendered.matrix {
+        data["domains"] = json!(matrix.domains.len());
+        data["ranges"] = json!(matrix.ranges.len());
+        data["cells"] = json!(matrix.cells.len());
+        // 放不进网格的属性必须出现在信封里（R3）：视图内也报了 EXPORT-001，这里给机器面。
+        let unplaced: Vec<Value> = matrix
+            .unplaced
+            .iter()
+            .map(|item| json!({"property": item.iri, "missing": item.missing}))
+            .collect();
+        data["unplaced"] = Value::Array(unplaced);
+    }
+
+    let mut diagnostics = mapping;
+    diagnostics.extend(rendered.diagnostics);
+    crate::finish(out, Some(data), diagnostics)
+}
+
+// ---------------------------------------------------------------------------
+// AxiomKind → OwlSignature（入口层的唯一映射，02 §19.2 的映射表）
+// ---------------------------------------------------------------------------
+
+/// 把 OWL 公理映射成视图签名。
+///
+/// 只映射**能无歧义落进视图**的形状：`SubClassOf` 两端的命名类、
+/// 属性 domain/range 上的命名类（对象属性）与数据范围（数据属性）。
+/// 落不进去的每一种都报一条 `ONTO-EXPORT-001`（有损，显式上报）——不静默丢（R3）。
+///
+/// 注解属性**不进**签名：视图是 domain×range 网格，注解属性没有 domain/range 语义，
+/// 把它塞进去只会得到一堆"缺 domain、缺 range"的假有损。
+fn signature_of(onto: &Ontology) -> (OwlSignature, Vec<Diagnostic>) {
+    let mut sub_class_of: Vec<SubClassOf> = Vec::new();
+    let mut kinds: BTreeMap<String, OwlPropertyKind> = BTreeMap::new();
+    let mut domains: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut ranges: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut diagnostics: Vec<Diagnostic> = Vec::new();
+
+    for axiom in &onto.axioms {
+        match &axiom.kind {
+            AxiomKind::Declaration(Entity::ObjectProperty(iri)) => {
+                kinds.insert(iri.clone(), OwlPropertyKind::Object);
+            }
+            AxiomKind::Declaration(Entity::DataProperty(iri)) => {
+                kinds.insert(iri.clone(), OwlPropertyKind::Data);
+            }
+            // 类/个体/注解属性/数据类型的声明与两个视图无关（类层次只画 SubClassOf 的边）。
+            AxiomKind::Declaration(_) => {}
+
+            AxiomKind::SubClassOf(sub, sup) => match (sub.as_atomic(), sup.as_atomic()) {
+                (Some(sub), Some(sup)) => sub_class_of.push(SubClassOf::new(sub.clone(), sup.clone())),
+                _ => diagnostics.push(loss(
+                    &format!(
+                        "SubClassOf({} {})",
+                        sub.key(),
+                        sup.key()
+                    ),
+                    "类层次视图只画命名类之间的边：匿名类表达式没有稳定 IRI",
+                )),
+            },
+
+            AxiomKind::ObjectPropertyDomain(property, class) => {
+                record_terms(
+                    property,
+                    OwlPropertyKind::Object,
+                    class,
+                    &mut kinds,
+                    &mut domains,
+                    &mut diagnostics,
+                );
+            }
+            AxiomKind::ObjectPropertyRange(property, class) => {
+                record_terms(
+                    property,
+                    OwlPropertyKind::Object,
+                    class,
+                    &mut kinds,
+                    &mut ranges,
+                    &mut diagnostics,
+                );
+            }
+            AxiomKind::DataPropertyDomain(property, class) => {
+                let name = property.clone();
+                kinds.insert(name.clone(), OwlPropertyKind::Data);
+                match class.as_atomic() {
+                    Some(domain) => {
+                        domains.entry(name).or_default().insert(domain.clone());
+                    }
+                    None => diagnostics.push(loss(
+                        &format!("DataPropertyDomain({name} {})", class.key()),
+                        "属性矩阵的 domain 列只放命名类：匿名类表达式没有稳定 IRI",
+                    )),
+                }
+            }
+            AxiomKind::DataPropertyRange(property, range) => {
+                kinds.insert(property.clone(), OwlPropertyKind::Data);
+                // 数据范围没有 IRI 却有**确定性文本**（`DataRange::key()`）：
+                // `DatatypeRestriction(xsd:integer <xsd:minInclusive> "0"^^xsd:integer)`
+                // 的完整结构都在里面，所以取 key 不丢信息。
+                ranges
+                    .entry(property.clone())
+                    .or_default()
+                    .insert(range.key());
+            }
+            _ => {}
+        }
+    }
+
+    let properties: Vec<OwlProperty> = kinds
+        .iter()
+        .map(|(iri, kind)| {
+            OwlProperty::new(
+                iri.clone(),
+                *kind,
+                domains.get(iri).cloned().unwrap_or_default(),
+                ranges.get(iri).cloned().unwrap_or_default(),
+            )
+        })
+        .collect();
+
+    diagnostics.sort_by(|a, b| {
+        (a.code.as_str(), a.subject.as_deref().unwrap_or(""), a.message.as_str()).cmp(&(
+            b.code.as_str(),
+            b.subject.as_deref().unwrap_or(""),
+            b.message.as_str(),
+        ))
+    });
+    diagnostics.dedup_by(|a, b| a.code == b.code && a.subject == b.subject && a.message == b.message);
+
+    (
+        OwlSignature {
+            sub_class_of,
+            properties,
+        },
+        diagnostics,
+    )
+}
+
+/// 记一条对象属性的 domain 或 range。
+fn record_terms(
+    property: &PropertyExpression,
+    kind: OwlPropertyKind,
+    class: &ClassExpression,
+    kinds: &mut BTreeMap<String, OwlPropertyKind>,
+    target: &mut BTreeMap<String, BTreeSet<String>>,
+    diagnostics: &mut Vec<Diagnostic>,
+) {
+    if property.is_inverse() {
+        diagnostics.push(loss(
+            &format!("ObjectInverseOf({})", property.iri()),
+            "逆属性没有独立的 IRI 归属：矩阵的行/列按属性 IRI 排布，逆属性会把两条不同约束压到同一个 IRI 上",
+        ));
+        return;
+    }
+    let iri = property.iri().to_string();
+    kinds.insert(iri.clone(), kind);
+    match class.as_atomic() {
+        Some(class) => {
+            target.entry(iri).or_default().insert(class.clone());
+        }
+        None => diagnostics.push(loss(
+            &format!("{} {}", kind.as_str(), iri),
+            "属性矩阵的行/列只放命名类：匿名类表达式没有稳定 IRI",
+        )),
+    }
+}
+
+/// 一条"视图装不下"的诊断（`ONTO-EXPORT-001`，**有损必须上报**，R3）。
+fn loss(what: &str, reason: &str) -> Diagnostic {
+    Diagnostic::warning(
+        codes::EXPORT_001,
+        format!("{what} 未落进 OWL 视图：{reason}（有损，显式上报）"),
+    )
+    .with_subject(what.to_string())
+    .with_hint("要看本体的全部公理，用 `onto owl export --format functional`（Functional Syntax 保真）")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn format_parse_is_case_insensitive_and_rejects_unknown() {
+        assert_eq!(Format::parse("Functional"), Some(Format::Functional));
+        assert_eq!(Format::parse(" OFN "), Some(Format::Functional));
+        assert_eq!(Format::parse("rdfxml"), Some(Format::Rdfxml));
+        assert_eq!(Format::parse("ttl"), Some(Format::Turtle));
+        assert_eq!(Format::parse("jsonld"), None);
+        assert_eq!(Format::parse(""), None);
+    }
+
+    #[test]
+    fn format_from_path_does_not_guess_on_unknown_extension() {
+        assert_eq!(Format::from_path("m.ofn"), Some(Format::Functional));
+        assert_eq!(Format::from_path("a/b/m.owl"), Some(Format::Rdfxml));
+        assert_eq!(Format::from_path("m.ttl"), Some(Format::Turtle));
+        // 关键：不认识的扩展名**不猜** functional（猜错会得到一串 PARSE-001）
+        assert_eq!(Format::from_path("m.onto"), None);
+        assert_eq!(Format::from_path("m"), None);
+    }
+
+    #[test]
+    fn only_functional_is_supported_and_others_name_their_owner() {
+        assert!(ensure_supported(Format::Functional, "读入").is_ok());
+        let message = ensure_supported(Format::Rdfxml, "读入").unwrap_err();
+        assert!(message.contains("rdfxml.rs"));
+        assert!(message.contains("--format functional"));
+    }
+
+    const DOC: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Bird))
+Declaration(Class(:Cat))
+Declaration(ObjectProperty(:partOf))
+Declaration(ObjectProperty(:likes))
+Declaration(DataProperty(:age))
+SubClassOf(:Bird :Animal)
+SubClassOf(:Cat :Animal)
+SubClassOf(:Animal ObjectSomeValuesFrom(:partOf :Bird))
+ObjectPropertyDomain(:likes :Animal)
+ObjectPropertyRange(:likes :Animal)
+DataPropertyDomain(:age :Animal)
+DataPropertyRange(:age <http://www.w3.org/2001/XMLSchema#integer>)
+)"#;
+
+    #[test]
+    fn signature_maps_named_classes_and_reports_every_loss() {
+        let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
+        let (signature, diagnostics) = signature_of(&onto);
+        // 命名类的 SubClassOf 两条落进签名；匿名类的那条进诊断。
+        let pairs: Vec<(&str, &str)> = signature
+            .sub_class_of
+            .iter()
+            .map(|axiom| axiom.key())
+            .collect();
+        assert_eq!(
+            pairs,
+            vec![
+                ("http://e/Bird", "http://e/Animal"),
+                ("http://e/Cat", "http://e/Animal"),
+            ]
+        );
+        assert_eq!(signature.properties.len(), 3);
+        // 匿名类的那条必须报有损，不许静默丢。
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, codes::EXPORT_001);
+        assert!(diagnostics[0].message.contains("ObjectSomeValuesFrom"));
+    }
+
+    #[test]
+    fn data_property_range_keeps_full_structural_key() {
+        let doc = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(DataProperty(:age))
+DataPropertyDomain(:age :Animal)
+DataPropertyRange(:age DatatypeRestriction(<http://www.w3.org/2001/XMLSchema#integer> <http://www.w3.org/2001/XMLSchema#minInclusive> "0"^^<http://www.w3.org/2001/XMLSchema#integer>))
+)"#;
+        let onto = syntax::read_functional(doc, "t.ofn").expect("样例应可读");
+        let (signature, diagnostics) = signature_of(&onto);
+        assert!(diagnostics.is_empty());
+        assert_eq!(
+            signature.properties[0].ranges,
+            vec![
+                "DatatypeRestriction(http://www.w3.org/2001/XMLSchema#integer <http://www.w3.org/2001/XMLSchema#minInclusive> \"0\"^^<http://www.w3.org/2001/XMLSchema#integer>)".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn inverse_property_is_reported_not_silently_folded() {
+        let doc = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:A))
+Declaration(ObjectProperty(:p))
+ObjectPropertyDomain(ObjectInverseOf(:p) :A)
+)"#;
+        let onto = syntax::read_functional(doc, "t.ofn").expect("样例应可读");
+        let (_signature, diagnostics) = signature_of(&onto);
+        assert_eq!(diagnostics.len(), 1);
+        assert_eq!(diagnostics[0].code, codes::EXPORT_001);
+        assert!(diagnostics[0].message.contains("ObjectInverseOf"));
+    }
+
+    #[test]
+    fn annotation_properties_do_not_pollute_the_matrix_with_fake_losses() {
+        let doc = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:A))
+Declaration(AnnotationProperty(:note))
+AnnotationAssertion(:note :A "hi")
+)"#;
+        let onto = syntax::read_functional(doc, "t.ofn").expect("样例应可读");
+        let (signature, diagnostics) = signature_of(&onto);
+        assert!(signature.properties.is_empty());
+        assert!(diagnostics.is_empty());
+    }
+}

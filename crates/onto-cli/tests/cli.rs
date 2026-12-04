@@ -1446,3 +1446,402 @@ fn w11_loss_diagnostics_are_not_swallowed_by_the_new_formats() {
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+// ---------------------------------------------------------------------------
+// W14：OWL 2 双入口的**命令面**（03 §2.2 的 `onto owl import|export|check|profile|render`）
+//
+// 判据与本次的硬规则对齐：
+// - 只认「进程 + 退出码 + 真实产物」（不 import 被测实现）；
+// - `check` 的诊断集合必须**等于**库里 `check_report` 的集合（02 §19.7 / 04 AC-30 的
+//   CLI 半边）——谁在入口层私加一条检查，这里就红；
+// - 不做推理：`owl reason` 之类的动作必须不存在（NG-01）。
+// ---------------------------------------------------------------------------
+
+/// 一棵命名类的小层次 + 三种属性（对象/数据/缺 range 的）。
+const OWL_GRAPH: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Bird))
+Declaration(Class(:Cat))
+Declaration(Class(:Pet))
+Declaration(ObjectProperty(:likes))
+Declaration(ObjectProperty(:partOf))
+Declaration(DataProperty(:age))
+Declaration(NamedIndividual(:bob))
+SubClassOf(:Bird :Animal)
+SubClassOf(:Cat :Animal)
+SubClassOf(:Animal :Pet)
+ObjectPropertyDomain(:likes :Animal)
+ObjectPropertyRange(:likes :Bird)
+DataPropertyDomain(:age :Animal)
+DataPropertyRange(:age <http://www.w3.org/2001/XMLSchema#integer>)
+ObjectPropertyDomain(:partOf :Animal)
+ClassAssertion(:Animal :bob)
+)"#;
+
+/// EL 片段（无并/无补/无 AllValuesFrom/无基数）⇒ profile 判 EL。
+const OWL_EL: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Bird))
+Declaration(ObjectProperty(:partOf))
+Declaration(NamedIndividual(:bob))
+ObjectPropertyDomain(:partOf :Animal)
+ObjectPropertyRange(:partOf :Bird)
+SubClassOf(:Animal ObjectSomeValuesFrom(:partOf :Bird))
+ClassAssertion(:Animal :bob)
+)"#;
+
+/// 五类结构违规各至少一条（02 §19.4 的表格逐行）。
+const OWL_VIOLATIONS: &str = r#"Prefix(:=<http://e/>)
+Ontology(<http://e/onto>
+Declaration(Class(:Animal))
+Declaration(Class(:Bird))
+Declaration(Class(:Cat))
+Declaration(ObjectProperty(:partOf))
+Declaration(NamedIndividual(:bob))
+TransitiveObjectProperty(:partOf)
+SubClassOf(:Animal ObjectAllValuesFrom(:partOf :Bird))
+Declaration(NamedIndividual(:Bird))
+DisjointClasses(:Animal :Cat)
+ClassAssertion(:Animal :bob)
+ClassAssertion(:Cat :bob)
+SubClassOf(:Animal ObjectIntersectionOf(ObjectMinCardinality(3 :partOf) ObjectMaxCardinality(1 :partOf)))
+SubClassOf(:Animal :Ghost)
+)"#;
+
+fn write_doc(root: &Path, name: &str, body: &str) -> PathBuf {
+    let path = root.join(name);
+    fs::write(&path, body).unwrap();
+    path
+}
+
+/// (code, severity, subject) 的有序三元组集合：04 AC-30 的「同一诊断集合」比法。
+fn triples(envelope: &Value) -> Vec<(String, String, Option<String>)> {
+    let mut out: Vec<(String, String, Option<String>)> = envelope["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|d| {
+            (
+                d["code"].as_str().unwrap().to_string(),
+                d["severity"].as_str().unwrap().to_string(),
+                d["subject"].as_str().map(str::to_string),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+#[test]
+fn owl_import_reports_counts_and_writes_canonical_functional() {
+    let root = temp_root("owl-import");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    let (code, stdout, stderr) = run(&root, &["owl", "import", "--json", "m.ofn"]);
+    assert_eq!(code, 0, "import 应通过: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    let counts = &env["data"]["counts"];
+    assert_eq!(counts["classes"], 4, "类计数（AC-25）: {stdout}");
+    assert_eq!(counts["object_properties"], 2);
+    assert_eq!(counts["data_properties"], 1);
+    assert_eq!(counts["named_individuals"], 1);
+    assert_eq!(counts["sub_class_of"], 3);
+    assert_eq!(counts["axioms"], 17);
+    assert_eq!(env["data"]["format"], "functional");
+    assert_eq!(env["data"]["source"], "m.ofn");
+
+    // `--out` 落规范化 Functional Syntax，字节数/哈希与真实文件一致（不是自报）。
+    let (code, stdout, _) = run(&root, &["owl", "import", "--json", "m.ofn", "--out", "out/a.ofn"]);
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    let written = fs::read(root.join("out/a.ofn")).unwrap();
+    assert_eq!(env["data"]["bytes"], json!(written.len()));
+    assert_eq!(env["data"]["path"], "out/a.ofn");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_export_round_trip_is_byte_identical_to_import_normalization() {
+    let root = temp_root("owl-export");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    let (code, _, stderr) = run(&root, &["owl", "import", "m.ofn", "--out", "out/i1.ofn"]);
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = run(
+        &root,
+        &["owl", "export", "--format", "functional", "out/i1.ofn", "--out", "out/i2.ofn"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+    let (code, _, stderr) = run(
+        &root,
+        &["owl", "export", "--format", "functional", "m.ofn", "--out", "out/e1.ofn"],
+    );
+    assert_eq!(code, 0, "{stderr}");
+
+    let i1 = fs::read(root.join("out/i1.ofn")).unwrap();
+    let i2 = fs::read(root.join("out/i2.ofn")).unwrap();
+    let e1 = fs::read(root.join("out/e1.ofn")).unwrap();
+    // 读-写-读-写不动点（AC-25 的 functional 腿）：三份逐字节相同。
+    assert_eq!(i1, i2, "规范化产物应是不动点");
+    assert_eq!(i1, e1, "export 与 import --out 必须写出同一份字节");
+    let text = String::from_utf8(i1).unwrap();
+    assert!(text.contains("Declaration(Class(<http://e/Animal>))"), "{text}");
+    assert!(!text.contains("/Users/"), "产物里不得出现绝对路径: {text}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_check_reports_all_five_structural_kinds_with_exit_one() {
+    let root = temp_root("owl-check-violations");
+    write_doc(&root, "bad.ofn", OWL_VIOLATIONS);
+
+    let (code, stdout, stderr) = run(&root, &["owl", "check", "--json", "bad.ofn"]);
+    assert_eq!(code, 1, "有结构违规 ⇒ 退出码 1（04 AC-26）: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["clean"], false);
+    let counts = &env["data"]["counts"];
+    for kind in [
+        "non-simple-property",
+        "punning",
+        "disjoint-classes-conflict",
+        "cardinality",
+        "undeclared-iri",
+    ] {
+        assert!(
+            counts[kind].as_u64().unwrap() >= 1,
+            "五类各应 >= 1（{kind}）: {stdout}"
+        );
+    }
+    // 码必须逐类对上 02 §19.4 的表（不许换码、不许只报一条）。
+    let codes = codes_of(&env);
+    for code in ["ONTO-TYPE-001", "ONTO-CONFLICT-001", "ONTO-CARD-001", "ONTO-REF-001"] {
+        assert!(codes.iter().any(|c| c == code), "缺 {code}: {stdout}");
+    }
+    // 未声明 IRI 这一条必须点名到 IRI（不是只给个计数）。
+    assert!(
+        env["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "ONTO-REF-001" && d["subject"] == "http://e/Ghost"),
+        "REF-001 必须点名 http://e/Ghost: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_check_clean_document_exits_zero_with_no_diagnostics() {
+    let root = temp_root("owl-check-clean");
+    write_doc(&root, "ok.ofn", OWL_EL);
+
+    let (code, stdout, stderr) = run(&root, &["owl", "check", "--json", "ok.ofn"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["clean"], true);
+    assert_eq!(env["data"]["counts"]["total"], 0);
+    assert!(codes_of(&env).is_empty(), "干净文档不得有诊断: {stdout}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_check_diagnostics_are_the_library_set_not_a_second_implementation() {
+    // 04 AC-30 的 CLI 半边：入口层的诊断集合必须**等于**库的集合。
+    // 判据是「逐条三元组相等」，所以任何在 CLI 里另写的一条检查都会让这里红。
+    let root = temp_root("owl-check-same-source");
+    write_doc(&root, "bad.ofn", OWL_VIOLATIONS);
+
+    let (code, stdout, stderr) = run(&root, &["owl", "check", "--json", "bad.ofn"]);
+    assert_eq!(code, 1, "{stdout}{stderr}");
+    let cli = triples(&envelope(&stdout));
+
+    // 库侧：与入口层用的是同一个函数（check 读入用 require_declared=false，
+    // 让「未声明 IRI」落到第 5 类检查上而不是读入层）。
+    let onto = onto_owl::syntax::read_functional_with_options(
+        OWL_VIOLATIONS,
+        "bad.ofn",
+        &onto_owl::syntax::ReadOptions {
+            require_declared: false,
+        },
+    )
+    .expect("样例应可读");
+    let mut library: Vec<(String, String, Option<String>)> =
+        onto_owl::check::check_report(&onto)
+            .into_diagnostics()
+            .into_iter()
+            .map(|d| (d.code, d.severity.as_str().to_string(), d.subject))
+            .collect();
+    library.sort();
+
+    assert_eq!(cli, library, "CLI 的检查集合必须与库完全一致（AC-30）");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_profile_reports_verdict_and_scope_notice_never_claims_reasoning() {
+    let root = temp_root("owl-profile");
+    write_doc(&root, "el.ofn", OWL_EL);
+    write_doc(&root, "bad.ofn", OWL_VIOLATIONS);
+
+    let (code, stdout, stderr) = run(&root, &["owl", "profile", "--json", "el.ofn"]);
+    assert_eq!(code, 0, "{stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["profile"], "EL", "{stdout}");
+    assert_eq!(env["data"]["violations"], json!([]));
+    // AC-27：输出必须显式写「只判语法，不判蕴含」，且**不得**声称能推理。
+    let notice = env["data"]["scope_notice"].as_str().unwrap();
+    assert!(notice.contains("只判语法"), "必须带边界声明: {notice}");
+    assert!(notice.contains("不判蕴含"), "必须带边界声明: {notice}");
+    let whole = stdout.to_lowercase();
+    for forbidden in ["owl_reason", "classify", "consistency", "推理结果", "classified"] {
+        assert!(!whole.contains(forbidden), "不得声称能推理（{forbidden}）: {stdout}");
+    }
+
+    // 出了 EL 的本体：判 Full，且违规是**数据**（不改退出码）。
+    let (code, stdout, stderr) = run(&root, &["owl", "profile", "--json", "bad.ofn"]);
+    assert_eq!(code, 0, "profile 判定成功就是 0: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["profile"], "Full", "{stdout}");
+    let rules = env["data"]["counts"]["rules"].as_array().unwrap();
+    assert!(rules.iter().any(|r| r == "EL-ALLVALUES"), "{stdout}");
+    assert!(rules.iter().any(|r| r == "DL-STRUCTURE"), "{stdout}");
+    assert!(codes_of(&env).is_empty(), "profile 违规不是 ONTO-* 诊断: {stdout}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_render_two_runs_are_byte_identical_and_carry_no_absolute_paths() {
+    let root = temp_root("owl-render");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    for (view, expect_nodes, expect_edges) in
+        [("class-hierarchy", 4u64, 3u64), ("property-matrix", 3, 2)]
+    {
+        let mut bodies = Vec::new();
+        for run_index in 0..2 {
+            let out = format!("out/{view}-{run_index}.svg");
+            let (code, stdout, stderr) =
+                run(&root, &["owl", "render", "--json", "--view", view, "m.ofn", "--out", &out]);
+            assert_eq!(code, 0, "{view}: {stdout}{stderr}");
+            let env = envelope(&stdout);
+            assert_eq!(env["data"]["view"], view);
+            assert_eq!(env["data"]["stats"]["nodes"], json!(expect_nodes), "{view}: {stdout}");
+            assert_eq!(env["data"]["stats"]["edges"], json!(expect_edges), "{view}: {stdout}");
+            bodies.push(fs::read(root.join(&out)).unwrap());
+        }
+        // AC-28：两次渲染 SHA-256 相同（这里比字节，比哈希更严）。
+        assert_eq!(bodies[0], bodies[1], "{view}: 两次渲染必须逐字节相同");
+        let svg = String::from_utf8(bodies[0].clone()).unwrap();
+        assert!(svg.starts_with("<svg"), "{view}: 应是 SVG 正文");
+        assert!(svg.trim_end().ends_with("</svg>"), "{view}: SVG 应闭合");
+        assert_eq!(svg.matches("<svg").count(), 1, "{view}: 只应有一个根元素");
+        // 无时间戳、无绝对路径、无浮点坐标（布局是整数几何）。
+        // 说明：产物里有一句 `<desc>` 文字“no timestamps”，所以不能拿 "timestamp" 当
+        // 违禁词；时间相关的确定性由「两次渲染逐字节相同」直接钉住。
+        for forbidden in ["/Users/", "2024-", "2025-", "2026-", "T00:00:00"] {
+            assert!(!svg.contains(forbidden), "{view}: 产物不得含 {forbidden}");
+        }
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_render_reports_unplaced_property_instead_of_dropping_it() {
+    // :partOf 只有 domain、没有 range ⇒ 放不进网格。R3：必须显式上报，
+    // 数据面（unplaced）与诊断面（ONTO-EXPORT-001，需 --level warning 才显示）都要有。
+    let root = temp_root("owl-render-unplaced");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    let (code, stdout, _) = run(
+        &root,
+        &["owl", "render", "--json", "--level", "warning", "--view", "property-matrix", "m.ofn"],
+    );
+    assert_eq!(code, 0, "有损是 warning，不改退出码: {stdout}");
+    let env = envelope(&stdout);
+    let unplaced = env["data"]["unplaced"].as_array().unwrap();
+    assert_eq!(unplaced.len(), 1, "{stdout}");
+    assert_eq!(unplaced[0]["property"], "http://e/partOf");
+    assert_eq!(unplaced[0]["missing"], "range");
+    assert!(
+        env["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|d| d["code"] == "ONTO-EXPORT-001"
+                && d["subject"] == "http://e/partOf"
+                && d["severity"] == "warning"),
+        "缺 range 的属性必须报 ONTO-EXPORT-001: {stdout}"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_out_escape_is_onto_sec_001_and_writes_nothing() {
+    let root = temp_root("owl-sec");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    for args in [
+        vec!["owl", "export", "--json", "--format", "functional", "m.ofn", "--out", "../e.ofn"],
+        vec!["owl", "import", "--json", "m.ofn", "--out", "../../tmp/e.ofn"],
+        vec!["owl", "render", "--json", "m.ofn", "--out", "../e.svg"],
+    ] {
+        let (code, stdout, _) = run(&root, &args);
+        assert_eq!(code, 5, "越界必须是 5（安全）: {args:?} {stdout}");
+        assert!(
+            codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-SEC-001"),
+            "{args:?} 越界必须报 ONTO-SEC-001: {stdout}"
+        );
+    }
+    // 一个字节都没写出去。
+    assert!(!root.parent().unwrap().join("e.ofn").exists());
+    assert!(!root.parent().unwrap().join("e.svg").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn owl_usage_errors_are_explicit_and_reasoning_actions_do_not_exist() {
+    let root = temp_root("owl-usage");
+    write_doc(&root, "m.ofn", OWL_GRAPH);
+
+    // 动作缺失/未知、缺源文件、未知格式、未知视图 ⇒ 一律退出码 2（用法错误）。
+    let cases: Vec<Vec<&str>> = vec![
+        vec!["owl"],
+        vec!["owl", "bogus", "m.ofn"],
+        vec!["owl", "check"],
+        vec!["owl", "export", "m.ofn"],
+        vec!["owl", "export", "--format", "jsonld", "m.ofn"],
+        vec!["owl", "render", "--view", "schema", "m.ofn"],
+    ];
+    for args in cases {
+        let (code, _stdout, stderr) = run(&root, &args);
+        assert_eq!(code, 2, "{args:?} 应是用法错误: {stderr}");
+        assert!(!stderr.is_empty(), "{args:?} 用法错误必须有提示");
+    }
+
+    // NG-01：推理动作**不存在**，而且拒绝时要说清"不做推理"而不是假装跑了一次。
+    for action in ["reason", "classify", "consistency"] {
+        let (code, _stdout, stderr) = run(&root, &["owl", action, "m.ofn"]);
+        assert_eq!(code, 2, "`owl {action}` 必须不存在: {stderr}");
+        assert!(
+            stderr.contains("import | export | check | profile | render"),
+            "拒绝时要点名可用动作（不含推理）: {stderr}"
+        );
+    }
+
+    // RDF 两侧（rdfxml/turtle）在当前 main 上还没实现：**显式拒绝**并点名归属，
+    // 不许静默产出半份产物（那会让人以为导出成功了）。
+    for format in ["rdfxml", "turtle"] {
+        let (code, stdout, stderr) =
+            run(&root, &["owl", "export", "--format", format, "m.ofn"]);
+        assert_eq!(code, 2, "{format}: 未实现必须显式拒绝: {stderr}");
+        assert!(stderr.contains(".rs"), "{format}: 归属要写到文件: {stderr}");
+        assert!(stderr.contains("--format functional"), "{format}: 要给可用替代: {stderr}");
+        assert!(stdout.is_empty(), "{format}: 拒绝时不写 stdout: {stdout}");
+        assert!(
+            !root.join(format!("out/model.{}", if format == "turtle" { "ttl" } else { "owl" })).exists(),
+            "{format}: 拒绝时一个字节都不落盘"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
