@@ -10,6 +10,7 @@
 //! 两处越界（本文件不在各自 brief 的 OWN 里）都已在看板登记。
 
 pub mod jsonld;
+pub mod jsonschema;
 pub mod ntriples;
 pub mod shacl;
 pub mod sql;

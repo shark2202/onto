@@ -144,7 +144,7 @@ fn escape_controls(raw: &str) -> String {
 ///
 /// 只有通过这里的文本才允许**作为数值字面量**原样落进 CHECK；其余一律走字符串
 /// 字面量。这样区间边界既保留数值比较语义，又不可能变成语法成分。
-fn is_decimal_literal(raw: &str) -> bool {
+pub(crate) fn is_decimal_literal(raw: &str) -> bool {
     let bytes = raw.as_bytes();
     let mut i = 0;
     if i < bytes.len() && (bytes[i] == b'+' || bytes[i] == b'-') {
