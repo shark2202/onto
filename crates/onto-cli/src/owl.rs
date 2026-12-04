@@ -15,17 +15,22 @@
 //! `owl_check_diagnostics_are_the_library_set` 直接拿库的返回值逐条比 CLI 的 stdout：
 //! 谁在入口层私加一条检查，它就红。
 //!
-//! # 格式（三格式都在库里，入口只做分派）
+//! # 格式（四格式都在库里，入口只做分派）
 //!
-//! 03 §2.2 的三个值 `functional / rdfxml / turtle` **两端都已实现**
-//! （`onto_owl::syntax`、`onto_owl::turtle`、`onto_owl::rdfxml`）。入口层对格式的分派
-//! 只有两处：[`load_owl`]（按格式选读入函数）与 [`write_owl`]（按格式选写出函数）。
+//! 03 §2.2 的四个值 `functional / rdfxml / turtle / owlxml` **两端都已实现**
+//! （`onto_owl::syntax`、`onto_owl::turtle`、`onto_owl::rdfxml`、`onto_owl::owlxml`）。
+//! 入口层对格式的分派只有两处：[`load_owl`]（按格式选读入函数）与
+//! [`write_owl`]（按格式选写出函数）。
 //! **没有第三处** —— 多一个「按格式 if」就是 CLI 与 MCP 分叉的起点。
+//!
+//! OWL/XML 是 OWL 2 结构规范的 **1:1 XML 编码**（`.owx`，Protégé 的默认存盘格式之一），
+//! 与 Functional Syntax 语义等价；库侧 24 条用例已实现，入口层此前不放行 ——
+//! 那是缺陷 #27「库实现了但入口拒绝 = 功能不存在」的形态，本模块把它接上。
 //!
 //! RDF/XML 与 Turtle 的读入**不吃** [`ReadMode`]：RDF 图里没有「声明」这个概念
 //! （`Declaration(Class(<C>))` 就是一条 `rdf:type owl:Class` 三元组），未声明 IRI 的
-//! 闭世界判定仍在 `onto owl check`（02 §19.3）。入口层也不许再包一层自己的检查——
-//! 那会让 CLI 与 MCP 给出两个诊断集合（04 AC-30）。
+//! 闭世界判定仍在 `onto owl check`（02 §19.3）。OWL/XML 同理（结构编码，非图）。
+//! 入口层也不许再包一层自己的检查——那会让 CLI 与 MCP 给出两个诊断集合（04 AC-30）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -40,7 +45,7 @@ use onto_owl::edit::{self, EditOp};
 use onto_owl::model::{Axiom, AxiomKind, ClassExpression, Entity, Ontology, PropertyExpression};
 use onto_owl::profile;
 use onto_owl::syntax;
-use onto_owl::{rdfxml, turtle};
+use onto_owl::{owlxml, rdfxml, turtle};
 use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, OwlView, SubClassOf};
 
 use crate::args::Args;
@@ -49,7 +54,7 @@ use crate::sandbox::Sandbox;
 use crate::tx;
 
 /// 03 §2.2 的 `owl *` 格式取值（顺序即提示串顺序）。
-pub const FORMATS: [&str; 3] = ["functional", "rdfxml", "turtle"];
+pub const FORMATS: [&str; 4] = ["functional", "rdfxml", "turtle", "owlxml"];
 
 /// OWL 2 序列化格式（03 §2.2）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +65,8 @@ pub enum Format {
     Rdfxml,
     /// Turtle（`.ttl`）：`onto_owl::turtle`。
     Turtle,
+    /// OWL/XML（`.owx`）：`onto_owl::owlxml`——OWL 2 结构规范的 1:1 XML 编码。
+    OwlXml,
 }
 
 impl Format {
@@ -69,6 +76,9 @@ impl Format {
             "functional" | "func" | "ofn" => Some(Self::Functional),
             "rdfxml" | "rdf-xml" | "rdf" | "xml" | "owl" => Some(Self::Rdfxml),
             "turtle" | "ttl" => Some(Self::Turtle),
+            // `owlxml` / `owx`：与 `.owx` 扩展名、Protégé 的存盘格式同名。
+            // 注意 `xml` 仍然归 RDF/XML（历史别名，改它会让既有调用方静默换格式）。
+            "owlxml" | "owl-xml" | "owx" => Some(Self::OwlXml),
             _ => None,
         }
     }
@@ -78,6 +88,7 @@ impl Format {
             Self::Functional => "functional",
             Self::Rdfxml => "rdfxml",
             Self::Turtle => "turtle",
+            Self::OwlXml => "owlxml",
         }
     }
 
@@ -92,6 +103,8 @@ impl Format {
             "ofn" | "func" | "functional" => Some(Self::Functional),
             "owl" | "rdfxml" | "rdf" | "xml" => Some(Self::Rdfxml),
             "ttl" | "turtle" => Some(Self::Turtle),
+            // Protégé 把 OWL/XML 存成 `.owx`；`.owlxml` 是同一个东西的显式写法。
+            "owx" | "owlxml" => Some(Self::OwlXml),
             _ => None,
         }
     }
@@ -179,6 +192,9 @@ fn parse_owl(
         // 闭世界判定留在 `onto owl check`（02 §19.3、@owl-rdf 的交接口径）。
         Format::Rdfxml => rdfxml::read_rdfxml(text, shown),
         Format::Turtle => turtle::read_turtle(text, shown),
+        // OWL/XML 是**结构编码**（不是 RDF 图），所以与 RDF 两格式同理不收 ReadOptions：
+        // 闭世界判定留在 `onto owl check`（02 §19.3）。
+        Format::OwlXml => owlxml::read_owlxml(text, shown),
     }
 }
 
@@ -208,6 +224,7 @@ fn write_owl(onto: &Ontology, format: Format) -> Result<String, Vec<Diagnostic>>
         Format::Functional => syntax::write_functional_string(onto),
         Format::Rdfxml => rdfxml::write_rdfxml_string(onto),
         Format::Turtle => turtle::write_turtle_string(onto),
+        Format::OwlXml => owlxml::write_owlxml_string(onto),
     }
 }
 
@@ -324,7 +341,7 @@ fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     crate::finish(out, Some(data), Vec::new())
 }
 
-/// `owl export`：把一个 OWL 2 文档写成目标格式（`--format functional|rdfxml|turtle`）。
+/// `owl export`：把一个 OWL 2 文档写成目标格式（`--format functional|rdfxml|turtle|owlxml`）。
 ///
 /// 两侧都可能跨格式：**源**格式按扩展名判定，**目标**格式取 `--format`（03 §2.2）。
 fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
@@ -394,6 +411,7 @@ fn default_out(format: Format) -> String {
         Format::Functional => "out/model.ofn".to_string(),
         Format::Rdfxml => "out/model.owl".to_string(),
         Format::Turtle => "out/model.ttl".to_string(),
+        Format::OwlXml => "out/model.owx".to_string(),
     }
 }
 
@@ -1019,12 +1037,73 @@ fn loss(what: &str, reason: &str) -> Diagnostic {
 mod tests {
     use super::*;
 
+    /// 入口层必须能分派到的全部格式（新增一个格式就往这里加一项，两个往返用例同时覆盖）。
+    const ALL_FORMATS: [Format; 4] = [
+        Format::Functional,
+        Format::Rdfxml,
+        Format::Turtle,
+        Format::OwlXml,
+    ];
+
+    /// `owlxml` 走入口分派时必须是**真 OWL/XML**，不是碰巧可读的别的东西：
+    /// 根元素在 OWL 2 名字空间、公理数/IRI 集合与 Functional 侧一致（缺陷 #27 的判据）。
+    #[test]
+    fn owlxml_dispatch_writes_real_owlxml_and_preserves_counts() {
+        let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
+        let text = write_owl(&onto, Format::OwlXml).expect("owlxml 应可写出");
+        assert!(
+            text.trim_start().starts_with('<'),
+            "OWL/XML 产物应是 XML 文档：{text}"
+        );
+        assert!(
+            text.contains("http://www.w3.org/2002/07/owl#"),
+            "根/子元素必须在 OWL 2 名字空间（否则不是 OWL/XML）：{text}"
+        );
+        let back = parse_owl(&text, "m.owx", Format::OwlXml, ReadMode::DeferUndeclared)
+            .expect("读不回");
+        assert_eq!(back.axioms.len(), onto.axioms.len(), "公理数必须一致");
+        // 公理集合逐条相同（同一条判据库侧也在用：`turtle::axiom_set_key`）。
+        assert_eq!(
+            onto_owl::turtle::axiom_set_key(&back),
+            onto_owl::turtle::axiom_set_key(&onto),
+            "公理集合必须逐条一致"
+        );
+        // IRI 集合不再单列：模型的每个 IRI 都是字段（`Iri = String`），全模型相等 ⇔ IRI 逐项相等，
+        // 比「各计一个数」严一层。
+        assert_eq!(back, onto, "往返后模型逐字段相同（含全部 IRI）");
+        assert_eq!(
+            counts_of(&back),
+            counts_of(&onto),
+            "信封里的 counts（含公理/实体计数）必须一致"
+        );
+    }
+
+    /// 扩展名分派：`.owx` 走 OWL/XML 而不走 RDF/XML（否则 `.owx` 文件会被当 RDF/XML 报 PARSE-001）。
+    #[test]
+    fn owx_extension_selects_owlxml_not_rdfxml() {
+        assert_eq!(Format::from_path("m.owx"), Some(Format::OwlXml));
+        assert_ne!(Format::from_path("m.owx"), Some(Format::Rdfxml));
+        let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
+        let text = write_owl(&onto, Format::from_path("m.owx").unwrap()).expect("可写出");
+        assert_eq!(
+            parse_owl(&text, "m.owx", Format::OwlXml, ReadMode::DeferUndeclared)
+                .ok()
+                .as_ref(),
+            Some(&onto)
+        );
+    }
+
     #[test]
     fn format_parse_is_case_insensitive_and_rejects_unknown() {
         assert_eq!(Format::parse("Functional"), Some(Format::Functional));
         assert_eq!(Format::parse(" OFN "), Some(Format::Functional));
         assert_eq!(Format::parse("rdfxml"), Some(Format::Rdfxml));
         assert_eq!(Format::parse("ttl"), Some(Format::Turtle));
+        assert_eq!(Format::parse("OWLXML"), Some(Format::OwlXml));
+        assert_eq!(Format::parse(" owx "), Some(Format::OwlXml));
+        assert_eq!(Format::parse("owl-xml"), Some(Format::OwlXml));
+        // `xml` 仍是 RDF/XML 的历史别名：不许静默把既有调用方换成 OWL/XML。
+        assert_eq!(Format::parse("xml"), Some(Format::Rdfxml));
         assert_eq!(Format::parse("jsonld"), None);
         assert_eq!(Format::parse(""), None);
     }
@@ -1034,20 +1113,24 @@ mod tests {
         assert_eq!(Format::from_path("m.ofn"), Some(Format::Functional));
         assert_eq!(Format::from_path("a/b/m.owl"), Some(Format::Rdfxml));
         assert_eq!(Format::from_path("m.ttl"), Some(Format::Turtle));
+        // Protégé 存的是 `.owx`；`.owl` 仍然归 RDF/XML（两者不能混）。
+        assert_eq!(Format::from_path("m.owx"), Some(Format::OwlXml));
+        assert_eq!(Format::from_path("a/b/M.OWX"), Some(Format::OwlXml));
+        assert_eq!(Format::from_path("m.owl"), Some(Format::Rdfxml));
         // 关键：不认识的扩展名**不猜** functional（猜错会得到一串 PARSE-001）
         assert_eq!(Format::from_path("m.onto"), None);
         assert_eq!(Format::from_path("m"), None);
     }
 
-    /// 三种格式各一次往返：`write_owl` → `parse_owl` 必须回到**逐字段相同**的模型。
+    /// 四种格式各一次往返：`write_owl` → `parse_owl` 必须回到**逐字段相同**的模型。
     ///
-    /// 这是 AC-25「三种序列化语义等价」在**入口层**的判据：入口只做分派，所以任何一侧
-    /// 接错（例如 Turtle 走成 rdfxml、写出还写死 functional）在这里立刻红 —— 而且红在
-    /// 「模型不相等」，不是红在「文件不在」，比只看退出码硬一条。
+    /// 这是 AC-25「多种序列化语义等价」在**入口层**的判据：入口只做分派，所以任何一侧
+    /// 接错（例如 Turtle 走成 rdfxml、写出还写死 functional、OwlXml 分派到 RDF/XML）在这里
+    /// 立刻红 —— 而且红在「模型不相等」，不是红在「文件不在」，比只看退出码硬一条。
     #[test]
-    fn all_three_formats_round_trip_through_the_entry_dispatch() {
+    fn all_formats_round_trip_through_the_entry_dispatch() {
         let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
-        for format in [Format::Functional, Format::Rdfxml, Format::Turtle] {
+        for format in ALL_FORMATS {
             let text = write_owl(&onto, format)
                 .unwrap_or_else(|d| panic!("{} 写不出: {d:?}", format.as_str()));
             assert!(!text.trim().is_empty(), "{} 产物为空", format.as_str());
@@ -1057,11 +1140,11 @@ mod tests {
         }
     }
 
-    /// R4 确定性：同一模型两次写出**逐字节相同**（三格式各一条）。
+    /// R4 确定性：同一模型两次写出**逐字节相同**（四格式各一条）。
     #[test]
     fn writing_each_format_twice_is_byte_identical() {
         let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
-        for format in [Format::Functional, Format::Rdfxml, Format::Turtle] {
+        for format in ALL_FORMATS {
             let first = write_owl(&onto, format).expect("可写出");
             let second = write_owl(&onto, format).expect("可写出");
             assert_eq!(first, second, "{} 两次写出必须逐字节相同", format.as_str());
