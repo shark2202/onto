@@ -1,0 +1,32 @@
+// AC-16 反例（lint 命中）：本文件语法与类型都合法，只应命中 lint 的 warning/info 码。
+//   LINT-001 孤立实体：D9 没有关系、也未被引用；
+//   LINT-002 缺失标签/描述：`devices` 与 `Meter` 都没有 name/description 之类的人类可读标签；
+//   LINT-006 未使用类型：`Meter` 声明后从未实例化、也未被引用；
+//   LINT-007 命名不一致：同一命名空间里 `Device`（单数、大写）与 `devices`（复数、小写）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+type devices {
+  sn: string! @key
+}
+
+type Meter {
+  id: string! @key
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST1 }
+
+// 孤立实体 + 与 Device 命名不一致的类型。
+entity D9: devices { sn = "INV-009" }

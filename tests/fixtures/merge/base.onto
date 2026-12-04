@@ -1,0 +1,28 @@
+// AC-10 base：三方合并的基线（ST1/D1/A1）。
+// ours 与 theirs 都基于本文件各改一处：D1.capacity 被双方改成不同值（冲突），
+// 其余改动落在不同主体上（应自动合并）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+  capacity: decimal?
+}
+
+type Alarm {
+  code: string! @key
+  device: Device!
+  level: int!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST1 capacity = 100.0 }
+entity A1: Alarm { code = "AL-001" device = D1 level = 2 }

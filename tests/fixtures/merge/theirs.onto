@@ -1,0 +1,27 @@
+// AC-10 theirs：在 base 上把 D1.capacity 改为 150.0，并把 A1.level 改为 3。
+// 与 ours 的 D1.capacity=120.0 形成同字段冲突（ONTO-CONFLICT-001）；A1.level 只在本侧改动。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+  capacity: decimal?
+}
+
+type Alarm {
+  code: string! @key
+  device: Device!
+  level: int!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST1 capacity = 150.0 }
+entity A1: Alarm { code = "AL-001" device = D1 level = 3 }

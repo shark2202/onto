@@ -1,0 +1,38 @@
+// AC-03 反例：一对一关系 serves 两端都是 1..1，但 D1 有两个目标、ST1 被两个源指向。
+// 期望：ONTO-CARD-001（error），列出冲突实例（serves/D1/ST1/ST2）与基数要求（src 1..1）。
+// 注：关系实例由 ref 类型字段降到图（`stations: [Station]` → serves 边）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  stations: [Station]?
+}
+
+relation serves: Device -> Station { src: 1..1, dst: 1..1 }
+
+entity ST1: Station {
+  code = "ST-001"
+  name = "海翼光伏"
+}
+
+entity ST2: Station {
+  code = "ST-002"
+  name = "鹭岛储能"
+}
+
+// src 侧越界：D1 一条源挂两个目标（1..1 只允许 1）。
+entity D1: Device {
+  sn = "INV-001"
+  stations = [ST1, ST2]
+}
+
+// dst 侧越界：ST1 被 D1、D2 同时指向（1..1 只允许 1）。
+entity D2: Device {
+  sn = "INV-002"
+  stations = [ST1]
+}

@@ -1,0 +1,27 @@
+// AC-05 正例（绿）：与 invalid/missing-evidence.onto 同一断言，但补上 @evidence(E1)。
+// 期望：不再报 ONTO-EVID-001（证据引用 E1 可解析）。
+// 注：按看板 #37 裁决，v1 断言不落 Graph 且「丢弃必报诊断」，因此本文件仍可能有
+//     一条「断言未落图」的信息类诊断；AC-05 的判据是 EVID-001 不出现，不是零诊断。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Evidence {
+  id: string! @key
+  uri: string!
+}
+
+entity ST1: Station {
+  code = "ST-001"
+  name = "海翼光伏"
+}
+
+entity E1: Evidence {
+  id = "E-001"
+  uri = "https://example.invalid/log/1"
+}
+
+assert A1: Station.code = "ST-001" @status("verified") @evidence(E1)

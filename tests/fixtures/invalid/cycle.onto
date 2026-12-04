@@ -1,0 +1,27 @@
+// AC-04 反例：part_of 声明为无环，但 D1 -> D2 -> D3 -> D1 闭成环。
+// 期望：ONTO-CYCLE-001（error），输出完整环路径且顺序稳定（同输入两次输出一致）。
+namespace pv
+
+type Device {
+  sn: string! @key
+  parent: Device?
+}
+
+relation part_of: Device -> Device { src: 0..1, dst: 0..* }
+
+constraint no_part_of_cycle on Device { acyclic part_of }
+
+entity D1: Device {
+  sn = "INV-001"
+  parent = D2
+}
+
+entity D2: Device {
+  sn = "INV-002"
+  parent = D3
+}
+
+entity D3: Device {
+  sn = "INV-003"
+  parent = D1
+}

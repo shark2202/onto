@@ -1,0 +1,21 @@
+// AC-15：同一批错误在不同命令（eval / validate / lint）下必须报出同一组码。
+// 本文件刻意同时含两个不同族的错误，且都不影响解析（先排除 PARSE 级联）：
+//   ONTO-REF-001  引用族：A1.station 指向未声明的 ST9；
+//   ONTO-TYPE-001 类型族：A1.level 声明为 int，实际给了字符串 "high"。
+// 期望：三条命令退出码都是 1，且 --json 信封里 codes 集合都是 {ONTO-REF-001, ONTO-TYPE-001}；
+//       未知错误不得伪装成已知码（AC-15 第三句）。
+namespace pv
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Alarm {
+  code: string! @key
+  station: Station!
+  level: int!
+}
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity A1: Alarm { code = "AL-001" station = ST9 level = "high" }
