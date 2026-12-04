@@ -1,7 +1,9 @@
 //! 语言前端的用例：词法、语法、名称解析、类型检查、确定性。
 
-use crate::lower::{loss_tag, loss_tags, to_graph, to_properties, to_schema};
-use crate::parser::{Prim, Predicate, TypeExpr, Value};
+use crate::lower::{
+    loss_tag, loss_tags, params_of, to_graph, to_properties, to_schema, LOSS_CODE, LOSS_SEVERITY,
+};
+use crate::parser::{Card, Prim, Predicate, TypeExpr, Value};
 use crate::resolver::Resolution;
 use crate::{lex, parse};
 use onto_core::api::{codes, ModelView, SourceSpan};
@@ -591,19 +593,21 @@ fn lowering_to_schema_maps_types_relations_and_constraints() {
                 "pv:station_required",
                 ConstraintKind::Require,
                 "pv:Device",
-                vec!["field=station".to_string()]
+                // 裁决10：params 是**裸字段名**（消费侧把 params[0] 直接当属性名用），
+                // 不得再带 `field=` 前缀，否则 require 恒假报 / unique 恒静默失效。
+                vec!["station".to_string()]
             ),
             (
                 "pv:unique_sn",
                 ConstraintKind::Unique,
                 "pv:Device",
-                vec!["field=sn".to_string()]
+                vec!["sn".to_string()]
             ),
             (
                 "pv:no_located_cycle",
                 ConstraintKind::Acyclic,
                 "pv:Device",
-                vec!["relation=located_at".to_string()]
+                vec!["located_at".to_string()]
             ),
         ]
     );
@@ -1054,6 +1058,252 @@ assert A2: Station.code = "ST-001"
     assert!(
         diagnostics.iter().any(|d| d.code == codes::KEY_001
             && d.message.contains("完全相同")),
+        "{diagnostics:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// W2e（裁决8 / 裁决10）：LINT-008 级别按码表 + require/unique 的 params 是裸字段名
+// ---------------------------------------------------------------------------
+
+// 用例 16（裁决8 / 02 §14.1 / 03 §4）：LINT-008 的级别必须**按码表**，一码一级别。
+//
+// 判据不是「本模块觉得 warning 更合适」，而是 onto_core 的静态码表：本常量必须等于
+// `registry::lookup(LINT_008).default_severity`。这样将来码表改了而 lowering 没跟上，
+// 这条会红；lowering 想自定 info 也会红。
+#[test]
+fn loss_severity_matches_the_code_registry() {
+    let entry = onto_core::diagnostics::lookup(LOSS_CODE)
+        .unwrap_or_else(|| panic!("{LOSS_CODE} 必须在码表里（03 §4 / 02 §14.1）"));
+    assert_eq!(
+        LOSS_SEVERITY, entry.default_severity,
+        "LINT-008 的级别必须与码表一致（一码一级别，不许自定 info）"
+    );
+    assert_eq!(
+        LOSS_SEVERITY,
+        onto_core::api::Severity::Warning,
+        "03 §4 码表把 ONTO-LINT-008 定为 warning"
+    );
+
+    // 全部有损诊断必须是同一个级别：不许某一项偷偷自定 info（裁决8 的实际症状）。
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, schema_diagnostics) = to_schema(&ast, &symbols);
+    let (properties, property_diagnostics) = to_properties(&ast, &symbols);
+    let (_graph, graph_diagnostics) = to_graph(&ast, &symbols, &schema);
+    let mut loss_count = 0;
+    for diagnostic in schema_diagnostics
+        .iter()
+        .chain(property_diagnostics.iter())
+        .chain(graph_diagnostics.iter())
+        .filter(|d| d.code == LOSS_CODE)
+    {
+        loss_count += 1;
+        assert_eq!(
+            diagnostic.severity, LOSS_SEVERITY,
+            "有损诊断级别必须一致：{}",
+            diagnostic.message
+        );
+    }
+    assert!(loss_count > 0, "样本必须命中若干条已知有损，否则这条判据是空转");
+    assert_eq!(properties.len(), 9, "样本里 9 个字段（旁证：真的走到了属性层）");
+}
+
+// 用例 17（裁决10 / README D-3）：九个谓词的 `params` 首项都是**裸名**，与消费侧同构。
+//
+// 只判结构不够——用例 18 用真实消费侧函数判「能不能被消费」；这里补全覆盖九个谓词
+// （regex/disjoint/cardinality/no_overlap 不易在 v1 端到端跑出诊断，但编码必须一致）。
+#[test]
+fn params_of_uses_bare_names_for_every_predicate() {
+    let cb = |min: u32, max: Option<u32>| Card { min, max };
+    let cases: Vec<(Predicate, Vec<&str>)> = vec![
+        (Predicate::Require("station".into()), vec!["station"]),
+        (Predicate::Unique("sn".into()), vec!["sn"]),
+        (
+            Predicate::Range {
+                field: "level".into(),
+                min: Value::Int("1".into()),
+                max: Value::Int("4".into()),
+            },
+            vec!["level", "1", "4"],
+        ),
+        (
+            Predicate::Enum {
+                field: "kind".into(),
+                values: vec!["A".into(), "B".into()],
+            },
+            vec!["kind", "A", "B"],
+        ),
+        (
+            Predicate::Regex {
+                field: "code".into(),
+                pattern: "^[A-Z]+$".into(),
+            },
+            vec!["code", "^[A-Z]+$"],
+        ),
+        (Predicate::Acyclic("located_at".into()), vec!["located_at"]),
+        (
+            Predicate::Disjoint("Station".into(), "Device".into()),
+            vec!["Device"],
+        ),
+        (
+            Predicate::Cardinality {
+                relation: "r".into(),
+                src: cb(1, Some(1)),
+                dst: cb(0, None),
+            },
+            vec!["r", "1..1", "0..*"],
+        ),
+        (
+            Predicate::NoOverlap("valid_interval".into()),
+            vec!["valid_interval"],
+        ),
+    ];
+
+    for (predicate, expect) in cases {
+        let expect: Vec<String> = expect.into_iter().map(str::to_string).collect();
+        assert_eq!(params_of(&predicate), expect, "谓词 {predicate:?}");
+        // 参数里不许出现 `key=value` 形态：消费侧把 params[0] 直接当属性名/关系名用，
+        // 带了前缀就永远取不到（这正是裁决10 的假报/静默失效根因）。
+        for param in params_of(&predicate) {
+            assert!(
+                !param.contains('='),
+                "params 不许带 key= 前缀：{predicate:?} -> {param}"
+            );
+        }
+    }
+}
+
+// 用例 18（裁决10 的**端到端**判据）：params 真的被约束求值侧消费。
+//
+// 两个方向都判，才叫「契约对齐」：
+//   合法模型 ⇒ 0 条约束诊断（原来 require 对每个目标实体恒假报 TYPE-001）；
+//   真违规 ⇒ require 缺属性报在**缺那个属性的实体**上、unique 重复值真的报、range 越界报。
+#[test]
+fn constraint_params_are_consumed_by_constraints() {
+    let valid = r#"
+namespace pv
+
+type Device {
+  sn: string! @key
+  station: string?
+  level: int!
+  tag: string!
+}
+
+constraint station_required on Device { require station }
+constraint unique_tag on Device { unique tag }
+constraint level_range on Device { range level 1 4 }
+
+entity D1: Device { sn = "INV-001" station = "X" level = 2 tag = "T1" }
+entity D2: Device { sn = "INV-002" station = "Y" level = 3 tag = "T2" }
+"#;
+    let (ast, symbols) = lowered_pipeline(valid);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, _) = to_graph(&ast, &symbols, &schema);
+    let false_reports = onto_core::constraints::check_constraint_predicates(&graph, &schema);
+    assert!(
+        false_reports.is_empty(),
+        "合法模型不许被 require/unique/range 假报（裁决10）：{false_reports:?}"
+    );
+
+    // 真违规侧：同一份 schema，三个实例各犯一错。
+    let violating = r#"
+namespace pv
+
+type Device {
+  sn: string! @key
+  station: string?
+  level: int!
+  tag: string!
+}
+
+constraint station_required on Device { require station }
+constraint unique_tag on Device { unique tag }
+constraint level_range on Device { range level 1 4 }
+
+entity D1: Device { sn = "INV-001" level = 2 tag = "SAME" }
+entity D2: Device { sn = "INV-002" station = "X" level = 9 tag = "SAME" }
+entity D3: Device { sn = "INV-003" station = "Y" level = 2 tag = "SAME" }
+"#;
+    let (ast, symbols) = lowered_pipeline(violating);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, _) = to_graph(&ast, &symbols, &schema);
+    let diagnostics = onto_core::constraints::check_constraint_predicates(&graph, &schema);
+
+    // require：只报在真的缺 station 的那个实体上（不许连 D2/D3 一起假报）。
+    let missing: Vec<&onto_core::api::Diagnostic> = diagnostics
+        .iter()
+        .filter(|d| d.code == codes::TYPE_001 && d.message.contains("station"))
+        .collect();
+    assert_eq!(missing.len(), 1, "require 只该报一条：{diagnostics:?}");
+    assert_eq!(
+        missing[0].subject.as_deref(),
+        Some("pv:Device/INV-001"),
+        "require 要指向真的缺属性的实体"
+    );
+
+    // unique：原来是恒静默失效（by_value 恒空）⇒ 现在必须真的报出来。
+    assert!(
+        diagnostics.iter().any(|d| d.code == codes::KEY_001),
+        "unique 不许再静默失效：{diagnostics:?}"
+    );
+
+    // range：params[1]/params[2] 是裸数值文本，越界要报。
+    assert!(
+        diagnostics
+            .iter()
+            .any(|d| d.code == codes::TYPE_001 && d.message.contains("大于上界")),
+        "range 越界要报：{diagnostics:?}"
+    );
+}
+
+// 用例 19（裁决10 的结构侧 / 已上板的跨成员缺口）：`cardinality` 的 params 是
+// `[relation, src, dst]`，首项无前缀。
+//
+// 不断言「覆盖生效」：消费侧 `structure::cardinality_overrides` 从 `constraint.target`
+// 取关系名，而语法 (02 §4.2) 把 `on <X>` 定义成**类型** ⇒ 谓词式 cardinality 的覆盖
+// 目前恒静默失效。两侧都不在本 brief 的 OWN 里（constraints/ 是 LOCK），已上板登记，
+// 不在这里把缺陷固化成一个断言。
+#[test]
+fn cardinality_params_keep_the_relation_name_bare() {
+    let src = r#"
+namespace pv
+
+type Box {
+  k: string! @key
+  items: [Item]?
+}
+
+type Item {
+  k: string! @key
+}
+
+relation holds: Box -> Item { src: 0..*, dst: 0..* }
+constraint holds_one on Box { cardinality holds 1..1 1..1 }
+
+entity B1: Box { k = "b1" items = [I1, I2] }
+entity I1: Item { k = "i1" }
+entity I2: Item { k = "i2" }
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, diagnostics) = to_schema(&ast, &symbols);
+    let constraint = schema
+        .constraints()
+        .iter()
+        .find(|c| c.id == "pv:holds_one")
+        .expect("约束要落到 Schema");
+    assert_eq!(
+        constraint.params,
+        vec!["holds".to_string(), "1..1".to_string(), "1..1".to_string()],
+        "cardinality 的 params 是 [relation, src, dst]，关系名不许在降级里消失"
+    );
+    assert_eq!(
+        constraint.target, "pv:Box",
+        "target 是 `on` 的类型（消费侧读它当关系名是已上板的跨成员缺口）"
+    );
+    // 降级本身不产 error（它只是压扁，Q-12(f) 用 LINT-008 warning 报）
+    assert!(
+        !diagnostics.iter().any(|d| d.severity == onto_core::api::Severity::Error),
         "{diagnostics:?}"
     );
 }

@@ -34,15 +34,18 @@
 //! # 诊断码（R2：不许自造码）
 //!
 //! 有损项复用 03-接口与命令.md §4 已列的 [`codes::LINT_008`]（「目标格式无法表达该
-//! 结构」），级别取 [`Severity::Info`]。
+//! 结构」），级别取 [`Severity::Warning`]。
 //!
-//! 为什么是 info 而不是文档里 LINT-008 的默认 warning：02 §14.3 的 `--strict` 会把
-//! warning 升级成 error，而 Q-12 的 (a)-(k) 是**已被裁决接受**的已知有损——任何真实
-//! 模型都会命中若干条，用 warning 就会让 `onto eval --strict` 对合法模型变红，直接
-//! 砸掉 AC-01/AC-02。info 不影响退出码，语义上才是「已知有损」。
+//! 为什么是 warning 而不是 info（裁决 8 / 05 Q-14）：03 §4 与 02 §14.1 的码表把
+//! `ONTO-LINT-008` 定成 **warning**，且「一码一级别」——级别由码表决定，任何实现都
+//! 不许自定 info。噪音（任何真实模型都会命中若干条已知有损）用**显示层**解决
+//! （05 Q-14）：`onto eval/validate/lint` 默认只输出 error，warning 要 `--level` 才看得见
+//! —— 那是 CLI 侧的口径（W2f-cli），本模块只负责「级别跟随码表」，不自定。
+//! `--strict` 把 warning 升级成 error 是 02 §14.3 规定的语义，不是 LINT-008 该回避的东西。
 //!
-//! 真要换码/换级别，只改 [`LOSS_CODE`] 与 [`LOSS_SEVERITY`] 两个常量（看板已向
-//! @lead 登记该口径）。
+//! 真要换码/换级别，只改 [`LOSS_CODE`] 与 [`LOSS_SEVERITY`] 两个常量；用例
+//! `loss_severity_matches_the_code_registry` 把它们钉在 `onto_core` 的码表上
+//! （一码一级别，不是本模块自己的口味）。
 //!
 //! # 确定性（brief #45 / R4）
 //!
@@ -72,8 +75,12 @@ pub const DEFAULT_NAMESPACE: &str = "onto";
 /// 有损降级诊断复用的码（03 §4 `ONTO-LINT-008`：目标格式无法表达该结构）。
 pub const LOSS_CODE: &str = codes::LINT_008;
 
-/// 有损降级诊断的级别。见模块文档「为什么是 info」。
-pub const LOSS_SEVERITY: Severity = Severity::Info;
+/// 有损降级诊断的级别。
+///
+/// 必须等于 `onto_core::diagnostics::registry` 里 `ONTO-LINT-008` 的
+/// `default_severity`（裁决 8：一码一级别，不许自定 info）；用例
+/// `loss_severity_matches_the_code_registry` 用码表反向钉住本常量。
+pub const LOSS_SEVERITY: Severity = Severity::Warning;
 
 /// 05 Q-12 登记的已知有损项，逐项一条。
 ///
