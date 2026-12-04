@@ -1,0 +1,255 @@
+#!/usr/bin/env bash
+# onto 打包脚本 —— 单文件二进制 + 许可证清单 + 发布清单（02 §17、04 AC-13/AC-14、N-01/N-02/N-10）
+#
+# 产出（<dist>/onto-<version>-<target>/）：
+#   onto          单文件 release 二进制（LTO + strip + panic=abort，除系统库外无运行时依赖）
+#   LICENSES.md   依赖许可证清单，从 cargo metadata 生成（N-10）
+#   manifest.json 版本/平台/体积/sha256/依赖清单/Cargo.lock 哈希（无时间戳、无绝对路径）
+#
+# 判据（脚本自己会红）：
+#   1. 构建离线完成（--offline，不访问网络）—— 断网构建 AC-13
+#   2. 依赖许可证必须在允许清单内，出现 copyleft 或未知标识符即失败退出 1（N-10）
+#   3. 两次装配逐字节相同（--verify-twice 时强制）—— 确定性 04 §9.1
+#   4. 体积超过 02 §17 的 ~10 MB 目标时**不静默放过**：manifest 标 size_within_target=false，
+#      并在产物内写 SIZE-EXCEEDED.md 要求写原因（R-14）
+#
+# 用法：
+#   scripts/package.sh                    # 离线构建 + 装配到 target/dist/
+#   scripts/package.sh --verify-twice     # 额外做一次装配并逐字节比对（确定性自检）
+#   scripts/package.sh --out /tmp/pkg     # 指定输出目录
+#   scripts/package.sh --no-build         # 复用已有 target/release/onto
+#   scripts/package.sh --online           # 显式允许联网构建（仅首次拉依赖时用）
+#   scripts/package.sh --license-check <metadata.json>   # 只跑许可证门禁（供自检注入坏数据）
+#
+# 退出码：0 成功 / 1 许可证门禁失败或确定性自检失败 / 2 用法错误 / 5 构建或产物缺失
+set -euo pipefail
+
+ROOT=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+cd "$ROOT"
+
+OFFLINE_FLAG=--offline
+OUT=""
+VERIFY_TWICE=0
+NO_BUILD=0
+LICENSE_ONLY=""
+
+usage() { awk 'NR>1 && /^set -euo/{exit} NR>1 && /^#/ {sub(/^# ?/, ""); print}' "${BASH_SOURCE[0]}"; }
+die() { code=$1; shift; printf 'package: %s\n' "$*" >&2; exit "$code"; }
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --verify-twice) VERIFY_TWICE=1 ;;
+    --no-build)     NO_BUILD=1 ;;
+    --online)       OFFLINE_FLAG= ;;
+    --out)          shift; OUT=${1:-} ; [ -n "$OUT" ] || die 2 "--out 需要参数" ;;
+    --license-check) shift; LICENSE_ONLY=${1:-}; [ -n "$LICENSE_ONLY" ] || die 2 "--license-check 需要 metadata.json 路径" ;;
+    -h|--help)      usage; exit 0 ;;
+    *)              die 2 "未知参数 \`$1\`" ;;
+  esac
+  shift
+done
+
+command -v python3 >/dev/null || die 5 "需要 python3（解析 cargo metadata）"
+
+sha256_of() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
+  else shasum -a 256 "$1" | cut -d' ' -f1; fi
+}
+
+# ---- 许可证门禁（N-10）--------------------------------------------------
+# 允许清单只收宽松许可；copyleft 与**未知标识符**都判红——未知不等于没问题，
+# 它只是还没人裁决过（R7：判据不许改松）。
+license_gate() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys, re
+
+ALLOWED = {"MIT", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "ISC",
+           "Unlicense", "Zlib", "0BSD", "CC0-1.0", "Unicode-3.0", "CC-BY-4.0"}
+COPYLEFT = re.compile(r'^(A?GPL|LGPL|SSPL|CPAL|EPL|MPL|CDDL|OSL|RPL|CC-BY-(NC|SA|ND))')
+
+path, mode = sys.argv[1], sys.argv[2]
+try:
+    with open(path, encoding='utf-8') as fh:
+        meta = json.load(fh)
+except Exception as exc:                                   # 坏输入不许崩栈
+    print(f"package: 读不了 metadata（{exc}）", file=sys.stderr)
+    sys.exit(5)
+
+rows, bad = [], []
+for p in meta.get("packages", []):
+    if p.get("source") is None:      # 本工作区 crate：许可证由项目决定，不在本门禁范围
+        continue
+    raw = p.get("license") or p.get("license_file")
+    if not raw:
+        bad.append((p["name"], p["version"], "<缺失>"))
+        continue
+    expr = str(raw)
+    tokens = [t for t in re.split(r'[()\s]+|AND|OR|WITH', expr) if t]
+    if any(COPYLEFT.match(t) for t in tokens):
+        bad.append((p["name"], p["version"], expr))
+    elif any(t not in ALLOWED for t in tokens):
+        bad.append((p["name"], p["version"], expr))
+    else:
+        rows.append((p["name"], p["version"], expr))
+
+if bad:
+    for n, v, l in sorted(bad):
+        print(f"  DENY  {n} {v}  license={l}", file=sys.stderr)
+    print(f"package: 许可证门禁失败（{len(bad)} 个依赖不在允许清单内；"
+          f"清单见 LICENSE-AUDIT.md §2，需 @lead/用户裁决）", file=sys.stderr)
+    sys.exit(1)
+
+if mode == "report":
+    for n, v, l in sorted(rows):
+        print(f"{n}\t{v}\t{l}")
+sys.exit(0)
+PY
+}
+
+if [ -n "$LICENSE_ONLY" ]; then
+  [ -f "$LICENSE_ONLY" ] || die 2 "没有这个文件：$LICENSE_ONLY"
+  license_gate "$LICENSE_ONLY" report
+  exit $?
+fi
+
+# ---- 元数据 -------------------------------------------------------------
+META_TMP=$(mktemp -t onto-meta.XXXXXX)
+trap 'rm -f "$META_TMP"' EXIT
+
+cargo metadata --format-version 1 "$OFFLINE_FLAG" > "$META_TMP" 2>/dev/null \
+  || die 5 "cargo metadata 失败（离线失败？本地 registry 缓存缺失时用 --online）"
+
+# 打包参数：唯一配置源是 Cargo.toml 的 [workspace.metadata.package]
+eval "$(python3 - "$META_TMP" <<'PY'
+import json, shlex, sys
+meta = json.load(open(sys.argv[1], encoding='utf-8'))
+cfg = meta["metadata"]["package"]
+for k in ("binary", "crate", "size_target_bytes", "dist_dir", "licenses_file", "manifest_file", "license_audit"):
+    print(f"CFG_{k.upper()}={shlex.quote(str(cfg[k]))}")
+ws = [p for p in meta["packages"] if p["source"] is None and p["name"] == cfg["crate"]]
+if not ws:
+    sys.exit(f"package: 找不到 workspace crate {cfg['crate']}")
+print(f"VERSION={shlex.quote(ws[0]['version'])}")
+PY
+)"
+
+TARGET_TRIPLE=$(rustc -vV | awk '/^host:/{print $2}')
+RUSTC_LINE=$(rustc -vV | sed -n '1p')
+DIST_DIR=${OUT:-$CFG_DIST_DIR}
+PKG_NAME="onto-${VERSION}-${TARGET_TRIPLE}"
+PKG_DIR="$DIST_DIR/$PKG_NAME"
+
+# ---- 构建 ---------------------------------------------------------------
+if [ "$NO_BUILD" -eq 0 ]; then
+  printf 'package: 构建 %s %s（%s）\n' "$CFG_CRATE" "$VERSION" "${OFFLINE_FLAG:-在线}" >&2
+  # --locked：Cargo.lock 与清单不一致时失败，而不是悄悄升依赖
+  cargo build --release --locked -p "$CFG_CRATE" --bin "$CFG_BINARY" ${OFFLINE_FLAG:+"$OFFLINE_FLAG"} >&2 \
+    || die 5 "release 构建失败"
+fi
+
+BIN_SRC="target/release/$CFG_BINARY"
+[ -f "$BIN_SRC" ] || die 5 "产物不存在：$BIN_SRC（先跑一次构建，别用 --no-build）"
+
+# ---- 装配（可重入；--verify-twice 会跑两遍并逐字节比对）-----------------
+assemble() {
+  dest=$1
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  cp "$BIN_SRC" "$dest/$CFG_BINARY"
+  chmod 755 "$dest/$CFG_BINARY"
+
+  bin_bytes=$(wc -c < "$dest/$CFG_BINARY" | tr -d ' ')
+  bin_sha=$(sha256_of "$dest/$CFG_BINARY")
+  lock_sha=$(sha256_of Cargo.lock)
+
+  # 许可证清单（N-10）：从 metadata 生成，排序固定，无时间戳
+  license_gate "$META_TMP" report > "$dest/.licenses.tsv" \
+    || { rm -rf "$dest"; die 1 "许可证门禁失败，产物未生成"; }
+  {
+    printf '# %s %s — 依赖许可证清单（N-10）\n\n' "$CFG_BINARY" "$VERSION"
+    printf '本文件由 `scripts/package.sh` 从 `cargo metadata` 生成，勿手改。\n'
+    printf '允许清单与判定规则见仓库根 `%s`。\n\n' "$CFG_LICENSE_AUDIT"
+    printf '平台：`%s`　构建：release（LTO + strip + panic=abort）\n\n' "$TARGET_TRIPLE"
+    printf '| crate | version | license |\n|---|---|---|\n'
+    while IFS=$'\t' read -r n v l; do printf '| `%s` | %s | %s |\n' "$n" "$v" "$l"; done < "$dest/.licenses.tsv"
+    printf '\n## 本项目\n\n'
+    printf '`%s` %s：**尚未选择许可证**（`LICENSE-AUDIT.md` §5）。\n' "$CFG_CRATE" "$VERSION"
+    printf '依赖层面无可传染许可证：0 个 copyleft（判据可复跑，见 `%s`）。\n' "$CFG_LICENSE_AUDIT"
+  } > "$dest/$CFG_LICENSES_FILE"
+  rm -f "$dest/.licenses.tsv"
+
+  # 发布清单：键排序、无绝对路径、无时间戳；同输入同字节
+  python3 - "$META_TMP" "$dest/$CFG_MANIFEST_FILE" "$dest" \
+    "$bin_bytes" "$bin_sha" "$lock_sha" "$VERSION" "$TARGET_TRIPLE" "$RUSTC_LINE" \
+    "$CFG_BINARY" "$CFG_CRATE" "$CFG_SIZE_TARGET_BYTES" "$CFG_LICENSES_FILE" <<'PY'
+import json, sys
+(meta_path, out_path, dest) = sys.argv[1:4]
+(bin_bytes, bin_sha, lock_sha, version, triple, rustc_line,
+ binary, crate, size_target, licenses_file) = sys.argv[4:14]
+size_target = int(size_target)
+
+meta = json.load(open(meta_path, encoding='utf-8'))
+deps = sorted(
+    ({"name": p["name"], "version": p["version"], "license": p.get("license")}
+     for p in meta["packages"] if p.get("source") is not None),
+    key=lambda d: (d["name"], d["version"]))
+
+manifest = {
+    "schema": "onto-package-manifest/1",
+    "version": version,
+    "target_triple": triple,
+    "rustc": rustc_line,
+    "profile": "release",
+    "features": "default-only（无 optional feature，见 LICENSE-AUDIT.md §4）",
+    "binary": {"name": binary, "bytes": int(bin_bytes), "sha256": bin_sha},
+    "crate": crate,
+    "cargo_lock_sha256": lock_sha,
+    "size_target_bytes": size_target,
+    "size_within_target": int(bin_bytes) <= size_target,
+    "licenses_file": licenses_file,
+    "dependencies": deps,
+}
+with open(out_path, "w", encoding="utf-8") as fh:
+    json.dump(manifest, fh, ensure_ascii=False, indent=2, sort_keys=True)
+    fh.write("\n")
+
+if not manifest["size_within_target"]:
+    over = int(bin_bytes) - size_target
+    with open(dest + "/SIZE-EXCEEDED.md", "w", encoding="utf-8") as fh:
+        fh.write("# 体积超出目标（需在发布说明写原因）\n\n")
+        fh.write(f"- 实测：{bin_bytes} 字节\n- 目标：{size_target} 字节（02 §17 / R-14，约 10 MB）\n")
+        fh.write(f"- 超出：{over} 字节\n\n")
+        fh.write("原因：<必须填> —— 02 §17 要求超出时在发布说明给出原因，不得静默修改目标。\n")
+PY
+
+  printf '%s\n' "$dest"
+}
+
+FINAL=$(assemble "$PKG_DIR")
+
+if [ "$VERIFY_TWICE" -eq 1 ]; then
+  VERIFY_DIR="$PKG_DIR.verify"
+  assemble "$VERIFY_DIR" >/dev/null
+  if diff -r "$PKG_DIR" "$VERIFY_DIR" >/dev/null; then
+    printf 'package: 确定性自检 OK —— 两次装配逐字节相同（%s）\n' "$PKG_NAME" >&2
+  else
+    diff -r "$PKG_DIR" "$VERIFY_DIR" >&2 || true
+    rm -rf "$VERIFY_DIR"
+    die 1 "确定性自检失败：两次装配字节不同"
+  fi
+  rm -rf "$VERIFY_DIR"
+fi
+
+# ---- 摘要 ---------------------------------------------------------------
+BIN_BYTES=$(wc -c < "$FINAL/$CFG_BINARY" | tr -d ' ')
+BIN_SHA=$(sha256_of "$FINAL/$CFG_BINARY")
+printf 'package: 产物目录 %s\n' "$FINAL" >&2
+printf 'package: %s %s 字节（%.2f MiB）sha256=%s\n' \
+  "$CFG_BINARY" "$BIN_BYTES" "$(echo "$BIN_BYTES" | awk '{printf "%.2f", $1/1048576}')" "$BIN_SHA" >&2
+printf 'package: 目标上限 %s 字节（约 10 MB）\n' "$CFG_SIZE_TARGET_BYTES" >&2
+if [ "$BIN_BYTES" -gt "$CFG_SIZE_TARGET_BYTES" ]; then
+  printf 'package: 警告 —— 超出体积目标 %s 字节，已写 %s/SIZE-EXCEEDED.md，发布说明必须写原因\n' \
+    "$((BIN_BYTES - CFG_SIZE_TARGET_BYTES))" "$FINAL" >&2
+fi
+printf 'package: 依赖 %s 个，许可证门禁通过（0 copyleft）\n' \
+  "$(python3 -c 'import json,sys;print(len(json.load(open(sys.argv[1]))["dependencies"]))' "$FINAL/$CFG_MANIFEST_FILE")" >&2
