@@ -1,29 +1,63 @@
 //! lint —— 维护性规则（02-设计.md §9）。
 //!
 //! 校验（`constraints` / `evidence`）回答「模型是否合法」，lint 回答「模型是否值得
-//! 维护」。因此本模块的诊断**默认不影响退出码**：8 条规则的级别全是 `warning` 或
+//! 维护」。因此本模块的诊断**默认不影响退出码**：实开的规则级别全是 `warning` 或
 //! `info`，一条 `error` 都不产生（02 §9 表 + §14.3：只有 error 影响退出码，
 //! `--strict` 时 warning 升级为 error，升级由调用方用 [`Diagnostic::escalated`] 做）。
 //!
-//! # 覆盖口径（brief #185 / AC-16）
+//! # 覆盖口径（brief #185 / #232 / AC-16）
 //!
-//! 02 §9 整表 13 行。本模块只负责 **`ONTO-LINT-001..008` 共 8 行**；其余 5 行
-//! （`ONTO-REF-001` / `ONTO-CARD-001` / `ONTO-CYCLE-001` / `ONTO-KEY-001` /
-//! `ONTO-EVID-001`）属跨族，分别归 [`crate::constraints`] 与 [`crate::evidence`]，
-//! 本模块**不重报**（同一现象两条诊断只会稀释信号，见 03 §4「错误码只增不改」与
-//! R3「丢弃必报」的反面：不重复报）。[`LINT_CODES`] 与 [`CROSS_FAMILY_CODES`] 把
-//! 这条边界写成可机检的常量。
+//! 02 §9 整表 13 行 = **6 行 v1 实开** + **2 行 v1 退役** + **5 行跨族**：
 //!
-//! | 规则 | 码 | 级别 | 本模块的判定口径 |
-//! |---|---|---|---|
-//! | 孤立实体 | `ONTO-LINT-001` | warning | 既无出边也无入边，且不被任何断言引用 |
-//! | 缺失标签/描述 | `ONTO-LINT-002` | info | 类型链上没有人类可读标签属性；或关键实体没给标签值 |
-//! | 过期主张 | `ONTO-LINT-003` | warning | `valid_to`（业务时间端点，半开区间）不晚于参考时刻 |
-//! | 冲突主张 | `ONTO-LINT-004` | warning | 同一 `(subject, predicate)` 有 ≥2 个不同值 |
-//! | schema 漂移 | `ONTO-LINT-005` | warning | 实例用了所属类型**未声明的属性名** |
-//! | 未使用类型 | `ONTO-LINT-006` | info | 声明后既无实例，也不被父类/关系/引用/约束指向 |
-//! | 命名不一致 | `ONTO-LINT-007` | info | 同一命名空间内两个名字仅大小写或单复数不同 |
-//! | 导出不兼容 | `ONTO-LINT-008` | warning | 模型含目标格式**按 02 §10 明确无法表达**的结构 |
+//! - 实开的 6 个码见 [`LINT_CODES`]；
+//! - 跨族的 5 行（`ONTO-REF-001` / `ONTO-CARD-001` / `ONTO-CYCLE-001` /
+//!   `ONTO-KEY-001` / `ONTO-EVID-001`）归 [`crate::constraints`] 与 [`crate::evidence`]，
+//!   本模块**不重报**（同一现象两条诊断只会稀释信号，见 03 §4「错误码只增不改」与
+//!   R3「丢弃必报」的反面：不重复报）；
+//! - 退役的 2 个码见 [`RETIRED_CODES`] 与下面「退役规则」一节。
+//!
+//! [`LINT_CODES`] / [`RETIRED_CODES`] / [`CROSS_FAMILY_CODES`] 把这三条边界写成
+//! 可机检的常量（三者两两不交、并集等于 02 §9 表里的 13 个码，有用例断言）。
+//!
+//! | 规则 | 码 | 级别 | v1 | 本模块的判定口径 |
+//! |---|---|---|---|---|
+//! | 孤立实体 | `ONTO-LINT-001` | warning | 实开 | 既无出边也无入边，且不被任何断言引用 |
+//! | 缺失标签/描述 | `ONTO-LINT-002` | info | 实开 | 类型链上没有人类可读标签属性；或关键实体没给标签值 |
+//! | 过期主张 | `ONTO-LINT-003` | warning | **退役** | 不可表达（见下节理由 1） |
+//! | 冲突主张 | `ONTO-LINT-004` | warning | 实开 | 同一 `(subject, predicate)` 有 ≥2 个不同值 |
+//! | schema 漂移 | `ONTO-LINT-005` | warning | **退役** | 与 `ONTO-REF-001` 重叠（见下节理由 2） |
+//! | 未使用类型 | `ONTO-LINT-006` | info | 实开 | 声明后既无实例，也不被父类/关系/引用/约束指向 |
+//! | 命名不一致 | `ONTO-LINT-007` | info | 实开 | 同一命名空间内两个名字仅大小写或单复数不同 |
+//! | 导出不兼容 | `ONTO-LINT-008` | warning | 实开 | 模型含目标格式**按 02 §10 明确无法表达**的结构 |
+//!
+//! # 退役规则（`ONTO-LINT-003` / `ONTO-LINT-005`，v1 不开）
+//!
+//! 依据：**02 §9 表对这两行的「v1 不开」新注**（第 380、382 行）、看板裁决 19
+//! （seq #224，一现象一码取更严）+ 裁决 20（seq #225，不可表达）、05 Q-16。
+//! 04 §三 AC-16 的口径因此是「实开 + 2 行明确不开」，且明确不开的两行必须报
+//! 「不出现」而不是「未观测」。**行数算术**：02 §9 表 13 行 = 跨族 5 + 本模块 8；
+//! 退役 2 行 ⇒ **11 行实开 + 2 行明确不开**。（04 §三 现文写「12 行实开」，按 02 §9
+//! 表算应为 11；已由 @fixtures 上板（seq #242）请 @lead 裁，本模块按 02 §9 记账。）
+//!
+//! 1. `ONTO-LINT-003`（过期主张）**不可表达**：DSL 没有业务时间/有效期语法（03 §6.3
+//!    只有 `@key` / `@id` / `@unit` / `@deprecated` / `@evidence` / `@status`），
+//!    `fixtures/lint/08-expired-claim.onto` 从源文件根本写不出「已过期」，所以该码
+//!    在 CLI 级无法触发。要开先给 DSL 加 `validity`/`expiry` 注解（05 Q-16）。
+//! 2. `ONTO-LINT-005`（schema 漂移）**与 `ONTO-REF-001` 重叠**：§5.3 是闭世界语义，
+//!    「实例用了未声明的类型/属性」已经是 `ONTO-REF-001`（error，有 span）；同一现象
+//!    再报一条 `LINT-005`（warning）只会在同一份输出里稀释信号，且把退出码从 1 说成
+//!    0。一现象一码，取更严的那个 ⇒ 该现象 **`ONTO-REF-001` 独占**。
+//!
+//! **不可达**（brief #232 DONE(1)）：两条规则的实现仍留在本文件各自的小节里
+//! （`check_expired_claims` / `check_schema_drift`，均**非 `pub`**、标了
+//! `#[allow(dead_code)]` 并就地写明退役理由），但
+//! [`check_lint_with`] 与 [`check_lint`] **都不调用**它们，`LintOptions::as_of` 传什么
+//! 值都不会让 `LINT-003` 出现——这条「传了参数也不产出」的不可达性由用例
+//! `lint_retired_codes_are_unreachable_from_every_entry` 断言。留着实现而不是删掉，
+//! 是因为两条都只是**等条件**（补时间语法 / 改 REF-001 口径）就能重新接回入口，
+//! 删掉等于把判定式一起丢掉。重新启用的唯一合法方式：改 02 §9 表 → 把码从
+//! [`RETIRED_CODES`] 移回 [`LINT_CODES`] → 在 [`check_lint_with`] 里接回调用 →
+//! 用例同步翻转。**不经这三步就接线 = 绕过规格**。
 //!
 //! # 三条硬约定
 //!
@@ -32,34 +66,29 @@
 //! 2. **不造诊断码**（R3）：只产出 [`LINT_CODES`] 里的码。无法判定的情形**不猜**，
 //!    见下面「未触发 ≠ 通过」。
 //! 3. **确定性**（R5）：容器一律 `BTreeMap` / `BTreeSet` / `Vec` + 显式排序；
-//!    诊断顺序 = 规则顺序（001→008）+ 规则内按稳定 ID 字典序；不读系统时钟、
+//!    诊断顺序 = 规则顺序（001→008 里仍实开的 6 条）+ 规则内按稳定 ID 字典序；不读系统时钟、
 //!    不写时间戳、不写绝对路径、不用随机 ID。同一输入两次调用字节相同（有用例断言）。
 //!
 //! # 未触发 ≠ 通过（04 §5 三态）
 //!
-//! 有两条规则需要**模型之外的输入**，缺输入时规则根本不跑，而不是「跑完没发现」：
+//! 有规则需要**模型之外的输入**，缺输入时规则根本不跑，而不是「跑完没发现」：
 //!
-//! - `ONTO-LINT-003`（过期主张）需要参考时刻 `as_of`。本 crate **不读系统时钟**
-//!   （`version` 模块同一口径：时间戳由调用方传入），[`check_lint`] 不传 `as_of`
-//!   时该规则**未触发**；要用它请调 [`check_lint_with`] + [`LintOptions::as_of`]。
 //! - `ONTO-LINT-008`（导出不兼容）需要目标格式。[`check_lint`] 无目标格式时该规则
-//!   **未触发**；要判某个格式请调 [`check_export_compat`]。
+//!   **未触发**；要判某个格式请调 [`check_export_compat`]（`onto lint` 没有格式参数，
+//!   03 §2.2 只有 `--json/--strict/--level`，因此 CLI 级该行也是「未触发」而不是
+//!   「通过」）。
 //!
-//! 另外，02 §9 给 `ONTO-LINT-003` 的说明是「业务有效期已过**或复核到期**」。当前
-//! `Entity` / `RelationInstance` / `Assertion` / `Schema` **没有复核时刻字段**，
-//! 「复核到期」在本层不可判定——不是通过，是未触发；已上板登记（brief #185）。
+//! 退役的两行**不属于**这一节：它们不是「缺输入所以没跑」，而是**根本不在 v1 口径里**
+//! （见上节）。AC-16 对它们判的是「不出现」（`code_absent`），不是「未触发」。
 //!
-//! # 与上游不同层、可能同现象的两处（如实声明，未在本模块抹平）
+//! # 与上游不同层、同码的两处（如实声明，未在本模块抹平）
 //!
-//! - `ONTO-LINT-005`（schema 漂移）的**实例用了未声明属性名**，当前 `.onto` 解析前端
-//!   会先报 `ONTO-REF-001`（error，有 span）与 `ONTO-TYPE-001`，与 02 §9 / #75 裁决 6(5)
-//!   要求的「LINT-005 warning」不一致。按「同一现象只准一条 error 存活、有 span 的
-//!   前端优先」的口径，本模块**照 02 §9 表**产出 LINT-005 warning，不因为前端抢报而
-//!   改口径、也不去改别人的前端（`onto-lang` 非本 brief 的 OWN）。
 //! - `ONTO-LINT-008` 在本模块的口径是「**按 02 §10 逐条列出的、目标格式无法表达的
 //!   结构**」（有目标格式输入）。`onto-lang::lower` 另有一条同码用法：把 DSL→内核的
 //!   **降级有损**（Q-12 各条）报成 LINT-008 info。两者是不同层的两件事，码相同是
 //!   上游现状；本模块不改别人的产出，也不把两者混成一个判据（已上板登记）。
+//!   02 §9 给该行的默认级别是 **warning**（`onto-lang::lower` 那条是 info，属它的口径，
+//!   不在本模块改）。
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,17 +100,25 @@ use crate::schema::{DataType, PropertyDef, Schema};
 // 覆盖边界（可机检）
 // ---------------------------------------------------------------------------
 
-/// 本模块负责的 8 个码（02 §9 整表 13 行减去跨族 5 行）。
-pub const LINT_CODES: [&str; 8] = [
+/// v1 **实开**的 6 个码（02 §9 整表 13 行 − 退役 2 行 − 跨族 5 行）。
+///
+/// 这是 [`check_lint_with`] 唯一被允许产出的码集合。
+pub const LINT_CODES: [&str; 6] = [
     codes::LINT_001,
     codes::LINT_002,
-    codes::LINT_003,
     codes::LINT_004,
-    codes::LINT_005,
     codes::LINT_006,
     codes::LINT_007,
     codes::LINT_008,
 ];
+
+/// v1 **退役**的 2 个码（02 §9 第 380、382 行的「v1 不开」新注；理由见模块文档
+/// 「退役规则」一节）。
+///
+/// 它们仍在 03 §4 码表里（码只增不改，[`default_severity`] 照表给级别），但
+/// [`check_lint_with`] **不产出**——传什么选项都不产出，由用例
+/// `lint_retired_codes_are_unreachable_from_every_entry` 断言。
+pub const RETIRED_CODES: [&str; 2] = [codes::LINT_003, codes::LINT_005];
 
 /// 02 §9 整表里**不属于** lint 的 5 行，归 `constraints` / `evidence`，本模块不重报。
 pub const CROSS_FAMILY_CODES: [&str; 5] = [
@@ -104,6 +141,9 @@ pub const LABEL_PROPERTY_NAMES: [&str; 3] = ["name", "label", "title"];
 /// 02 §9 表里的默认级别（规则与级别一一对应，`--strict` 由调用方升级）。
 ///
 /// 返回 `None` 表示该码不归 lint 管（含跨族 5 行与任何未列入 03 §4 的码）。
+/// 退役的 2 个码仍返回它们的表内级别——**码表口径**（03 §4）与「v1 产不产出」
+/// 是两件事；诊断不出现由 [`RETIRED_CODES`] 与入口用例负责，不靠这里返回 `None`
+/// 抹平（否则「码表里有、实现里没有」就无法区分「退役」与「漏实现」）。
 pub fn default_severity(code: &str) -> Option<Severity> {
     match code {
         codes::LINT_001 => Some(Severity::Warning),
@@ -207,16 +247,16 @@ pub fn check_lint(graph: &Graph) -> Vec<Diagnostic> {
     check_lint_with(graph, &LintOptions::new())
 }
 
-/// 按选项跑 lint；顺序固定为 001→008（缺输入的两条跳过）。
+/// 按选项跑 lint；顺序固定为 001→002→004→006→007→008（**退役的 003/005 不在内**）。
+///
+/// 注意：`options.as_of` 在 v1 **不消费**（`ONTO-LINT-003` 已退役，见模块文档）。
+/// 字段与 builder 保留是为了不打破调用方签名；传了也不会多出诊断——这正是
+/// 「不可达」的可验证形式。
 pub fn check_lint_with(graph: &Graph, options: &LintOptions<'_>) -> Vec<Diagnostic> {
     let mut out = Vec::new();
     out.extend(check_isolated_entities(graph));
     out.extend(check_missing_labels(graph));
-    if let Some(as_of) = options.as_of {
-        out.extend(check_expired_claims(graph, as_of));
-    }
     out.extend(check_conflicting_claims(graph));
-    out.extend(check_schema_drift(graph));
     out.extend(check_unused_types(graph));
     out.extend(check_naming_consistency(graph));
     if let Some(target) = options.export_target {
@@ -383,16 +423,19 @@ fn is_blank(value: &serde_json::Value) -> bool {
 // ONTO-LINT-003 过期主张
 // ---------------------------------------------------------------------------
 
-/// 过期主张（`ONTO-LINT-003`，warning）：业务有效期已过。
+/// 过期主张（`ONTO-LINT-003`，warning）：**v1 退役，不在任何入口调用**。
 ///
-/// 口径：`valid_to` 是**不含**端点的半开区间上界（02 §3.4「`valid_to` 业务时间终点
-/// （不含）」），所以 `valid_to <= as_of` 即为「已过期」。
+/// 为什么退役（02 §9 第 380 行新注 / 裁决 20 = 看板 #225）：DSL 没有时间/有效期语法，
+/// `fixtures/lint/08-expired-claim.onto` 从源文件写不出「已过期」，CLI 级不可触发。
+/// 要开先给 DSL 加 `validity`/`expiry` 注解（05 Q-16）。
 ///
-/// 比较用文本字典序：时间值一律是归一化后的 UTC 定长文本（`version` 模块口径），
-/// 字典序即时间序。`as_of` 为空/空白 ⇒ **未触发**（返回空，不是「全部未过期」）。
+/// 判定式（留着是为了「等条件具备就能接回」，不是死代码的道歉）：
+/// `valid_to` 是**不含**端点的半开区间上界（02 §3.4），`valid_to <= as_of` 即「已过期」；
+/// 比较用归一化 UTC 定长文本的字典序（`version` 模块口径）。
 ///
-/// 「复核到期」那一半在 v1 不可判定：模型里没有复核时刻字段（模块文档已声明）。
-pub fn check_expired_claims(graph: &Graph, as_of: &str) -> Vec<Diagnostic> {
+/// 重新接线的三步见模块文档「退役规则」；本函数是私有函数，外部无法调用它绕过入口。
+#[allow(dead_code)]
+fn check_expired_claims(graph: &Graph, as_of: &str) -> Vec<Diagnostic> {
     let as_of = as_of.trim();
     let mut out = Vec::new();
     if as_of.is_empty() {
@@ -430,6 +473,7 @@ pub fn check_expired_claims(graph: &Graph, as_of: &str) -> Vec<Diagnostic> {
     out
 }
 
+#[allow(dead_code)]
 fn expired_at(valid_to: &Option<String>, as_of: &str) -> Option<String> {
     let valid_to = valid_to.as_deref()?.trim();
     if valid_to.is_empty() {
@@ -442,6 +486,7 @@ fn expired_at(valid_to: &Option<String>, as_of: &str) -> Option<String> {
     }
 }
 
+#[allow(dead_code)]
 fn expired_diagnostic(
     subject: &str,
     valid_to: &str,
@@ -543,16 +588,19 @@ fn conflict_span(graph: &Graph, subject: &str, predicate: &str) -> Option<Source
 // ONTO-LINT-005 schema 漂移
 // ---------------------------------------------------------------------------
 
-/// schema 漂移（`ONTO-LINT-005`，warning）：**实例使用了未声明的属性名**。
+/// schema 漂移（`ONTO-LINT-005`，warning）：**v1 退役，不在任何入口调用**。
 ///
-/// 边界（brief #185 DONE(3) + #75 裁决 6(5)）：只报属性名，**不抢 error**。
-/// - 实例的**类型未声明**是 `ONTO-REF-001`（error，带 span）的地盘，本函数
-///   遇到未声明类型直接跳过，不报 LINT-005；
-/// - 属性**值**的类型/枚举/范围不合法是 `ONTO-TYPE-001`，也不在这里；
-/// - 属性名是否声明，按**类型链**（自身 + 祖先）判，与 `constraints` 的继承口径一致。
+/// 为什么退役（02 §9 第 382 行新注 / 裁决 19 = 看板 #224）：`§5.3` 是闭世界语义，
+/// 「实例用了未声明的类型/属性」已经是 `ONTO-REF-001`（error，带 span）；再报一条
+/// `LINT-005`（warning）是在同一份输出里对同一现象报两次，并把「这是 error」稀释成
+/// 「这是提示」。一现象一码取更严 ⇒ 该现象由 `ONTO-REF-001` 独占。
 ///
-/// 级别是 warning 且不是 error：一处多写的字段不该阻断导出与提交。
-pub fn check_schema_drift(graph: &Graph) -> Vec<Diagnostic> {
+/// 判定式（同上，等条件具备再接回）：只判**属性名**是否在类型链（自身 + 祖先）里声明；
+/// 类型未声明、属性值不合法分别归 `ONTO-REF-001` / `ONTO-TYPE-001`，本函数不抢。
+///
+/// 重新接线的三步见模块文档「退役规则」；本函数是私有函数，外部无法调用它绕过入口。
+#[allow(dead_code)]
+fn check_schema_drift(graph: &Graph) -> Vec<Diagnostic> {
     let schema = graph.schema();
     let mut out = Vec::new();
 
@@ -1235,10 +1283,10 @@ mod tests {
         assert!(diagnostics.iter().all(|d| d.severity == Severity::Info));
     }
 
-    // 用例 4：LINT-003 过期主张 —— 参考时刻由调用方传入（不读系统时钟）；
-    // valid_to ≤ as_of 即过期，未到不报，不给 as_of 就不跑。
+    // 用例 4（brief #232 / 裁决 20）：LINT-003 已退役 —— 不可表达。
+    // 「不可达」的可验证形式：**传了 as_of 也不产出**，且码表口径（03 §4 级别）不变。
     #[test]
-    fn lint_003_expired_claim_uses_caller_supplied_time() {
+    fn lint_003_retired_is_unreachable() {
         let mut station = clean_station();
         station.temporal = Bitemporal::new().with_valid(
             Some("2024-01-01T00:00:00Z".into()),
@@ -1254,32 +1302,22 @@ mod tests {
             ))
             .unwrap();
 
-        // 不给 as_of ⇒ 规则未触发（不是「全部未过期」）。
+        // 常量边界：在退役集合、不在实开集合。
+        assert!(RETIRED_CODES.contains(&codes::LINT_003));
+        assert!(!LINT_CODES.contains(&codes::LINT_003));
+        // 码表口径（03 §4）不变：退役 ≠ 从码表删掉，级别照给。
+        assert_eq!(default_severity(codes::LINT_003), Some(Severity::Warning));
+
+        // 入口 1：check_lint（无选项）。
         assert!(only(&check_lint(&graph), codes::LINT_003).is_empty());
-
-        let options = LintOptions::new().with_as_of("2025-06-01T00:00:00Z");
-        let diagnostics = only(&check_lint_with(&graph, &options), codes::LINT_003);
-        assert_eq!(
-            subjects_of(&diagnostics),
-            vec!["pv:Station/ST-001".to_owned()]
-        );
-        assert_eq!(diagnostics[0].severity, Severity::Warning);
-        assert!(diagnostics[0].message.contains("2024-12-31T00:00:00Z"));
-
-        // 参考时刻早于 valid_to ⇒ 未过期。
-        let before = LintOptions::new().with_as_of("2024-06-01T00:00:00Z");
-        assert!(only(&check_lint_with(&graph, &before), codes::LINT_003).is_empty());
-
-        // 端点即过期（半开区间 [from, to)）。
-        let at_end = LintOptions::new().with_as_of("2024-12-31T00:00:00Z");
-        assert_eq!(
-            only(&check_lint_with(&graph, &at_end), codes::LINT_003).len(),
-            1
-        );
-
-        // 空白参考时刻 ⇒ 未触发。
-        let blank = LintOptions::new().with_as_of("   ");
-        assert!(only(&check_lint_with(&graph, &blank), codes::LINT_003).is_empty());
+        // 入口 2：check_lint_with —— 旧口径下这三档 as_of 里前两档都会命中。
+        for as_of in ["2025-06-01T00:00:00Z", "2024-12-31T00:00:00Z", "   "] {
+            let options = LintOptions::new().with_as_of(as_of);
+            let hit = only(&check_lint_with(&graph, &options), codes::LINT_003);
+            assert!(hit.is_empty(), "as_of={as_of} 仍产出了 LINT-003: {hit:?}");
+        }
+        // 入口 3：默认选项（check_lint 与 check_lint_with(空) 一致）。
+        assert!(only(&check_lint_with(&graph, &LintOptions::new()), codes::LINT_003).is_empty());
     }
 
     // 用例 5：LINT-004 冲突主张 —— 同一 (subject, predicate) 有两个不同值报**一条**；
@@ -1325,10 +1363,10 @@ mod tests {
         assert_eq!(only(&check_lint(&cross), codes::LINT_004).len(), 1);
     }
 
-    // 用例 6：LINT-005 schema 漂移 —— 只报「实例用了未声明的属性名」，级别是
-    // warning（不抢 error），且**类型未声明**时不报（那是 REF-001 的地盘）。
+    // 用例 6（brief #232 / 裁决 19）：LINT-005 已退役 —— 与 ONTO-REF-001 重叠。
+    // 用旧口径真正命中的样本（类型已声明、属性 colour 未声明）证明它**不再报**。
     #[test]
-    fn lint_005_schema_drift_is_warning_and_does_not_steal_error() {
+    fn lint_005_retired_is_unreachable() {
         let drifted = entity(
             "pv:Station/ST-001",
             "pv:Station",
@@ -1349,53 +1387,116 @@ mod tests {
             ))
             .unwrap();
 
-        let diagnostics = only(&check_lint(&graph), codes::LINT_005);
-        assert_eq!(
-            subjects_of(&diagnostics),
-            vec!["pv:Station/ST-001".to_owned()]
-        );
-        assert_eq!(diagnostics[0].severity, Severity::Warning);
-        assert!(diagnostics[0].message.contains("colour"));
-        assert!(diagnostics[0].hint.as_deref().unwrap().contains("colour"));
+        assert!(RETIRED_CODES.contains(&codes::LINT_005));
+        assert!(!LINT_CODES.contains(&codes::LINT_005));
+        assert_eq!(default_severity(codes::LINT_005), Some(Severity::Warning));
 
-        // 类型本身未声明 ⇒ 不报 LINT-005（归 ONTO-REF-001）。
-        let mut undeclared = graph_with(
-            base_schema(),
-            vec![
-                clean_station(),
-                clean_device(),
-                entity("pv:Ghost/G1", "pv:Ghost", None, &[("anything", json!(1))]),
+        // 同一现象：lint 侧一条 005 都不产（该现象归 ONTO-REF-001，error，带 span）。
+        assert!(only(&check_lint(&graph), codes::LINT_005).is_empty());
+        assert!(
+            !codes_of(&check_lint(&graph)).contains(&codes::LINT_005),
+            "退役码不该出现在输出里"
+        );
+        // 传满选项也不产（退役不是「缺输入未触发」）。
+        for target in [ExportTarget::SqlDdl, ExportTarget::JsonLd] {
+            let options = LintOptions::new()
+                .with_as_of("2030-01-01T00:00:00Z")
+                .with_export_target(target);
+            assert!(only(&check_lint_with(&graph, &options), codes::LINT_005).is_empty());
+        }
+    }
+
+    // 用例 6b（brief #232）：退役不可达的**全域**自证 + 三集合边界自洽。
+    // 模块文档「退役规则」一节点名的用例就是这一个。
+    #[test]
+    fn lint_retired_codes_are_unreachable_from_every_entry() {
+        // 三集合互不相交、并集 = 02 §9 表的 13 行。
+        let own: BTreeSet<&str> = LINT_CODES.iter().copied().collect();
+        let retired: BTreeSet<&str> = RETIRED_CODES.iter().copied().collect();
+        let cross: BTreeSet<&str> = CROSS_FAMILY_CODES.iter().copied().collect();
+        assert_eq!(own.len(), 6, "实开 6 个码");
+        assert_eq!(retired.len(), 2, "退役 2 个码");
+        assert!(own.is_disjoint(&retired), "实开/退役 重叠: {own:?} ∩ {retired:?}");
+        assert!(own.is_disjoint(&cross), "实开/跨族 重叠");
+        assert!(retired.is_disjoint(&cross), "退役/跨族 重叠");
+        let union: BTreeSet<&str> = own.union(&retired).copied().collect::<BTreeSet<_>>()
+            .union(&cross)
+            .copied()
+            .collect();
+        assert_eq!(union.len(), 13, "02 §9 整表 13 行: {union:?}");
+
+        // 一张把所有实开规则都点着的图：过期实体（003 旧口径）+ 漂移属性（005 旧口径）
+        // + 冲突断言（004）+ 孤立实体（001）+ 断言（008 的 shacl 口径）。
+        let mut expired = entity(
+            "pv:Station/ST-OLD",
+            "pv:Station",
+            Some("ST-OLD"),
+            &[("code", json!("ST-OLD"))],
+        );
+        expired.temporal = Bitemporal::new().with_valid(
+            Some("2020-01-01T00:00:00Z".into()),
+            Some("2020-12-31T00:00:00Z".into()),
+        );
+        let drifted = entity(
+            "pv:Station/ST-001",
+            "pv:Station",
+            Some("ST-001"),
+            &[
+                ("code", json!("ST-001")),
+                ("name", json!("海翼光伏")),
+                ("colour", json!("blue")),
             ],
         );
-        undeclared
-            .add_relation(RelationInstance::new(
-                "pv:Device/INV-001|located_at|pv:Station/ST-001",
-                "pv:located_at",
-                "pv:Device/INV-001",
-                "pv:Station/ST-001",
-            ))
-            .unwrap();
-        let ghost_diagnostics = only(&check_lint(&undeclared), codes::LINT_005);
-        assert!(
-            !subjects_of(&ghost_diagnostics).contains(&"pv:Ghost/G1".to_owned()),
-            "{ghost_diagnostics:?}"
-        );
+        let mut graph = graph_with(base_schema(), vec![expired, drifted, clean_device()]);
+        for (from, to) in [
+            ("pv:Device/INV-001", "pv:Station/ST-001"),
+            ("pv:Device/INV-001", "pv:Station/ST-OLD"),
+        ] {
+            graph
+                .add_relation(RelationInstance::new(
+                    format!("{from}|located_at|{to}"),
+                    "pv:located_at",
+                    from,
+                    to,
+                ))
+                .unwrap();
+        }
+        graph.add_assertion(Assertion::new("pv:Device/INV-001", "name", json!("甲")));
+        graph.add_assertion(Assertion::new("pv:Device/INV-001", "name", json!("乙")));
 
-        // 继承来的属性不算漂移。
-        let mut schema = base_schema();
-        let mut child = TypeDef::new("pv:Inverter", "Inverter", TypeKind::Entity);
-        child.parent = Some("pv:Device".into());
-        schema.add_type(child);
-        let inherited = graph_with(
-            schema,
-            vec![entity(
-                "pv:Inverter/I1",
-                "pv:Inverter",
-                Some("I1"),
-                &[("sn", json!("INV-9")), ("name", json!("继承来的字段"))],
-            )],
-        );
-        assert!(only(&check_lint(&inherited), codes::LINT_005).is_empty());
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        let mut check = |diagnostics: Vec<Diagnostic>| {
+            for diagnostic in diagnostics {
+                assert!(
+                    !retired.contains(diagnostic.code.as_str()),
+                    "退役码被产出: {} —— {}",
+                    diagnostic.code,
+                    diagnostic.message
+                );
+                assert!(
+                    own.contains(diagnostic.code.as_str()),
+                    "越界码: {}",
+                    diagnostic.code
+                );
+                seen.insert(diagnostic.code.clone());
+            }
+        };
+        check(check_lint(&graph));
+        for as_of in ["2030-01-01T00:00:00Z", "2020-12-31T00:00:00Z"] {
+            for target in [
+                ExportTarget::JsonLd,
+                ExportTarget::Shacl,
+                ExportTarget::JsonSchema,
+                ExportTarget::SqlDdl,
+            ] {
+                check(check_lint_with(
+                    &graph,
+                    &LintOptions::new().with_as_of(as_of).with_export_target(target),
+                ));
+            }
+        }
+        // 至少真跑出了东西（否则「一个退役码都没产出」是空判据）。
+        assert!(!seen.is_empty(), "控制组：这张图必须触发至少一个实开码");
     }
 
     // 用例 7：LINT-006 未使用类型 —— 无实例且无引用的报；被引用（Ref / 关系端点 /
@@ -1510,7 +1611,7 @@ mod tests {
     }
 
     // 用例 10：级别表与 02 §9 逐条一致（AC-16 的「默认级别符合 lint 表」），
-    // 且 lint 永不产出 error（默认不阻断导出/提交）。
+    // 且 lint 永不产出 error（默认不阻断导出/提交）。退役的 2 行级别照给（码表口径）。
     #[test]
     fn lint_severities_match_section_9_table() {
         use Severity::{Info, Warning};
@@ -1533,10 +1634,17 @@ mod tests {
         }
         // 8 条里一条 error 都没有。
         assert!(expected.iter().all(|(_, s)| *s != Severity::Error));
-        // 表与常量集合一致（双向）。
+        // 表与常量集合一致（双向）：8 行 = 实开 6 + 退役 2（brief #232）。
         let table: BTreeSet<&str> = expected.iter().map(|(c, _)| *c).collect();
-        let listed: BTreeSet<&str> = LINT_CODES.iter().copied().collect();
+        let listed: BTreeSet<&str> = LINT_CODES
+            .iter()
+            .chain(RETIRED_CODES.iter())
+            .copied()
+            .collect();
         assert_eq!(table, listed);
+        // 实开集合里一条 error 都没有（退役的也不影响这条）。
+        assert_eq!(LINT_CODES.len(), 6);
+        assert_eq!(RETIRED_CODES.len(), 2);
     }
 
     // 用例 11：确定性 —— 同一图两次调用逐字节相同（R5），顺序固定（规则 001→008
@@ -1580,8 +1688,10 @@ mod tests {
             assert!(rule >= last_rule, "规则顺序被打乱: {codes_in_order:?}");
             last_rule = rule;
         }
-        // 同一规则内 subject 字典序。
-        let drift: Vec<String> = subjects_of(&only(&first, codes::LINT_005));
+        // 同一规则内 subject 字典序（用实开码 001：005 已退役，见 brief #232）。
+        // 这三台站不在任何关系里 ⇒ 001 命中三条，正好检验规则内排序。
+        let drift: Vec<String> = subjects_of(&only(&first, codes::LINT_001));
+        assert!(drift.len() >= 2, "控制组：需要 ≥2 条同规则诊断才验得出排序: {drift:?}");
         let mut sorted = drift.clone();
         sorted.sort();
         assert_eq!(drift, sorted, "{drift:?}");
@@ -1647,8 +1757,8 @@ mod tests {
         }
     }
 
-    // 用例 13：LintOptions 的默认值即「两条需要外部输入的规则不跑」，且
-    // check_lint == check_lint_with(空选项)（入口一致性）。
+    // 用例 13：LintOptions 的默认值 —— check_lint == check_lint_with(空选项)（入口一致性），
+    // 且退役的 003/005 在任何选项下都不出现（brief #232：退役 ≠ 缺输入）。
     #[test]
     fn lint_options_default_matches_check_lint() {
         let drifted = entity(
@@ -1675,7 +1785,7 @@ mod tests {
         let explicit = check_lint_with(&graph, &LintOptions::new());
         assert_eq!(json_bytes(&plain), json_bytes(&explicit));
         assert!(only(&plain, codes::LINT_003).is_empty());
-        assert!(only(&plain, codes::LINT_008).is_empty());
-        assert!(!only(&plain, codes::LINT_005).is_empty());
+        assert!(only(&plain, codes::LINT_008).is_empty()); // 无目标格式 ⇒ 008 未触发
+        assert!(only(&plain, codes::LINT_005).is_empty()); // 退役：不是未触发，是 v1 不开
     }
 }
