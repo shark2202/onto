@@ -2,16 +2,23 @@
 //!
 //! 字段落点对照 02-设计.md §3.1「结构对象」，谓词词汇见 §4.2，映射细节见看板 #33。
 //!
-//! 有损项逐条对照 05 Q-12：本文件负责 (a)(b)(d)(e)(f)(g)(i)(l)，(c)(h)(j)(k) 在
-//! [`crate::lower::to_graph`]。
+//! 有损项逐条对照 05 Q-12：本文件负责 (a)(b)(d)(e)(f)(g)(i)，(h)(j)(k) 在
+//! [`crate::lower::to_graph`]。(c) 与 (l) 已由 W2c 的真实字段消化（见下）。
 //!
-//! # 属性为什么走 `to_properties`（接缝缺口，已上板）
+//! # 属性注册表（W2d 接线，裁决 4）
 //!
-//! `onto_core::schema::Schema` 目前**没有属性索引**（字段只有 namespaces/types/relations/
-//! constraints，`PropertyDef` 在 workspace 里零使用），所以 `to_schema` 的返回值装不下
-//! 属性。本模块因此把属性映射单独做成 [`to_properties`]，并在 `to_schema` 里用一条
-//! Q-12(l) 诊断显式登记「N 条 PropertyDef 未随 Schema 传递」——不静默吞。等 schema 加上
-//! `add_property` 之后，接线只需一行（看板 W2-lang note 已向 @lead 登记）。
+//! W2c 之前 `Schema` 没有属性索引，(l) 那条 `PropertyIndex` 有损项就是为它立的。
+//! 现在 `Schema` 有 `add_property`/`property(s)`/`properties_of`，[`to_schema`] 把
+//! [`to_properties`] 造出的 `PropertyDef` **全量**注册进 `schema`，因此
+//! required/unique/enum_values/unit/datatype 与声明级 span 都能从 `Schema` 上查到，
+//! 不再报有损。
+//!
+//! # 声明级 span（W2d 接线，05 W2c 裁决 / R-15）
+//!
+//! `TypeDef.span` 与 `PropertyDef.span` 填真值（源行列）；`RelationDef` 与
+//! `ConstraintDef` 至今**没有** `span` 字段（`onto-core::schema` 是 LOCK），
+//! 因此 (a) 收窄为「关系/约束的位置丢失」——仍然报，且报的条数就是这两个容器的
+//! 声明数之和，不静默。
 
 use std::collections::BTreeSet;
 
@@ -42,11 +49,17 @@ pub fn to_schema(ast: &Ast, symbols: &Symbols) -> (Schema, Vec<Diagnostic>) {
     let default_ns = default_namespace(ast, symbols);
     let mut schema = Schema::new(default_ns.clone());
     let (properties, property_diagnostics) = to_properties(ast, symbols);
+    diagnostics.extend(property_diagnostics);
 
     report_decl_span_loss(ast, &mut diagnostics);
     report_multi_namespace_loss(ast, &mut diagnostics);
     report_constraint_identity_loss(ast, &mut diagnostics);
-    report_property_index_loss(properties.len(), &mut diagnostics);
+
+    // 属性注册表（裁决 4）：全量入 Schema，属性定义不再是损失。
+    // 按 `BTreeMap` 的限定名索引，因此与声明顺序无关、两次运行字节相同（R4）。
+    for property in properties {
+        schema.add_property(property);
+    }
 
     // 命名空间：DSL 只给前缀，没有 iri_base 与 id 的区分 → 三者同值。
     for ns in &ast.namespaces {
@@ -101,7 +114,6 @@ pub fn to_schema(ast: &Ast, symbols: &Symbols) -> (Schema, Vec<Diagnostic>) {
     for decl in &ast.types {
         add_type(decl, &default_ns, &mut schema, &mut diagnostics);
     }
-    diagnostics.extend(property_diagnostics);
 
     // acyclic 谓词要同时写进 RelationDef.acyclic，先扫一遍（Schema 没有可变关系访问器）。
     let acyclic: BTreeSet<String> = ast
@@ -173,6 +185,8 @@ fn property_of(
     let datatype = datatype_of(&member.ty, default_ns, symbols, &id, member, diagnostics);
     let mut def = PropertyDef::new(id.clone(), owner_type, &member.name, datatype);
     def.required = member.required;
+    // 声明级 span：诊断能指回字段所在的行列（W2d，R-15）。
+    def.span = Some(member.span.clone());
 
     if let TypeExpr::Named(name) = &member.ty {
         if let Some(enum_symbol) = symbols.find_enum(name) {
@@ -206,18 +220,21 @@ fn property_of(
 // ------------------------------------------------------------------ 有损项
 
 fn report_decl_span_loss(ast: &Ast, diagnostics: &mut Vec<Diagnostic>) {
-    let properties: usize = ast.types.iter().map(|t| t.members.len()).sum();
-    let count = ast.types.len() + properties + ast.relations.len() + ast.constraints.len();
+    // 类型与属性的 span 已在 W2d 落地（TypeDef.span / PropertyDef.span）；
+    // RelationDef 与 ConstraintDef 仍无 span 字段，只剩这两类位置丢失。
+    let count = ast.relations.len() + ast.constraints.len();
+    if count == 0 {
+        return;
+    }
     diagnostics.push(loss(
         Loss::DeclSpan,
         None,
         None,
         format!(
-            "本次降级共 {count} 条结构声明（{} 类型 / {properties} 属性 / {} 关系 / {} 约束）\
-             的位置信息无法随 Schema 传递：TypeDef/PropertyDef/RelationDef/ConstraintDef 都没有\
-             span 字段（#37(1) 已裁决要加，尚未落地）；之后 @constraints 与 lint 在 Schema 上\
-             产生的诊断只能指到主体 id，指不回源行列（对应 02 §14.2 的 span 与 R-15）",
-            ast.types.len(),
+            "本次降级共 {count} 条关系/约束声明的位置信息无法随 Schema 传递（{} 关系 / {} 约束）：\
+             RelationDef/ConstraintDef 没有 span 字段（TypeDef/PropertyDef 的 span 已在 W2d 落地）；\
+             之后 @constraints 与 lint 在关系/约束上产生的诊断只能指到主体 id，指不回源行列\
+             （对应 02 §14.2 的 span 与 R-15）",
             ast.relations.len(),
             ast.constraints.len()
         ),
@@ -260,20 +277,6 @@ fn report_constraint_identity_loss(ast: &Ast, diagnostics: &mut Vec<Diagnostic>)
             "RelationDef.inverse 恒为 None（03 §6 没有逆关系语法）；acyclic 谓词会同时写进 \
              RelationDef.acyclic 与 ConstraintDef(kind=acyclic)，同一事实两处（本次 {acyclic} 条 \
              acyclic、{other} 条其它约束）；只读 RelationDef 的下游看不到约束名与级别"
-        ),
-    ));
-}
-
-fn report_property_index_loss(count: usize, diagnostics: &mut Vec<Diagnostic>) {
-    diagnostics.push(loss(
-        Loss::PropertyIndex,
-        None,
-        None,
-        format!(
-            "{count} 条 PropertyDef（承载 required/unique/enum_values/unit/datatype）没有随 Schema \
-             传递：onto_core::schema::Schema 没有属性索引（无 add_property/properties()，\
-             PropertyDef 在整个 workspace 零使用）。本次降级不静默丢弃——属性由 \
-             lower::to_properties 单独产出，待 schema 加上属性表后一行接线（看板 W2-lang note）"
         ),
     ));
 }
@@ -328,8 +331,9 @@ fn mapped_annotation(scope: &str, name: &str) -> bool {
         "关系声明" => false,
         // ConstraintDef 有 severity/message，但 DSL 没有 @severity/@message。
         "约束声明" => false,
-        // 断言整体不落 Graph（Q-12(c)），注解随主体一起丢弃，不在此重复报。
-        "断言声明" => true,
+        // 断言主体一旦进图，@status 与 @evidence 都有落点（W2d：Assertion.status /
+        // Assertion.evidence_refs）；其余注解仍无落点。
+        "断言声明" => matches!(name, "status" | "evidence"),
         // enum 无字段可落。
         "enum 声明" => false,
         // 实体：@id / @evidence / @status 有落点；@deprecated 无。
@@ -348,6 +352,8 @@ fn add_type(
 ) {
     let id = qualify(default_ns, &decl.name);
     let mut def = TypeDef::new(id.clone(), short_name(&id), TypeKind::Entity);
+    // 声明级 span：诊断能指回 `type X {` 所在的行列（W2d，R-15）。
+    def.span = Some(decl.span.clone());
     // DSL 的 `type` 只有实体语义（03 §6.1「实体或概念类型」）：event/state 无语法可达，
     // is_abstract 无关键字，label/description 无注解 → 取默认值。这不是「丢弃已声明
     // 信息」，而是 DSL 无法声明。

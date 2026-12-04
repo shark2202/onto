@@ -4,7 +4,7 @@ use crate::lower::{loss_tag, loss_tags, to_graph, to_properties, to_schema};
 use crate::parser::{Prim, Predicate, TypeExpr, Value};
 use crate::resolver::Resolution;
 use crate::{lex, parse};
-use onto_core::api::codes;
+use onto_core::api::{codes, ModelView, SourceSpan};
 use onto_core::schema::{Cardinality, ConstraintKind, DataType, TypeKind};
 
 const EXAMPLE: &str = r#"
@@ -163,6 +163,8 @@ fn syntax_error_carries_file_line_column_and_parse_001() {
 
 #[test]
 fn unclosed_brace_reports_parse_001_with_position() {
+    // #65(5)：未闭合 `{` 的诊断要指回**开括号**所在行，不是 EOF。
+    // 开括号在 3:14（`type Station {`），文件在 4 行后有内容但再无 `}`。
     let src = "namespace pv\n\ntype Station {\n  code: string!\n";
     let (_ast, diagnostics) = parse(src, "m.onto");
     let d = diagnostics
@@ -171,7 +173,43 @@ fn unclosed_brace_reports_parse_001_with_position() {
         .expect("应有 PARSE_001");
     let span = d.span.as_ref().expect("必须带 span");
     assert_eq!(span.file, "m.onto");
-    assert!(span.line >= 4, "位置应停在文件尾部：{span:?}");
+    assert_eq!(span.line, 3, "应指回开括号行（#65(5)），不是 EOF：{span:?}");
+    assert_eq!(span.col, 14, "开括号列：{span:?}");
+    let line = src.lines().nth(2).expect("第 3 行");
+    assert!(line.contains('{'), "第 3 行必须真的含开括号：`{line}`");
+    assert!(
+        d.message.contains("没有闭合") && d.message.contains("3:14"),
+        "消息要同时给开括号位置：{}",
+        d.message
+    );
+    assert!(d
+        .hint
+        .as_deref()
+        .unwrap_or("")
+        .contains("闭合"));
+}
+
+#[test]
+fn every_unclosed_body_reports_at_its_own_opening_brace() {
+    // 四种带体的声明 + 谓词内联枚举：每一处的定位都落在自己的开括号行。
+    let cases = [
+        ("namespace pv\nenum K { A, B\n", 2),
+        ("namespace pv\ntype T { x: string!\n", 2),
+        ("namespace pv\ntype T { x: string! }\nrelation r: T -> T { src: 1..1, dst: 0..*\n", 3),
+        ("namespace pv\ntype T { x: string! }\nconstraint c on T { require x\n", 3),
+        ("namespace pv\ntype T { x: string! }\nentity E: T { x = \"a\"\n", 3),
+    ];
+    for (src, expected_line) in cases {
+        let (_ast, diagnostics) = parse(src, "m.onto");
+        let d = diagnostics
+            .iter()
+            .find(|d| d.code == codes::PARSE_001)
+            .unwrap_or_else(|| panic!("应有 PARSE_001：{src:?} {diagnostics:?}"));
+        let span = d.span.as_ref().expect("必须带 span");
+        assert_eq!(span.line, expected_line, "{src:?} → {span:?}");
+        let line = src.lines().nth((expected_line - 1) as usize).expect("行");
+        assert!(line.contains('{'), "定位行必须是开括号行：`{line}`");
+    }
 }
 
 #[test]
@@ -490,6 +528,27 @@ fn lowered_pipeline(src: &str) -> (crate::parser::Ast, crate::resolver::Symbols)
     (ast, symbols)
 }
 
+/// 断言「span 真的指到了源文」：取该行文本并要求包含期望片段、列号落在行内。
+///
+/// 只判 `is_some()` 的断言证不了「指对了地方」——那是 span 存在的证据，不是定位正确的证据。
+fn assert_span_points_at(src: &str, span: &SourceSpan, expect: &str) {
+    assert_eq!(span.file, "model.onto", "span 文件：{span:?}");
+    assert!(span.line >= 1, "行号 1 基：{span:?}");
+    let line = src
+        .lines()
+        .nth((span.line - 1) as usize)
+        .unwrap_or_else(|| panic!("span 行 {} 超出源码行数: {span:?}", span.line));
+    assert!(
+        line.contains(expect),
+        "span {span:?} 指向 `{line}`，不含期望的 `{expect}`"
+    );
+    let width = line.chars().count() as u32;
+    assert!(
+        span.col >= 1 && span.col <= width + 1,
+        "列号 {span:?} 越出行宽 {width}（`{line}`）"
+    );
+}
+
 // 用例 1（类型 + 关系 + 约束）：结构层落点、限定名、基数、谓词编码。
 #[test]
 fn lowering_to_schema_maps_types_relations_and_constraints() {
@@ -548,9 +607,50 @@ fn lowering_to_schema_maps_types_relations_and_constraints() {
             ),
         ]
     );
-    // 声明级 span 与属性表缺失都显式登记为有损，不静默
+    // 声明级 span：类型与属性现在随 Schema 传递；关系/约束仍无 span 字段，显式登记为有损
+    // (a)（W2d），属性定义已进注册表，(l) 不再报。
     assert!(diagnostics.iter().any(|d| loss_tag(d) == Some("a")), "{diagnostics:?}");
-    assert!(diagnostics.iter().any(|d| loss_tag(d) == Some("l")), "{diagnostics:?}");
+    assert!(!diagnostics.iter().any(|d| loss_tag(d) == Some("l")), "{diagnostics:?}");
+
+    // ---- DONE(1)：Schema.properties 注册表里真的有属性定义（不是只有诊断里提到）
+    assert_eq!(schema.property_count(), 9, "4 类型共 9 个字段");
+    let sn = schema.property("pv:Device.sn").expect("pv:Device.sn 要能从 Schema 查到");
+    assert_eq!(sn.owner_type, "pv:Device");
+    assert_eq!(sn.name, "sn");
+    assert!(sn.required);
+    assert!(sn.unique);
+    assert_eq!(schema.properties_of("pv:Device").count(), 4, "Device 四个字段");
+    assert_eq!(
+        schema
+            .properties()
+            .map(|p| p.id.as_str())
+            .collect::<Vec<_>>(),
+        vec![
+            "pv:Alarm.code",
+            "pv:Alarm.device",
+            "pv:Device.capacity",
+            "pv:Device.kind",
+            "pv:Device.sn",
+            "pv:Device.station",
+            "pv:Marker.note",
+            "pv:Station.code",
+            "pv:Station.name",
+        ],
+        "注册表按限定名字典序（R4）"
+    );
+
+    // ---- DONE(1)：span 真的指到了源行列（逐行回查源码文本，不只判 is_some）
+    let type_span = station.span.as_ref().expect("类型声明必须带 span");
+    assert_span_points_at(LOWERING_SRC, type_span, "type Station {");
+    let property_span = sn.span.as_ref().expect("属性声明必须带 span");
+    assert_span_points_at(LOWERING_SRC, property_span, "sn: string!");
+    // `sn` 在样本第 16 行第 3 列（1 基；第 1 行是 raw string 开头的空行）。
+    assert_eq!((property_span.line, property_span.col), (16, 3), "{property_span:?}");
+    let capacity_span = schema
+        .property("pv:Device.capacity")
+        .and_then(|p| p.span.as_ref())
+        .expect("属性 span");
+    assert_span_points_at(LOWERING_SRC, capacity_span, "capacity: decimal");
 }
 
 // 用例 2（属性）：required/unique/enum_values/unit/datatype 逐项落点。
@@ -660,7 +760,7 @@ fn lowering_to_graph_infers_relation_instances_and_closes_refs() {
     assert!(refs.is_empty(), "{refs:?}");
 }
 
-// 用例 5（有损项逐项必报）：Q-12 的 (a)-(l) 每一条都要能在样本里被抽出来。
+// 用例 5（有损项逐项必报）：仍在的有损项一条不静默、(c)/(l) 已消化不再报。
 #[test]
 fn lowering_reports_every_known_loss_class() {
     let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
@@ -676,17 +776,16 @@ fn lowering_reports_every_known_loss_class() {
     tags.dedup();
     assert_eq!(
         tags,
-        vec!["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"],
-        "每一项已知有损都必须显式报出，不许静默"
+        vec!["a", "b", "d", "e", "f", "g", "h", "i", "j", "k"],
+        "每一项仍然存在的有损都必须显式报出，不许静默"
     );
-
-    // (k) 的那条必须是"没有 relation 可匹配"的 Alarm→Device 边
-    assert!(graph_diagnostics.iter().any(|d| loss_tag(d) == Some("k")
-        && d.hint.as_deref().unwrap_or("").contains("没有")));
-    // (c) 断言整体丢弃，指回源位置
-    assert!(graph_diagnostics
-        .iter()
-        .any(|d| loss_tag(d) == Some("c") && d.span.is_some()));
+    // (c) 断言不落 Graph 与 (l) 属性无索引已由 W2c 的真实字段消化，不得再当有损报。
+    for retired in crate::lower::Loss::RETIRED_TAGS {
+        assert!(
+            !tags.contains(&retired),
+            "(c)/(l) 已是真实字段，不许再报有损：{retired} {tags:?}"
+        );
+    }
 }
 
 // 用例 6（歧义不猜）：两个 relation 都匹配时产生 0 条实例并报歧义。
@@ -722,7 +821,7 @@ fn lowering_bare_ref_is_type_error() {
     assert!(diagnostics[0].subject.is_some());
 }
 
-// 用例 8（确定性 / R4）：同输入两次降级，Schema、属性列表、Graph、诊断序列字节相同。
+// 用例 8（确定性 / R4）：同输入两次降级，Schema、属性列表、Graph、规范字节、诊断序列相同。
 #[test]
 fn lowering_is_deterministic_two_runs_identical() {
     let run = || {
@@ -738,14 +837,223 @@ fn lowering_is_deterministic_two_runs_identical() {
         {
             bytes.push_str(&format!("{diagnostic:?}\n"));
         }
-        (bytes, schema, graph)
+        // 规范字节（02 §6.1）也必须两次相同：属性注册表与断言都是 BTree 序/排序键。
+        let canonical = graph.to_canonical_bytes().expect("规范字节");
+        (bytes, canonical, schema, graph)
     };
 
-    let (first_bytes, schema_a, graph_a) = run();
-    let (second_bytes, schema_b, graph_b) = run();
+    let (first_bytes, first_canonical, schema_a, graph_a) = run();
+    let (second_bytes, second_canonical, schema_b, graph_b) = run();
     assert_eq!(first_bytes, second_bytes, "两次降级的字节必须相同");
+    assert_eq!(first_canonical, second_canonical, "两次规范字节必须相同（R4）");
     assert_eq!(schema_a, schema_b);
     assert_eq!(graph_a, graph_b);
     // 输出里不许出现绝对路径（03 §1.2）
     assert!(!first_bytes.contains("/Users/"), "诊断/结构里不许带绝对路径");
+    assert!(!String::from_utf8_lossy(&first_canonical).contains("/Users/"));
+}
+
+// 用例 9（DONE(1)+DONE(2)）：断言真的落进 Graph.assertions，且 @status/@evidence/span 全带上。
+#[test]
+fn lowering_assertions_land_in_graph_with_status_evidence_and_span() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+
+    assert_eq!(graph.assertion_count(), 1, "样本里一条 assert");
+    let assertion = &graph.assertions()[0];
+    assert_eq!(assertion.subject, "pv:Station/ST-001", "主体 = 实体稳定标识");
+    assert_eq!(assertion.predicate, "code");
+    assert_eq!(assertion.value, serde_json::json!("ST-001"));
+    let span = assertion.span.as_ref().expect("断言要带源位置");
+    assert_span_points_at(LOWERING_SRC, span, "assert ST1_code: Station.code");
+    // 断言落图不是有损项：不许再报 (c)
+    assert!(
+        !diagnostics.iter().any(|d| loss_tag(d) == Some("c")),
+        "断言已落图，不得再报 (c)：{diagnostics:?}"
+    );
+    // 规范字节里真有断言（不只是内存里的 Vec）
+    let canonical = String::from_utf8(graph.to_canonical_bytes().expect("规范字节")).unwrap();
+    assert!(
+        canonical.contains("\"assertions\"") && canonical.contains("pv:Station/ST-001"),
+        "规范字节要含断言：{canonical}"
+    );
+}
+
+// 用例 10（AC-05 数据侧）：@status("verified") 落到 Assertion.status，@evidence 落到 evidence_refs。
+#[test]
+fn lowering_assertion_status_and_evidence_are_carried() {
+    let src = r#"
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+entity ST1: Station { code = "ST-001" }
+
+assert A1: Station.code = "ST-001" @status("verified") @evidence(E1, E2)
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+
+    let assertion = &graph.assertions()[0];
+    assert_eq!(assertion.status.as_deref(), Some("verified"));
+    assert_eq!(assertion.evidence_refs, vec!["E1".to_string(), "E2".to_string()]);
+    assert!(diagnostics.is_empty(), "已映射的注解不该报有损：{diagnostics:?}");
+}
+
+// 用例 11（裁决 6(2) / #59）：@status 落到 Entity.status，**不**当业务属性写进 properties。
+#[test]
+fn lowering_status_annotation_lands_in_entity_status_not_properties() {
+    let (ast, symbols) = lowered_pipeline(LOWERING_SRC);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, _) = to_graph(&ast, &symbols, &schema);
+
+    let source = r#"
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+entity ST1: Station { code = "ST-001" } @status("verified") @evidence(E1)
+"#;
+    let (ast2, symbols2) = lowered_pipeline(source);
+    let (schema2, _) = to_schema(&ast2, &symbols2);
+    let (graph2, _) = to_graph(&ast2, &symbols2, &schema2);
+    let station = graph2.entity("pv:Station/ST-001").expect("稳定标识");
+    assert_eq!(station.status.as_deref(), Some("verified"));
+    assert_eq!(station.evidence_refs, vec!["E1".to_string()]);
+    assert!(
+        !station.properties.contains_key("status"),
+        "@status 不得变成业务属性：{:?}",
+        station.properties
+    );
+    // 降级出的实体真能过证据检查（AC-05 的「绿」侧）
+    let evidence = onto_core::evidence::check_evidence(&graph2);
+    assert!(
+        !evidence
+            .iter()
+            .any(|d| d.code == codes::EVID_001),
+        "已挂证据的实体不该报 EVID-001：{evidence:?}"
+    );
+    // 回到样本本身：ST1 没有 @status，故 status 为 None（不是空串，也不是 properties）
+    assert_eq!(graph.entity("pv:Station/ST-001").unwrap().status, None);
+}
+
+// 用例 12（R3）：未知验证状态→ONTO-TYPE-001（不静默当 unverified，不自造码）。
+#[test]
+fn lowering_unknown_assertion_status_is_type_001() {
+    let src = r#"
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+entity ST1: Station { code = "ST-001" }
+
+assert A1: Station.code = "ST-001" @status("approved")
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| d.code == codes::TYPE_001)
+        .unwrap_or_else(|| panic!("未知状态要有 ONTO-TYPE-001：{diagnostics:?}"));
+    assert!(diagnostic.message.contains("approved"), "{}", diagnostic.message);
+    assert_eq!(diagnostic.subject.as_deref(), Some("A1.code"));
+    assert!(diagnostic.span.is_some());
+    // 状态原样保留，不被静默改写；断言仍然落图（可被下游看到）
+    assert_eq!(graph.assertions()[0].status.as_deref(), Some("approved"));
+}
+
+// 用例 13（R3）：主体定位不到 → ONTO-REF-001，且不猜、不落图。
+#[test]
+fn lowering_assertion_without_instance_is_ref_001() {
+    let src = r#"
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+assert A1: Station.code = "ST-001"
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+    assert_eq!(graph.assertion_count(), 0, "主体定位不到就不落图");
+    let diagnostic = diagnostics
+        .iter()
+        .find(|d| d.code == codes::REF_001)
+        .unwrap_or_else(|| panic!("应有 ONTO-REF-001：{diagnostics:?}"));
+    assert!(
+        diagnostic.message.contains("没有任何实体实例"),
+        "{}",
+        diagnostic.message
+    );
+    assert!(diagnostic.hint.is_some());
+}
+
+// 用例 14（R3）：同一类型多个实例且属性值筛不出唯一主体 → ONTO-REF-001（不猜）。
+#[test]
+fn lowering_ambiguous_assertion_subject_is_ref_001() {
+    let src = r#"
+namespace pv
+
+type Station {
+  code: string! @key
+  city: string!
+}
+
+entity ST1: Station { code = "ST-001" city = "厦门" }
+entity ST2: Station { code = "ST-002" city = "厦门" }
+
+assert A1: Station.city = "厦门"
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+    assert_eq!(graph.assertion_count(), 0, "歧义时不许任选一个主体");
+    assert!(diagnostics.iter().any(|d| d.code == codes::REF_001
+        && d.message.contains("主体不唯一")), "{diagnostics:?}");
+
+    // 反例：属性值唯一时能定到那一个（只改 ST1 的 city）。
+    let unique = src.replacen("city = \"厦门\" }", "city = \"福州\" }", 1);
+    let (ast2, symbols2) = lowered_pipeline(&unique);
+    let (schema2, _) = to_schema(&ast2, &symbols2);
+    let (graph2, _) = to_graph(&ast2, &symbols2, &schema2);
+    assert_eq!(graph2.assertion_count(), 1);
+    assert_eq!(graph2.assertions()[0].subject, "pv:Station/ST-002");
+}
+
+// 用例 15（R3）：完全相同的两条断言被 Graph 折叠，必须报 ONTO-KEY-001 而不是静默。
+#[test]
+fn lowering_duplicate_assertion_is_key_001() {
+    let src = r#"
+namespace pv
+
+type Station {
+  code: string! @key
+}
+
+entity ST1: Station { code = "ST-001" }
+
+assert A1: Station.code = "ST-001"
+assert A2: Station.code = "ST-001"
+"#;
+    let (ast, symbols) = lowered_pipeline(src);
+    let (schema, _) = to_schema(&ast, &symbols);
+    let (graph, diagnostics) = to_graph(&ast, &symbols, &schema);
+    assert_eq!(graph.assertion_count(), 1, "相同 sort_key 只留一条");
+    assert!(
+        diagnostics.iter().any(|d| d.code == codes::KEY_001
+            && d.message.contains("完全相同")),
+        "{diagnostics:?}"
+    );
 }
