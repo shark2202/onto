@@ -1,0 +1,10 @@
+[package]
+name = "onto-cli"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "onto-cli"
+path = "src/main.rs"
+
+[dependencies]

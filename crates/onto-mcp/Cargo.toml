@@ -1,0 +1,10 @@
+[package]
+name = "onto-mcp"
+version.workspace = true
+edition.workspace = true
+
+[[bin]]
+name = "onto-mcp"
+path = "src/main.rs"
+
+[dependencies]
