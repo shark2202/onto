@@ -1,0 +1,12 @@
+# AC-32 样本 B：与 ac32-base.ofn **语义相同**，但
+#   ① 前缀名不同（ex: 而不是 :）、② 公理顺序不同、③ 注解文本不同（"装置"）。
+# 期望：added=[] removed=[]（不把「没改」报成「改了」；02 §19.8「为什么不用字节 diff」）。
+Prefix(ex:=<urn:onto:ac32#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<urn:onto:ac32/ontology>
+  AnnotationAssertion(rdfs:label ex:Device "装置")
+  SubClassOf(ex:Device ObjectSomeValuesFrom(ex:uplink ex:Sensor))
+  Declaration(ObjectProperty(ex:uplink))
+  Declaration(Class(ex:Sensor))
+  Declaration(Class(ex:Device))
+)

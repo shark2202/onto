@@ -1,0 +1,10 @@
+# AC-26 第 3 类：DisjointClasses 冲突（个体同时属于两个互斥类）⇒ ONTO-CONFLICT-001（02 §19.4 第 3 行）。
+Prefix(:=<urn:onto:ac26c#>)
+Ontology(<urn:onto:ac26c/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(NamedIndividual(:x1))
+  DisjointClasses(:Device :Gateway)
+  ClassAssertion(:Device :x1)
+  ClassAssertion(:Gateway :x1)
+)

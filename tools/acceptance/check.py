@@ -16,6 +16,8 @@
   4 = SELFTEST-ONLY 运行（喂的是测试替身，结果一律不可作为项目证据，且不写 verdict 文件）
 """
 
+import contextlib
+import io
 import json
 import hashlib
 import os
@@ -50,9 +52,10 @@ PASS, FAIL, NOTRUN = "PASS", "FAIL", "NOT-RUN"
 P0_SET = {"AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-07", "AC-11", "AC-15"}
 P1_SET = {"AC-06", "AC-08", "AC-09", "AC-10", "AC-12", "AC-13", "AC-14", "AC-16", "AC-17"}
 NEW_SET = {"AC-19", "AC-20", "AC-21"}
-# P2 = 标准互操作与 OWL 2（04 §三 AC-22..AC-30）。本波只有 AC-30 有验收用例（#319）；
-# AC-25..29 的用例归后续 @acceptance，未写之前它们不会出现在结果里，也不折算 PASS。
-P2_SET = {"AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29",
+# P2 = 标准互操作与 OWL 2（04 §三 AC-18、AC-22..AC-32）。AC-30 在 brief #319 落地；
+# AC-18 与 AC-22..AC-29、AC-31、AC-32 在 brief #354 补齐（覆盖率 04 §三 32 条 / 32 条有用例 / 0 缺口）。
+# 有用例 ≠ 三态绿：入口未上岗的条目（如 owl edit/diff）仍应以 NOT-RUN 现身，不折算 PASS。
+P2_SET = {"AC-18", "AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29",
           "AC-30", "AC-31", "AC-32"}
 GROUP_ORDER = ["P0", "P1", "新增", "P2", "未分组"]
 
@@ -336,7 +339,10 @@ def dig(obj, path):
 
 UNSUPPORTED_PAT = re.compile(
     r"(unrecogni[sz]ed (subcommand|command|argument)|unknown (sub-)?command|"
-    r"invalid subcommand|no such command|不支持的命令|未知命令|未知子命令|未实现的命令)",
+    r"invalid subcommand|no such command|不支持的命令|未知命令|未知子命令|未实现的命令|"
+    # 二级动作（如 `onto owl diff`）：03 §2.2 把 `onto owl` 的动作用表定义，动作缺失与子命令缺失同类。
+    # 必须 exit=2 + envelope 为空 + 点名动作（与子命令同一道门，不把「用法错误」洗成「没跑」）。
+    r"未知[^\n：:]{0,16}动作|unknown [\w ]{0,16} action)",
     re.I,
 )
 
@@ -795,6 +801,14 @@ def chk_sha_recorded(ctx, step, rec, key):
     if base is None:
         return False, "没有基线哈希（前序步骤未记录）"
     now = sha256_file(p)
+    if key == "changed":
+        # AC-31 的「回滚才有意义」前提：事务中的编辑**必须**真的改了模型。
+        # 没有这一步，「回滚后与事务前相同」会在一件事都没发生时也绿（空对空）。
+        ok = now != base
+        if ok:
+            ctx.flags.add("change_observed")
+        return ok, ("文件 sha256 %s（基线 %s…；本步要求**不同**——编辑必须真的落盘）"
+                    % (now[:16] + "…", base[:16]))
     ok = now == base
     return ok, "快照 sha256 %s（基线 %s…）" % ("一致 " + now[:16] + "…" if ok else "变了 " + now[:16] + "…", base[:16])
 
@@ -1022,6 +1036,10 @@ def _apply_pred(val, pred):
         return (_is_int(val) and val >= 0), "（应为 >=0 整数）"
     if pred == "bool_true":
         return (val is True), "（应为 true）"
+    if pred == "bool_false":
+        # AC-31 幂等：`add` 已存在 / `remove` 不存在时 `changed` 必须是 **false**（02 §19.8），
+        # 而且要判 `is False`，不能判「falsy」——`null`/`0`/缺键都不是「明确地返回了 false」。
+        return (val is False), "（应为 false；null/缺键不算）"
     if pred == "list_nonempty":
         return (isinstance(val, list) and len(val) > 0), "（应为非空数组）"
     if pred.startswith("int_eq:"):
@@ -1033,6 +1051,16 @@ def _apply_pred(val, pred):
     if pred.startswith("list_len:"):
         want = int(pred[len("list_len:"):])
         return (isinstance(val, list) and len(val) == want), "（应为长度 %d 的数组）" % want
+    if pred.startswith("int_ge:"):
+        want = int(pred[len("int_ge:"):])
+        return (_is_int(val) and val >= want), "（应 >= %d）" % want
+    if pred.startswith("jeq:"):
+        # JSON 字面量相等（数值 1.1、数组 ["a"]、布尔都按 JSON 类型比，不靠字符串拼）
+        try:
+            want = json.loads(pred[4:])
+        except ValueError:
+            return False, "（断言本身不是合法 JSON：%r）" % pred[4:]
+        return (val == want), "（期望 JSON %s）" % json.dumps(want, ensure_ascii=False)
     if pred.startswith("eq:"):
         want = pred[3:]
         return (val == want), "（期望 %r）" % want
@@ -1867,6 +1895,529 @@ def chk_diag_subjects_nonempty(ctx, step, rec, src):
     return True, "%d 条诊断的 subject 全部非空（首条=%s）" % (len(triples), _short(triples[0], 160))
 
 
+# ────────────── P2（标准互操作与 OWL 2）判据 —— brief #354 ──────────────
+#
+# 04 §一 第 6 条：「判据不得用正则解析结构化产物 —— JSON 用 JSON 解析器、RDF 用 RDF 处理器、
+# SQL 用数据库、XML 用 XML 解析器」。所以下面三类产物一律交给**真处理器**：
+#   · JSON-LD：rdflib 的 json-ld 处理器（JSON-LD 1.1 的 expansion 由它做，不是我们自己切字符串）
+#   · RDF    ：rdflib 的 turtle/ntriples 解析器 + `rdflib.compare.isomorphic`
+#   · OWL/JSON：CPython json
+# rdflib 是**第三方**包（不是我们自己的 importer）：它缺失时本条记 NOT-RUN（缺裁判 ≠ 通过），
+# 绝不退回正则。当前判定器是 rdflib 7.6（05 Q-20：OWL API 无头判定仍缺 hppcrt）。
+
+# IRI 的非法字符（RFC 3987 §2.2：`<` `>` `"` `{` `}` `|` `\` `^` 与空白、控制字符一律不得出现在 IRI 里）。
+# 这是对**一个 IRI 记号**的文法校验，不是解析产物结构 —— 后者才受第 6 条约束。
+IRI_FORBIDDEN_CHARS = set(' <>"{}|\\^`')
+IRI_SCHEME_PAT = re.compile(r"^[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+class MissingJudge(NotRun):
+    """判据要的第三方裁判不在本机 ⇒ NOT-RUN（不折算 PASS，也不降级成正则）。"""
+
+
+def _require_rdflib():
+    try:
+        import rdflib
+        return rdflib
+    except Exception as e:
+        raise MissingJudge("缺第三方 RDF 处理器 rdflib（%s）—— 本条判据规定由真处理器当裁判；"
+                           "装不上就记 NOT-RUN，不折算 PASS，也不退回正则" % type(e).__name__)
+
+
+def _rdf_load(path, fmt):
+    """用 rdflib 解析一份 RDF 产物，返回 (graph, notes)。note 是处理器自己的抱怨（含无效 IRI）。"""
+    _require_rdflib()
+    from rdflib import Graph
+    buf = io.StringIO()
+    g = Graph()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            g.parse(path, format=fmt)
+    except Exception as e:
+        return None, "rdflib 解析 %s（format=%s）失败: %s: %s" % (path, fmt, type(e).__name__, e)
+    return g, buf.getvalue()
+
+
+def _iri_absolute(s):
+    """只判「绝对」：有 scheme。相对 IRI / 空串 / 含空白的记号判不绝对。
+
+    与 `_iri_ok` 分家的理由：JSON-LD 的 expansion 判据（04 AC-22 第 2 句）只说「都是**绝对 IRI**」；
+    「IRI 字符合法」是另一条规格（02 §19.3.1 第 2 条 / 04 AC-29 第 1 条「零警告（无无效 IRI）」），
+    由 `rdf_iris_valid` 判。把两条判据混在一个断言里，红出来的时候会指错规格。
+    """
+    if not isinstance(s, str) or not s:
+        return False
+    if any(c.isspace() for c in s):
+        return False
+    return IRI_SCHEME_PAT.match(s) is not None
+
+
+def _iri_ok(s):
+    """绝对 IRI 且字符合法（RFC 3987）。相对 IRI（无 scheme）判不合法。"""
+    if not isinstance(s, str) or not s:
+        return False
+    if any(c in IRI_FORBIDDEN_CHARS for c in s):
+        return False
+    if any(ord(c) < 0x20 for c in s):
+        return False
+    return IRI_SCHEME_PAT.match(s) is not None
+
+
+def _read_json(ctx, path_tpl):
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return None, None, "%s 不存在（前序步骤没产出）" % p
+    try:
+        with open(p, encoding="utf-8") as f:
+            return json.load(f), p, None
+    except Exception as e:
+        return None, p, "%s 不是可解析 JSON: %s: %s" % (p, type(e).__name__, e)
+
+
+def _sorted_triples_of(g):
+    return sorted((str(s), str(p), str(o)) for s, p, o in g)
+
+
+def _g_after_drop(g, drop_uris):
+    """从图里去掉**产物自己声明的有损面**（谓词 IRI 整串比对，不是正则）。"""
+    from rdflib import Graph as _G
+    out = _G()
+    for t in g:
+        if str(t[1]) in drop_uris:
+            continue
+        out.add(t)
+    return out
+
+
+def chk_json_at(ctx, step, rec, path_tpl, dotted, pred):
+    """JSON **产品文件**里的字段断言（PATH 用 `a.b.@context` 这种点号路径；JSON 解析器读文件）。"""
+    doc, p, err = _read_json(ctx, path_tpl)
+    if doc is None:
+        return False, err
+    val = dig(doc, dotted)
+    ok, why = _apply_pred(val, pred)
+    return ok, "%s:%s = %s%s" % (os.path.basename(p), dotted, _short(val, 160), why)
+
+
+def chk_jsonld_context_declares(ctx, step, rec, path_tpl, prefixes_csv):
+    """04 AC-22 第 4 句：模型里每个前缀都出现在 `@context` 里（否则产物自带未声明前缀）。"""
+    doc, p, err = _read_json(ctx, path_tpl)
+    if doc is None:
+        return False, err
+    ctxt = doc.get("@context")
+    if not isinstance(ctxt, dict):
+        return False, "@context 不是对象（JSON-LD 1.1 的 @version 无法承载）：%r" % _short(ctxt, 80)
+    want = [x.strip() for x in prefixes_csv.split(",") if x.strip()]
+    missing = [x for x in want if x not in ctxt]
+    if missing:
+        return False, "@context 缺前缀 %s（现有 %s）" % (missing, sorted(ctxt))
+    return True, "@context 声明了 %s（键 %s）" % (want, sorted(ctxt))
+
+
+def chk_jsonld_expands_absolute(ctx, step, rec, path_tpl):
+    """04 AC-22 的核心：把 JSON-LD 交给**真处理器**做 expansion，每个 IRI 必须是绝对 IRI。
+
+    为什么不是遍历文档查 `:`：未声明前缀 / 相对 IRI 在 expansion 里会被处理器展开或拒绝，
+    自己切字符串则会把 `pv:X`（未声明）当成「绝对 IRI」而判绿。这里的不合格只有两种来源：
+    ① 处理器报错（未声明前缀/非法上下文）；② 展开后仍出现无 scheme 或字符合法的 IRI。
+    """
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在（前序 export 没产出）" % p
+    g, notes = _rdf_load(p, "json-ld")
+    if g is None:
+        return False, "expansion 失败：%s" % notes.strip().splitlines()[:3]
+    triples = list(g)
+    if not triples:
+        return False, "expansion 后是空图（拒绝空对空：范本必须真带节点与谓词）"
+    from rdflib import URIRef
+    refs = sorted({str(t) for s, pr, o in triples for t in (s, pr, o)
+                   if isinstance(t, URIRef)})
+    bad = [x for x in refs if not _iri_absolute(x)]
+
+    # 第二道：**展开后**再看不出「相对 IRI」。rdflib 会拿文档所在路径当 base 把相对 `@id`
+    # 解析成 `file:///…`（这不是产物合规，是处理器替它补了 base），所以必须回到 JSON 值上判
+    # 「这个记号本身是不是相对引用」。JSON 用 JSON 解析器读（04 §一 第 6 条）。
+    rel = []
+    try:
+        with open(p, encoding="utf-8") as f:
+            doc = json.load(f)
+    except Exception as e:
+        return False, "%s 不是可解析 JSON: %s" % (p, e)
+    ctx_obj = doc.get("@context") if isinstance(doc, dict) else None
+    vocab = isinstance(ctx_obj, dict) and "@vocab" in ctx_obj
+
+    def unresolvable(v, vocab_ok):
+        """这个记号（`@id`/`@type`/字段名）**展开不出**绝对 IRI 吗？
+
+        JSON-LD 1.1 的三种情形要分开，混在一起判会造出假红/假绿：
+          · 含 `:`  ⇒ 绝对 IRI 或紧凑 IRI（前缀未声明时按带 scheme 的绝对 IRI 处理）；
+          · `_:x` / `#frag` ⇒ 空白节点 / 文档内片段，不是「相对 IRI」；
+          · 不含 `:` 的**词项** ⇒ 只有声明了 `@vocab` 才能展开成绝对 IRI；
+            没有 `@vocab` 时它是**相对 IRI 引用**（`@id` 位置由处理器拿 base 补成文件路径，
+            那正是必须抓的假绿：`expansion 后全是绝对 IRI` 会因此恒真）。
+        """
+        if not isinstance(v, str) or not v:
+            return False
+        if ":" in v:
+            return False
+        if v.startswith("_:") or v.startswith("#"):
+            return False
+        return not vocab_ok
+
+    def walk(node, where):
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "@context":
+                    continue          # 术语表（前缀定义）不是数据面，别把前缀名当字段名判
+                if k == "@id":
+                    # @id 位置靠 base 解析：没有 `@vocab` 兜底，任何无 scheme 的写法都是相对引用
+                    for item in (v if isinstance(v, list) else [v]):
+                        if unresolvable(item, False):
+                            rel.append("%s.@id=%r（相对 IRI 引用）" % (where, item))
+                elif k in ("@type", "@reverse"):
+                    for item in (v if isinstance(v, list) else [v]):
+                        if unresolvable(item, vocab):
+                            rel.append("%s.%s=%r（无 scheme 且无 @vocab）" % (where, k, item))
+                elif not k.startswith("@") and unresolvable(k, vocab):
+                    # 谓词/字段名没有 scheme 又没声明 @vocab ⇒ 展开不出绝对 IRI
+                    rel.append("%s 的字段名 %r（无 scheme 且无 @vocab）" % (where, k))
+                walk(v, where + "." + str(k))
+        elif isinstance(node, list):
+            for i, v in enumerate(node):
+                walk(v, "%s[%d]" % (where, i))
+
+    walk(doc, "$")
+    detail = "expansion 后 %d 条三元组 / %d 个 IRI" % (len(triples), len(refs))
+    if bad or rel:
+        return False, ("%s；非绝对 IRI %d 个 %s；相对引用 %d 处 %s"
+                       % (detail, len(bad), _short(bad, 160), len(rel), _short(rel, 200)))
+    return True, "%s 全部是绝对 IRI，且无相对引用（样例 %s）" % (detail, _short(refs[0], 80))
+
+
+def chk_jsonld_node_field(ctx, step, rec, path_tpl, node_id, field, pred):
+    """在 JSON-LD 产物的 `@graph` 里按 `@id` 找节点，断言它的某个字段（04 AC-24 的映射面）。"""
+    doc, p, err = _read_json(ctx, path_tpl)
+    if doc is None:
+        return False, err
+    graph = doc.get("@graph")
+    if not isinstance(graph, list):
+        return False, "产物没有 @graph 数组（不是 JSON-LD 视图）"
+    hit = [n for n in graph if isinstance(n, dict) and n.get("@id") == node_id]
+    if not hit:
+        return False, "@graph 里找不到节点 %r（现有 %s）" % (
+            node_id, _short([n.get("@id") for n in graph if isinstance(n, dict)], 160))
+    if len(hit) > 1:
+        return False, "节点 %r 出现了 %d 次（@graph 里 @id 必须唯一）" % (node_id, len(hit))
+    val = hit[0].get(field)
+    ok, why = _apply_pred(val, pred)
+    return ok, "节点 %s 的 %s = %s%s" % (node_id, field, _short(val, 160), why)
+
+
+def chk_text_lacks(ctx, step, rec, path_tpl, tokens_csv):
+    """04 AC-22 第 5 句 / AC-29 第 2 条：产物里不得出现占位域名。**整串**比对（不是正则）。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    text = open(p, encoding="utf-8", errors="replace").read()
+    banned = [x.strip() for x in tokens_csv.split(",") if x.strip()]
+    hit = [b for b in banned if b in text]
+    if hit:
+        return False, "产物里出现了禁用占位域名 %s" % hit
+    return True, "未出现禁用占位域名 %s" % banned
+
+
+def chk_data_text_has(ctx, step, rec, path, tokens_csv):
+    """`data.<path>` 这个**字符串字段**必须含全部 token。
+
+    用途：04 AC-27「输出必须显式写『只判语法，不判蕴含』」。token 是规格原文里的词，
+    不读整句话术（只要求这两个断言在场）。
+    """
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    val = dig(rec.envelope.get("data") or {}, path)
+    if not isinstance(val, str):
+        return False, "data.%s 不是字符串：%r" % (path, val)
+    want = [x.strip() for x in tokens_csv.split(",") if x.strip()]
+    missing = [w for w in want if w not in val]
+    if missing:
+        return False, "data.%s 缺 %s（原文：%s）" % (path, missing, _short(val, 200))
+    return True, "data.%s 含 %s" % (path, want)
+
+
+def chk_envelope_no_keys(ctx, step, rec, tokens_csv):
+    """02 §19.7 / NG-01：**不得声称能推理**。信封里不得出现蕴含/一致性/分类这类字段名。
+
+    结构化扫描（键名整串小写比对），不解析任何文案。
+    """
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    banned = [x.strip().lower() for x in tokens_csv.split(",") if x.strip()]
+    hits = []
+
+    def walk(obj, path):
+        if isinstance(obj, dict):
+            for k, v in obj.items():
+                lk = str(k).lower()
+                if any(b in lk for b in banned):
+                    hits.append("%s.%s" % (path, k))
+                walk(v, "%s.%s" % (path, k))
+        elif isinstance(obj, list):
+            for i, v in enumerate(obj[:50]):
+                walk(v, "%s[%d]" % (path, i))
+
+    walk(rec.envelope, "$")
+    if hits:
+        return False, "信封里出现推理类字段 %s（NG-01：本产品不做推理）" % _short(hits, 200)
+    return True, "信封无推理类字段（扫描 %s）" % banned
+
+
+def chk_rdf_isomorphic(ctx, step, rec, a_tpl, a_fmt, b_tpl, b_fmt, drop_csv=""):
+    """两份 RDF 产物**图同构**（04 AC-23「语义等价」/ AC-29 第 4 条）。
+
+    比图不比字节：注解顺序、前缀选择、空白节点编号都会让同一语义的两个文件字节不同（02 §19.8）。
+    `drop_csv` 是**产物自己声明的有损面**（谓词 IRI 列表），去掉它再比 —— 声明过的损失不入判据，
+    未声明的差异一条都不放过。
+    """
+    pa, pb = ctx.expand(a_tpl), ctx.expand(b_tpl)
+    for p in (pa, pb):
+        if not os.path.isfile(p):
+            return False, "%s 不存在（前序步骤没产出）" % p
+    ga, na = _rdf_load(pa, a_fmt)
+    if ga is None:
+        return False, "左件解析失败：%s" % na.strip().splitlines()[:3]
+    gb, nb = _rdf_load(pb, b_fmt)
+    if gb is None:
+        return False, "右件解析失败：%s" % nb.strip().splitlines()[:3]
+    drop = {x.strip() for x in drop_csv.split(",") if x.strip()}
+    ga, gb = _g_after_drop(ga, drop), _g_after_drop(gb, drop)
+    if len(ga) == 0 or len(gb) == 0:
+        return False, "有产物在去掉声明损失后是空图（%d / %d 条）—— 空对空不算等价" % (len(ga), len(gb))
+    # 先做一次**确定性**的 IRI 体检：rdflib 在规范化阶段遇到非法 IRI 会挑一个抛裸异常，
+    # 挑哪个是集合顺序决定的 ⇒ 同一输入两次报告的 IRI 会不一样（违反 R4）。
+    # 排序后先报，既确定，又比「只报它撞到的第一个」信息量大。
+    from rdflib import URIRef as _U
+    bad = sorted({str(t) for g in (ga, gb) for s_, p_, o_ in g for t in (s_, p_, o_)
+                  if isinstance(t, _U) and not _iri_ok(str(t))})
+    if bad:
+        return False, "产物含 %d 个不合规 IRI（rdflib 无法规范化，故不可能判同构）：%s" % (
+            len(bad), _short(bad, 240))
+    from rdflib.compare import isomorphic
+    try:
+        same = isomorphic(ga, gb)
+    except Exception as e:
+        # rdflib 在规范化/序列化阶段拒绝非法 IRI（如含 `>` 的关系实例 IRI）时抛裸异常。
+        # 这是**产物不合规**，不是检查器坏了 ⇒ 归类为红，并把处理器自己的话带出来。
+        return False, ("第三方处理器拒绝比较（产物含它无法序列化的 IRI）: %s: %s"
+                       % (type(e).__name__, _short(e, 240)))
+    if same:
+        return True, "两图同构：各 %d 条三元组（去掉声明损失 %s）" % (len(ga), sorted(drop) or "—")
+    ta, tb = set(ga), set(gb)
+    return False, ("两图不同构：左 %d 条 / 右 %d 条；仅左有 %d 条 %s；仅右有 %d 条 %s"
+                   % (len(ta), len(tb), len(ta - tb), _short(_sorted_triples_of(ta - tb), 200),
+                      len(tb - ta), _short(_sorted_triples_of(tb - ta), 200)))
+
+
+def chk_rdf_covers(ctx, step, rec, sup_tpl, sup_fmt, sub_tpl, sub_fmt, drop_csv=""):
+    """子集判据：子图里的**每一条**三元组都必须在超图里（方向单一，不放松）。
+
+    用途（04 AC-23）：jsonld 是超集（多带 `onto:schema`/`onto:meta`/`onto:assertions` 与
+    `onto:span` 的对象形态，这些是**产物自己声明**的 JSON 侧结构），turtle/ntriples 是同一张
+    实例图。判据只允许「RDF 侧有的，jsonld 侧必须都有」——反向的多出必须由声明解释，
+    所以另用 `rdf_isomorphic` 判 turtle↔ntriples 的**严格**同构。
+    """
+    ps, pb = ctx.expand(sup_tpl), ctx.expand(sub_tpl)
+    for p in (ps, pb):
+        if not os.path.isfile(p):
+            return False, "%s 不存在（前序步骤没产出）" % p
+    gs, ns = _rdf_load(ps, sup_fmt)
+    if gs is None:
+        return False, "超图解析失败：%s" % ns.strip().splitlines()[:3]
+    gb, nb = _rdf_load(pb, sub_fmt)
+    if gb is None:
+        return False, "子图解析失败：%s" % nb.strip().splitlines()[:3]
+    drop = {x.strip() for x in drop_csv.split(",") if x.strip()}
+    gs, gb = _g_after_drop(gs, drop), _g_after_drop(gb, drop)
+    if len(gb) == 0:
+        return False, "子图去掉声明损失后是空的（空对空不算覆盖）"
+    missing = set(gb) - set(gs)
+    if missing:
+        return False, "子图有 %d 条三元组不在超图里：%s" % (
+            len(missing), _short(_sorted_triples_of(missing), 240))
+    return True, "子图 %d 条全部被超图 %d 条覆盖（去掉声明损失 %s）" % (
+        len(gb), len(gs), sorted(drop) or "—")
+
+
+def chk_rdf_iris_valid(ctx, step, rec, path_tpl, fmt):
+    """04 AC-29 第 1 条 / 02 §19.3.1 第 2 条：IRI 必须合法（零无效 IRI）。
+
+    裁判是**第三方处理器 rdflib**：它遇到不合法 IRI 会自己打 `does not look like a valid URI`；
+    另一半（相对 IRI）由 `_iri_ok` 的 scheme 判定补上。两者都不算过才判过。
+    """
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在（前序步骤没产出）" % p
+    g, notes = _rdf_load(p, fmt)
+    if g is None:
+        return False, "rdflib 解析失败：%s" % notes.strip().splitlines()[:3]
+    refs = sorted({str(t) for s, pr, o in g for t in (s, pr, o)})
+    from rdflib import URIRef
+    iris = sorted({str(t) for s, pr, o in g for t in (s, pr, o) if isinstance(t, URIRef)})
+    if not iris:
+        return False, "图里没有 IRI（%d 个记号）—— 空对空不算合法" % len(refs)
+    bad = [x for x in iris if not _iri_ok(x)]
+    complained = [ln for ln in notes.splitlines() if "valid URI" in ln]
+    if bad or complained:
+        return False, ("不合规 IRI %d 个（rdflib 抱怨 %d 行）：%s" % (
+            len(bad), len(complained), _short(sorted(set(bad)) or complained, 260)))
+    return True, "%d 个 IRI 全部合法（rdflib 零抱怨）" % len(iris)
+
+
+def chk_text_has(ctx, step, rec, path_tpl, tokens_csv):
+    """产物里必须出现这些 token（整串比对）。用途：AC-31 rename 后**新 IRI 必须在场**。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    text = open(p, encoding="utf-8", errors="replace").read()
+    want = [x.strip() for x in tokens_csv.split(",") if x.strip()]
+    missing = [w for w in want if w not in text]
+    if missing:
+        return False, "产物里没有 %s" % missing
+    return True, "产物里出现 %s" % want
+
+
+def chk_data_list_text_has(ctx, step, rec, path, tokens_csv):
+    """`data.<path>` 这个**数组**序列化后必须含全部 token。用途：AC-32 语义 diff 的公理内容。"""
+    if rec.envelope is None:
+        return False, "无法判定：%s" % rec.parse_note
+    val = dig(rec.envelope.get("data") or {}, path)
+    if not isinstance(val, list):
+        return False, "data.%s 不是数组：%r" % (path, val)
+    blob = json.dumps(val, ensure_ascii=False)
+    want = [x.strip() for x in tokens_csv.split(",") if x.strip()]
+    missing = [w for w in want if w not in blob]
+    if missing:
+        return False, "data.%s 里没有 %s（实际 %s）" % (path, missing, _short(blob, 240))
+    return True, "data.%s（%d 条）含 %s" % (path, len(val), want)
+
+
+def chk_stdout_stable(ctx, step, rec):
+    """04 AC-32「两次运行输出字节相同」：同输入再跑一次，比较**原始 stdout 字节**。
+
+    与 `diagnostics_stable` 的分工：那条只比 diagnostics 序列（AC-04 的顺序稳定），
+    这条比整段 stdout（AC-32 的确定性要求在信封层面，不只 diagnostics）。
+    """
+    if not (rec.stdout or "").strip():
+        return False, "第一次运行 stdout 为空（空对空不算稳定）"
+    rec2 = execute_step(ctx, dict(step), rerun=True)
+    if rec2.timed_out:
+        return False, "第二次运行超时"
+    if rec.stdout != rec2.stdout:
+        return False, "两次运行 stdout 字节不同（%d / %d 字节）" % (
+            len(rec.stdout or ""), len(rec2.stdout or ""))
+    return True, "两次运行 stdout 逐字节相同（%d 字节）" % len(rec.stdout)
+
+
+def chk_sql_executes(ctx, step, rec, path_tpl):
+    """04 §一 第 6 条：SQL 交给数据库当裁判。只判「能建立体执行」，不在这里判注入
+    （注入是 AC-08 的 `sql_ddl_safe` 的活）。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在" % p
+    sql = open(p, encoding="utf-8").read()
+    con = sqlite3.connect(":memory:")
+    try:
+        con.executescript(sql)
+        tables = [r[0] for r in con.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' ORDER BY name").fetchall()]
+    except sqlite3.Error as e:
+        return False, "sqlite3 执行 DDL 失败：%s" % e
+    finally:
+        con.close()
+    if not tables:
+        return False, "sqlite3 执行后没有任何表（空产物不算可解析）"
+    return True, "sqlite3 建立体执行通过：%d 张表 %s" % (len(tables), _short(tables, 200))
+
+
+def chk_rdf_no_predicates(ctx, step, rec, path_tpl, fmt, banned_csv):
+    """02 §19.3.1 第 1 条：关系必须是**三元组**，不得用 `onto:from`/`onto:to` 具体化节点。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在（前序步骤没产出）" % p
+    g, notes = _rdf_load(p, fmt)
+    if g is None:
+        return False, "rdflib 解析失败：%s" % notes.strip().splitlines()[:3]
+    banned = {x.strip() for x in banned_csv.split(",") if x.strip()}
+    hit = sorted({str(t[1]) for t in g if str(t[1]) in banned})
+    if hit:
+        return False, "产物里出现了具体化谓词 %s（02 §19.3.1 第 1 条禁止）" % hit
+    preds = sorted({str(t[1]) for t in g})
+    return True, "无具体化谓词（扫描 %s；产物谓词 %d 种）" % (sorted(banned), len(preds))
+
+
+def chk_rdf_roundtrip(ctx, step, rec, path_tpl, fmt):
+    """04 AC-29 第 5 条：经第三方 rdflib 序列化再回读，**图与 IRI 集合不变**。"""
+    p = ctx.expand(path_tpl)
+    if not os.path.isfile(p):
+        return False, "%s 不存在（前序步骤没产出）" % p
+    g, notes = _rdf_load(p, fmt)
+    if g is None:
+        return False, "rdflib 解析失败：%s" % notes.strip().splitlines()[:3]
+    if len(g) == 0:
+        return False, "图是空的（空对空不算往返保真）"
+    from rdflib import Graph, URIRef
+    from rdflib.compare import isomorphic
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+        g.serialize(destination=buf, format="turtle")
+    g2 = Graph()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            g2.parse(data=buf.getvalue(), format="turtle")
+    except Exception as e:
+        return False, "rdflib 回读自己写出的 turtle 失败：%s: %s" % (type(e).__name__, e)
+    iris = lambda gr: sorted({str(t) for s, pr, o in gr for t in (s, pr, o) if isinstance(t, URIRef)})
+    if not isomorphic(g, g2):
+        return False, "回读后图不同构（%d → %d 条三元组）" % (len(g), len(g2))
+    if iris(g) != iris(g2):
+        a, b = set(iris(g)), set(iris(g2))
+        return False, "回读后 IRI 集合变了：丢 %s；多 %s" % (_short(sorted(a - b), 160), _short(sorted(b - a), 160))
+    return True, "rdflib 往返保真：%d 条三元组、%d 个 IRI 图同构且集合不变" % (len(g), len(iris(g)))
+
+
+def chk_sha_differs(ctx, step, rec, a_tpl, b_tpl):
+    """两份产物必须**字节不同**。用途：AC-31 证明「事务中的编辑确实改变了模型」——
+
+    没有这一步，「回滚后与事务前字节相同」会在一件事都没发生时也绿（空对空）。
+    两侧都必须存在且非空，否则先红。
+    """
+    pa, pb = ctx.expand(a_tpl), ctx.expand(b_tpl)
+    for p in (pa, pb):
+        if not os.path.isfile(p) or os.path.getsize(p) == 0:
+            return False, "%s 不存在或为空（前序步骤没产出）" % p
+    a, b = sha256_file(pa), sha256_file(pb)
+    if a == b:
+        return False, "两份产物字节相同（%s…）—— 本步要求它们不同，否则「回滚」没有可回滚的改动" % a[:16]
+    return True, "两份产物字节不同（%s… / %s…）" % (a[:16], b[:16])
+
+
+def chk_owl_counts_equal(ctx, step, rec, cap_a, cap_b, keys_csv=""):
+    """OWL 公理/实体计数逐项相等（04 AC-25「往返后类/属性/个体/断言数量一致」）。
+
+    `keys_csv` 空 = 取两侧键的并集（任何一侧缺一项都会在「值是 None」处红）。
+    """
+    a, b = ctx.captures.get(cap_a), ctx.captures.get(cap_b)
+    if not isinstance(a, dict) or not isinstance(b, dict):
+        return False, "没有两侧的计数（%s=%r / %s=%r）" % (cap_a, type(a).__name__, cap_b, type(b).__name__)
+    keys = [x.strip() for x in keys_csv.split(",") if x.strip()] or sorted(set(a) | set(b))
+    diff = [(k, a.get(k), b.get(k)) for k in keys if a.get(k) != b.get(k)]
+    if diff:
+        return False, "计数不等（左 %s / 右 %s）：%s" % (cap_a, cap_b, _short(diff, 260))
+    if not keys or all(a.get(k) == 0 for k in keys):
+        return False, "两侧计数全 0（空对空不算往返保真）"
+    return True, "%d 项计数逐项相等：%s" % (len(keys), _short({k: a.get(k) for k in keys}, 240))
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -1919,6 +2470,25 @@ CHECKS = {
     # ── 新增（brief #266）约束谓词 AC-19/20/21：message 的稳定 token + error 级码集合 ──
     "diag_message": chk_diag_message,
     "error_codes_subset_of": chk_error_codes_subset_of,
+    # ── P2（brief #354）标准互操作与 OWL 2：JSON 用 JSON 解析器 / RDF 用 rdflib ──
+    "json_at": chk_json_at,
+    "jsonld_context_declares": chk_jsonld_context_declares,
+    "jsonld_expands_absolute": chk_jsonld_expands_absolute,
+    "jsonld_node_field": chk_jsonld_node_field,
+    "text_lacks": chk_text_lacks,
+    "data_text_has": chk_data_text_has,
+    "envelope_no_keys": chk_envelope_no_keys,
+    "rdf_isomorphic": chk_rdf_isomorphic,
+    "rdf_covers": chk_rdf_covers,
+    "rdf_iris_valid": chk_rdf_iris_valid,
+    "owl_counts_equal": chk_owl_counts_equal,
+    "sha_differs": chk_sha_differs,
+    "text_has": chk_text_has,
+    "data_list_text_has": chk_data_list_text_has,
+    "stdout_stable": chk_stdout_stable,
+    "sql_executes": chk_sql_executes,
+    "rdf_no_predicates": chk_rdf_no_predicates,
+    "rdf_roundtrip": chk_rdf_roundtrip,
 }
 
 
@@ -1935,6 +2505,10 @@ class Ctx(object):
         self.work_rel = None   # 相对 root：work（argv 里可移植的相对路径前缀）
         self.captures = {}
         self.sha = {}
+        # 步骤级「已观测到某事实」登记（`requires_flags` 用它做前置门）：
+        # 例：AC-31/S10「回滚后与事务前相同」必须先看到「事务中的编辑真的改了模型」，
+        # 否则那条断言在一件事都没发生时会变成**空对空**的绿。
+        self.flags = set()
         self.emitted_codes = []
         self.records = []
         self.bench = {}        # 步骤 id → {wall_ms, exit, ...}（AC-14 基准记录）
@@ -1979,8 +2553,25 @@ def execute_step(ctx, step, rerun=False):
         p = os.path.join(REPO, fx)
         if not os.path.isfile(p):
             raise NotRun("fixture 缺失: %s（tests/fixtures/** 属 @fixtures，不归检查器）" % fx)
-    if step.get("needs_cmd") and not ctx.cmd_available(step["needs_cmd"]):
-        raise NotRun("命令面不支持：%s（03 §2.1 未见入口）" % step["needs_cmd"])
+    # 上游产物缺席时不得拿「文件不存在」去判红：那是**未观测到**（上游 NOT-RUN / 入口未实现），
+    # 不是「输出与规格不符」。AC-29/AC-31/AC-32 的判据面全在产物上，必须先要求产物在场。
+    for req in step.get("requires_files") or []:
+        p = ctx.expand(req)
+        if not os.path.isfile(p):
+            raise NotRun("前序产物未产出：%s（上游步骤 NOT-RUN 或入口未实现）" % os.path.basename(p))
+    for flag in step.get("requires_flags") or []:
+        if flag not in (ctx.flags or set()):
+            raise NotRun("前序步骤没有观测到 %r（上游 NOT-RUN 或未实现）—— 本步的断言会变成空对空"
+                         % flag)
+    need = step.get("needs_cmd")
+    if isinstance(need, dict):
+        # 带理由的形态：`{"name": "adapter", "why": "..."}`。`why` 只用于把「为何无入口」说清楚，
+        # 判定条件一字不变（命令面不存在 ⇒ NOT-RUN，不折算 PASS）。
+        if not ctx.cmd_available(need.get("name") or ""):
+            raise NotRun("命令面不支持：%s（%s）" % (need.get("name"),
+                                                need.get("why") or "03 §2.1 未见入口"))
+    elif need and not ctx.cmd_available(need):
+        raise NotRun("命令面不支持：%s（03 §2.1 未见入口）" % need)
     # 「不存在」类断言只能被**被测实现**弄成红：上一轮遗留的残留文件会把它假红
     # （与 AC-08/S3·S4 同一课，只是这次残留撞在 target/ 而不是二进制）。
     # 先清声明的观测面再跑命令：清完还会出现 ⇒ 确实是它写的。

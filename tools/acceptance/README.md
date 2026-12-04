@@ -291,6 +291,116 @@ MCP 侧靠 `require_tools`（`tools/list` 里无 `owl_check`）。入口合入�
 判据一个字不用改。自证：㉝ 两端一致 ⇒ PASS / ㉞ MCP 级别写错（码与条数全对）⇒ FAIL /
 ㉟ 多一个 `owl_reason` ⇒ FAIL / ㊱ 工具面未接 ⇒ NOT-RUN。
 
+## P2 十一条 AC 的判据（brief #354）
+
+04 §三 定义了 **32** 条 AC。补齐前只有 21 条有用例，缺口 11 条（AC-18、AC-22～AC-29、AC-31、AC-32）
+只会以「未观测」出现在覆盖率里。本波把这 11 条全部落地：
+
+```
+覆盖率: 规格 AC 32 条 / 有用例 32 条 / 缺用例 0 条（无缺口）
+```
+
+**有用例 ≠ 三态绿。** 当前全量三态（main + `cargo build --release`）：
+
+| AC | 三态 | 判据面 | 当前红的真因（如实登记，不调低期望值） |
+|---|---|---|---|
+| AC-18 | **NOT-RUN** | 内置适配器与 stub 适配器同语义 | 03 §2.1 **没有适配器入口**（R-16 的 P2 适配器未定义命令行面）⇒ 「第二个载入路径」不可观测。S2 用 `needs_cmd: {name: adapter}` 记 NOT-RUN；S1（内置侧导出 JSON-LD 过 02 §10.1 规范）已 PASS |
+| AC-22 | PASS | JSON-LD 1.1 合规（真处理器 expansion） | — |
+| AC-23 | **FAIL** | 八种格式全通 + 三 RDF 序列化等价 | ① `shacl` 产物**不是合法 Turtle**：用了 `time:hasBeginning` 却没有 `@prefix time:`（rdflib 报 `Prefix "time:" not bound`）；② 关系实例 IRI 含 `>`：`urn:onto:pv:located_at@pv:Device/INV-001->pv:Station/ST-001`，RFC 3987 不允许，rdflib 拒绝规范化（jsonld/turtle/ntriples 三处都在） |
+| AC-24 | PASS | PROV-O 证据 + OWL-Time 双时态映射 | — |
+| AC-25 | **FAIL** | OWL 2 读写等价（三种序列化） | `owl export --format rdfxml` / `--format turtle` **退出码 2 显式拒绝**（写出模块仍是空模块，@owl-rdf 的 OWN 面）。functional 往返（计数逐项相等 + 两圈规范字节相同）已 PASS |
+| AC-26 | PASS | DL 结构校验五类各报确定码 | — |
+| AC-27 | PASS | profile 判定 EL/QL/RL/DL/Full + 不声称推理 | — |
+| AC-28 | PASS | 两类只读视图两次 SHA-256 相同 | — |
+| AC-29 | **FAIL** | Protégé 兼容（第三方 rdflib 判定） | 同 AC-25：两种序列化产物不存在。判定器仍是 rdflib 7.6（RDF 层），**OWL API 无头判定仍缺 `hppcrt`**（05 Q-20），不许读成「已通过 OWL API 验证」 |
+| AC-31 | **NOT-RUN** | 编辑幂等 + rename 完整 + 事务回滚 | `onto owl edit` 未接线（`--add` 报「未知参数」⇒ 命令面缺失，按既有口径记 NOT-RUN）。用例已写好，入口合入后自动可判定 |
+| AC-32 | **NOT-RUN** | 语义 diff（公理级） | 同上：`onto owl diff` 未接线（「未知 owl 动作 diff」） |
+
+### 用例不是「写完就算」：在 @cli 的实现上实测可判定
+
+`w17/cli` 的 7790b62 已把 `onto owl edit`/`diff` 接线（板上 #359）。把本目录的 `tools/acceptance/`
+原样拷到那个提交上（`git archive 7790b62 | tar -x -C /tmp/ac-scratch`，不动任何人的 worktree）后实测：
+
+| 提交 | PASS / FAIL / NOT-RUN | 分组 | P2 里红/未判 |
+|---|---|---|---|
+| `main`（本波基线） | 26 / 3 / 3 | P0 8/0/0 · P1 9/0/0 · 新增 3/0/0 · P2 6/3/3 | AC-23、AC-25、AC-29 红；AC-18、AC-31、AC-32 未判（入口未接线） |
+| `w17/cli` 7790b62 | **28 / 3 / 1** | 同上 | 同一批三条红；**AC-31、AC-32 转 PASS**，只剩 AC-18 未判 |
+
+同一套判据、同一个入口，差别只在被测实现 —— 这正是「三态是结论、不是立场」的证据：
+AC-31 十条判据与 AC-32 三条判据**既不是天生红，也不是天生绿**。
+
+这次实测还抓出**我自己用例里的一个 bug**：`_apply_pred` 只有 `bool_true` 没有 `bool_false`，
+于是「第二次 add 必须 `changed=false`」被判成「未知断言」而红 —— 而实现是对的
+（`data.changed=False`、两次字节相同）。修法是把 `bool_false` 加进谓词表，并**判 `is False`**
+（`null`/缺键/`0` 都不算「明确返回了 false」），同时在 `p2checks.py` 加三组（false 绿 / true 红 /
+缺键红）。教训：**判据报红先怀疑判据**，但**不许**为了让红变绿去放宽它 —— 这里放宽的只有
+「怎么读一个布尔字段」，期望值一个字没动。
+
+### 「FAIL 还是 NOT-RUN」的一条硬线（这次新增，写下来免得以后各自解释）
+
+```
+命令面不存在（未知子命令 / 未知动作 / 我们传的开关不被识别）⇒ NOT-RUN（未观测到结论）
+命令面在、但实现显式拒绝或产出不符规格              ⇒ FAIL   （观测到了，且与规格不符）
+```
+
+按这条线：`owl edit --add` ⇒ NOT-RUN（动作不存在），而 `owl export --format rdfxml` ⇒ **FAIL**
+（`--format` 在，02 §19.3 的表写的是「读 + 写」，实现说「当前 main 上仍是 1 行空模块：入口层显式拒绝」）。
+把后者洗成 NOT-RUN 会让「规格承诺 RDF/XML 与 Turtle 写出」这件事**永远不算红** ——
+AC-07 当年就是这么把有损导出藏了一个阶段的。
+
+### 判据一律交给真裁判（04 §一 第 6 条）
+
+新判据没有一个用正则读产物结构：
+
+| 产物 | 裁判 | 断言 |
+|---|---|---|
+| JSON（JSON-LD / JSON Schema） | `json` 解析器 | `json_at`（含 `jeq:` 按 JSON 类型比）、`jsonld_context_declares`、`jsonld_node_field` |
+| JSON-LD expansion | `rdflib` 的 json-ld 处理器 | `jsonld_expands_absolute`：处理器接受上下文 + 展开后全绝对 IRI + **回到 JSON 值**判无相对引用（rdflib 会拿文件路径当 base 把相对 `@id` 补成 `file:///…`，只看展开结果会恒真） |
+| RDF（turtle / ntriples / rdfxml） | `rdflib` + `rdflib.compare.isomorphic` | `rdf_isomorphic`（严格同构）、`rdf_covers`（单向覆盖）、`rdf_iris_valid`（处理器零抱怨 + scheme 判定）、`rdf_no_predicates`、`rdf_roundtrip` |
+| SQL DDL | `sqlite3` | `sql_executes`：建立体执行并数表 |
+| SVG | `xml.etree.ElementTree` | 既有 `xml_parses` |
+| OWL 信封计数 | 库函数给的 `data.counts` | `owl_counts_equal`（逐项比，**全 0 判红**：空对空不算往返保真） |
+
+Mermaid **没有**离线可用的第三方解析器 ⇒ 只判「退出码 0 + 非空」，并在 `cases/ac23.py` 里
+**显式声明这是边界**，不假装判过语法。
+
+### 三个新判据必须能红（自证 ㊳）
+
+`selftest/p2checks.py` 直接调断言函数，给每条判据喂**一对**输入（合规 + 一处不合规），
+36 组全过才上岗。它抓出的两个真问题都写进了判据：
+
+1. `jsonld_expands_absolute` 早先只看展开结果 ⇒ rdflib 拿**文件路径当 base**，把 `"@id": "Device/D1"`
+   补成 `file:///…` ⇒ 相对 IRI 也「全是绝对 IRI」（**假绿**）。现在回到 JSON 值上判相对引用，
+   并按 JSON-LD 1.1 语义区分三种情形：含 `:`（绝对/紧凑 IRI）、`_:x`/`#frag`（空白节点/片段）、
+   无 `:` 的词项（**只有声明了 `@vocab` 才能展开**）。
+2. `rdf_isomorphic` 遇到非法 IRI 时 rdflib 会挑一个抛裸异常，挑哪个由集合顺序决定 ⇒ 同一输入两次
+   报告不同（违反 R4）。现在先做**排序后的** IRI 体检再比图，报告逐字节可复现。
+
+### 样本放哪、为什么
+
+`tests/fixtures/**` 属 @fixtures（R1 不越界），所以 P2 的判据取材放在本目录：
+
+```
+samples/owl/ac25-*.ofn   AC-25 的四类公理样本 + 未声明 IRI 样本
+samples/owl/ac26-*.ofn   AC-26 五类结构违规各一份（两类共用 ONTO-TYPE-001 是规格原文）
+samples/owl/ac27-*.ofn   AC-27 EL/QL/RL/DL/Full 各一份，期望值由 02 §19.5 反推
+samples/owl/ac28-views.ofn  AC-28 类层次（4 类 3 条 SubClassOf）+ 属性矩阵（2 条带 domain+range 的对象属性）
+samples/owl/ac29-ontology.ofn AC-29（命名空间用 urn:，避开 AC-29 第 2 条禁止的占位域名）
+samples/owl/ac31-base.ofn / ac32-{base,same,changed}.ofn  编辑与语义 diff 的三份样本
+samples/jsonld/ac24-bitemporal.jsonld  AC-24 的双时态样本（带 @version 1.1 —— tests/fixtures/temporal 的
+                                       那份没有 @version，会被 importer 按 02 §10.1 正确拒绝）
+```
+
+### 判据自身的新机制（都记在这里，免得下次重复发明）
+
+| 机制 | 用途 | 语义 |
+|---|---|---|
+| `requires_files: [...]` | AC-29/S3-S4、AC-31/S2-S5、AC-25/S2-S4 | 上游产物缺席 ⇒ **NOT-RUN**（不是「文件不存在 ⇒ 红」）。上游没产出 ≠ 判据失败 |
+| `requires_flags: [...]` | AC-31/S10 | 没观测到「事务中的编辑真的改了模型」⇒ 这一步不许判绿（否则「回滚后相同」是**空对空**） |
+| `sha_recorded: changed` | AC-31/S8 | 就地编辑后文件 sha 必须**变了**（`baseline`/`unchanged` 是「必须相同」，`changed` 是「必须不同」） |
+| `needs_cmd: {name, why}` | AC-18/S2 | 带理由的「命令面缺失」；判定条件与字符串形态一致，只是把「为什么没有入口」写进报告 |
+| `step.track` + `sha_recorded` | AC-31 | 同一文件跨步骤比 sha（事务前 / 编辑后 / 回滚后） |
+
 ## 目录
 
 ```
@@ -300,12 +410,13 @@ tools/acceptance/
   cases/ac01.py … ac21.py   每条 AC 一个用例脚本（声明式 STEPS）
                             P0 = 01/02/03/04/05/07/11/15；P1 = 06/08/09/10/12/13/14/16/17
                             新增（约束谓词，brief #266）= 19/20/21
-                            P2（标准互操作与 OWL 2）= 30（本波）；22–29 待补
+                            P2（标准互操作与 OWL 2）= 18、22–32（brief #354 补齐，覆盖率 32/32/0）
                             分组常量在 check.py 的 P0_SET / P1_SET / NEW_SET / P2_SET，报告末尾打印
                             「分组三态（PASS/FAIL/NOT-RUN）: P0 x/y/z | P1 x/y/z | 新增 x/y/z | P2 x/y/z」
                             —— 总数变绿不得掩盖单条失守。
-  samples/owl/              AC-30 的 OWL 2 样本（violations / clean），本目录自产、可审
-  selftest/                 测试替身 + 自证变红脚本（不是被测实现）
+  samples/owl/              P2 的 OWL 2 样本（AC-25/26/27/28/29/30/31/32），本目录自产、可审
+  samples/jsonld/           AC-24 的双时态样本（带 @version 1.1）
+  selftest/                 测试替身 + 自证变红脚本（不是被测实现）；p2checks.py = P2 谓词逐条自证
   org-verdicts 输出         → ../../org/verdicts/AC-xx.json
 ```
 

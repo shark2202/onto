@@ -1,0 +1,12 @@
+# AC-32 样本 C：在 A 的基础上**真改**一条 —— 多了一条 SubClassOf(:Sensor :Device)。
+# 期望：added 恰好 1 条（该公理）、removed 为空；注释与前缀的差异不得混进 added/removed。
+Prefix(:=<urn:onto:ac32#>)
+Prefix(rdfs:=<http://www.w3.org/2000/01/rdf-schema#>)
+Ontology(<urn:onto:ac32/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Sensor))
+  Declaration(ObjectProperty(:uplink))
+  SubClassOf(:Device ObjectSomeValuesFrom(:uplink :Sensor))
+  SubClassOf(:Sensor :Device)
+  AnnotationAssertion(rdfs:label :Device "设备")
+)

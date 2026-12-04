@@ -1,0 +1,9 @@
+# AC-27 样本：punning（DL 结构层禁止、Full 允许，02 §19.4 第 2 行）
+# ⇒ 期望 profile=Full（02 §19.5 的兜底项）。
+Prefix(:=<urn:onto:ac27f#>)
+Ontology(<urn:onto:ac27f/ontology>
+  Declaration(Class(:Node))
+  Declaration(NamedIndividual(:Node))
+  Declaration(Class(:Thing))
+  SubClassOf(:Node :Thing)
+)

@@ -1,0 +1,9 @@
+# AC-27 样本：带 ObjectUnionOf（EL 禁止、QL 允许）且无基数、无 Functional
+# ⇒ 期望 profile=QL（02 §19.5：EL 无并；QL「无基数、无 Functional」）。
+Prefix(:=<urn:onto:ac27q#>)
+Ontology(<urn:onto:ac27q/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Sensor))
+  Declaration(Class(:Gateway))
+  SubClassOf(:Device ObjectUnionOf(:Sensor :Gateway))
+)

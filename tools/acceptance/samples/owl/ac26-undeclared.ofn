@@ -1,0 +1,6 @@
+# AC-26 第 5 类：引用未声明 IRI ⇒ ONTO-REF-001（02 §19.4 第 5 行）。
+Prefix(:=<urn:onto:ac26e#>)
+Ontology(<urn:onto:ac26e/ontology>
+  Declaration(Class(:Device))
+  SubClassOf(:Device :NeverDeclared)
+)

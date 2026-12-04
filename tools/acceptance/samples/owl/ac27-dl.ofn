@@ -1,0 +1,9 @@
+# AC-27 样本：ObjectMinCardinality(2)（EL/QL 禁基数、RL 禁 minCardinality>0）
+# ⇒ 期望 profile=DL（02 §19.5）。
+Prefix(:=<urn:onto:ac27d#>)
+Ontology(<urn:onto:ac27d/ontology>
+  Declaration(Class(:Device))
+  Declaration(Class(:Gateway))
+  Declaration(ObjectProperty(:uplink))
+  SubClassOf(:Device ObjectMinCardinality(2 :uplink :Gateway))
+)
