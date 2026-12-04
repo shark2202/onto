@@ -7,11 +7,19 @@
 > 本波（brief #229）新增：`inject/sql-ld-hostile.jsonld`（AC-08 的 JSON-LD 注入面，裁决 21）；
 > AC-16 口径按 02 §9 新注改为「11 行实开 + 2 行明确不开」（LINT-003 不可表达 / LINT-005 与
 > `ONTO-REF-001` 重叠而退役，裁决 19/20）；补齐 §1 表里缺的 AC-13 / AC-14 两行。
+> 本波（brief #265）新增：`invalid/require.onto`（AC-19）、`invalid/unique.onto`（AC-20）、
+> `invalid/range.onto`（AC-21）——v1 的约束谓语 `require`/`unique`/`range` 首次有 AC 覆盖，见 §1.2。
 
 ## 0. 验证口径（先读这一节，否则会误读下表）
 
 **verified** 的定义：本次在 `w4b/fixtures`（基点 `main` = `d76df8c`）上，把一个样本跑完整条
 流水线，**真的看到它声称的那个诊断码冒出来**（含判据要求的定位字段），且两次运行字节相同。
+
+> **AC-19/20/21 的 verified 口径（brief #265）不同**：它们在 **CLI 级**取证——
+> `w9/fixtures`（基点 `main` = `a2ae8f7`）上直接跑 `onto validate --json`，不看 crate 探针。
+> 理由：这三条 AC 判据原文（04 §三）的跑法就是 `onto validate --json`，而 `validate` 已接线；
+> 样本只用 02 §4.2 的约束语法写成，未读任何 `crates/` 实现源码（硬规则 R7）。
+
 流水线（只读探针，见 §11）：
 
 ```
@@ -74,6 +82,9 @@ onto-mcp（stdio，JSON-RPC）
 | AC-15 | `invalid/multi-code.onto` | 同批跨族码 | **verified（前端）**：`ONTO-REF-001`×1 + `ONTO-TYPE-001`×2 |
 | **AC-16** | **`lint/01..13-*.onto`（反例）+ `lint/13-export-loss.onto` + `lint/clean.onto` + `lint/pos/01..13-*.onto`（正例）** | 02 §9 整表 13 行 = **11 行实开 + 2 行明确不开**（第 8 行 LINT-003 不可表达 / 第 10 行 LINT-005 退役） | **11/11 实开行反例 verified（crate 级）+ 13/13 正例 verified**；**2 行明确不开**：第 8 行实测「不出现」，第 10 行**仍被误报为 `ONTO-LINT-005`**（退役实装归 w5/lint #232）；官方跑法 NOT-RUN（`onto lint` 未接线）；逐行见 §2 |
 | AC-17 | `valid/pv.onto` + `render/five-views.onto` + `render/large-2001.onto` | 五视图各两次 SHA-256 相同；节点/边数符合预期 | **verified（crate 级）**：见 §7 计数表 |
+| **AC-19** | **`invalid/require.onto`** | `ONTO-TYPE-001`(error) + `subject` 指该实体 + message 含约束名与字段名 | **verified（CLI 级）**：`onto validate --json` exit=1，1 条；subject=`req:Device/INV-001`，message 含 `req:must_have_capacity` 与 `capacity`；两次运行字节相同 |
+| **AC-20** | **`invalid/unique.onto`** | `ONTO-KEY-001`(error) + message 列出**两个**冲突实体标识与相同取值 | **verified（CLI 级）**：exit=1，1 条；message 列出 `uniq:Station/ST-001`、`uniq:Station/ST-002` 与取值 `福建` |
+| **AC-21** | **`invalid/range.onto`** | `ONTO-TYPE-001`(error) + message 写明上/下界与实际值 | **verified（CLI 级）**：exit=1，2 条**同码**（`150` 大于上界 `100` / `-5` 小于下界 `0`），各带 subject 与实际值；两次运行字节相同 |
 
 `valid/pv.onto`、`valid/evidence-ok.onto`、`valid/roundtrip.onto`、`lint/clean.onto`、
 `lint/pos/*.onto`、`merge-clean/*`、`merge-identical/*`、`tx/snapshot-base.onto`
@@ -95,6 +106,25 @@ onto-mcp（stdio，JSON-RPC）
 | AC-14 | `render/gen-large.py`（确定性生成器） | **未验证（样本由 @acceptance 现生成）** | 1 万/5 万规模不入库 |
 | AC-16 | `lint/01..13-*.onto` + `lint/pos/01..13-*.onto` + `lint/clean.onto` | **11/11 实开行 verified；2 行明确不开：第 8 行不出现、第 10 行仍红** | `onto lint` 未接线（@cli）+ LINT-005 退役实装（w5/lint #232） |
 | AC-17 | 同 AC-09 | **verified（crate 级）** | 同上 |
+
+### 1.2 P2 约束谓词三条（brief #265 收口口径）
+
+只补 **能红的三个**谓词。判据原文见 04 §三 AC-19/20/21，语法见 02 §4.2（`constraint … on <类型> { <谓词> <字段> … }`）。
+**每个样本只为一个 AC 服务**，一个字节都不夹带别的码（AC-16 就是这么坏的）。
+
+| AC | 文件 | 谓词 | 构造（故意违反的那一处） | 实测（`onto validate --json`） |
+|---|---|---|---|---|
+| AC-19 | `invalid/require.onto`（23 行） | `constraint must_have_capacity on Device { require capacity }` | `Device.capacity` 声明为 `decimal?`（可缺），实体 `D1` **不给** `capacity` | exit=1；`ONTO-TYPE-001`×1，subject=`req:Device/INV-001`，message「缺少约束 req:must_have_capacity 要求的属性 capacity」 |
+| AC-20 | `invalid/unique.onto`（16 行） | `constraint region_unique on Station { unique region }` | `ST1`、`ST2` 的 `region` **同值** `"福建"`（`code` 是 `@key`，不参与本判据） | exit=1；`ONTO-KEY-001`×1，message 含 `uniq:Station/ST-001`、`uniq:Station/ST-002`、`（福建）` |
+| AC-21 | `invalid/range.onto`（15 行） | `constraint capacity_range on Device { range capacity 0 100 }` | `D1=150.0` **超上界**、`D2=-5.0` **低于下界** | exit=1；`ONTO-TYPE-001`×2（同码），「150 大于上界 100」「-5 小于下界 0」，subject 分别指 `D1`/`D2` |
+
+口径（写进本表，避免误读）：
+
+- **同码多条不是「第二个不同码」**：`range.onto` 的 2 条都是 `ONTO-TYPE-001`（04 AC-21 要求同时覆盖上界与下界），§10.3 的「不得出现第二个不同码」仍然成立。
+- **每个样本的其余部分都合法**：被引用实体都存在（无 `ONTO-REF-001`）、键唯一（无 `@key` 重复）、无环、无基数越界、无断言（无 `ONTO-EVID-001`）。
+- **反向对照（不是本目录的样本，只作自证）**：把三条约束写成全部满足的模型（`region` 各不相同、`capacity` 都在 `[0,100]`、`capacity` 都给了）时 `onto validate --json` → `ok=true`、`diagnostics=[]`、exit=0 ⇒ 判据**不天生红**。
+- **v1 不开的四个谓词（`enum`/`regex`/`no_overlap`/`disjoint`）本目录不提供样本**，判据是「不出现」而不是「未观测」（02 §4.2 逐条理由、05 Q-18 登记）；「不产生任何诊断」由 @constraints 的 brief #267 取证，不在本 OWN。
+- **确定性**：三个样本各连跑两次，`stdout` 逐字节相同（退出码 `1/1`）。
 
 ## 2. AC-16：02 §9 整表 13 行（正例 + 反例）
 
@@ -151,10 +181,12 @@ lint 的 jsonld 目标下 0 条诊断。**注：v1 没有任何文件能做到�
   `onto-lang` 报 `ONTO-REF-001`(error)，lint 层仍另报 `ONTO-LINT-005`(warning)。
   02 §9 已把该行标为 v1 不开（一现象一码，取更严的那个）⇒ 退役实装归 w5/lint #232；
   合入前，AC-16 第 10 行在这份 fixtures 上**仍会被观测到该码**（已如实登记在 §2）。
-- **D-3 `require`/`unique` 约束谓词 params 契约不一致**（@lang 降级 `params=["field=x"]`，
-  @constraints 把 `params[0]` 当字段名）→ `require` 误报 `ONTO-TYPE-001`、`unique` 静默失效。
-  上一波已把这两条约束移出 `valid/pv.onto`。**本波不使用** `require`/`unique`
-  （`lint/pos/05-acyclic.onto` 用 `acyclic`，`lint/pos/06-unique-key.onto` 用 `@key` 而非 `unique`）。
+- **D-3 `require`/`unique` 约束谓词 params 契约不一致**（历史偏差，**已修复**）：旧行为是
+  @lang 降级 `params=["field=x"]`、@constraints 把 `params[0]` 当字段名 ⇒ `require` 在合法模型上
+  恒定假报 `ONTO-TYPE-001`、`unique` 静默失效。当时把这两条约束移出了 `valid/pv.onto`，
+  `lint/pos/*` 用 `@key` 而非 `unique` 绕过。**本波（brief #265）实测已不再复现**：
+  `invalid/require.onto` 与 `invalid/unique.onto` 报的是**该报的那一条**（不再恒定假报），
+  且把三条约束写成全部满足时 `ok=true`、0 诊断（§1.2 反向对照）。
 - **D-4 `Alarm.device` 方向写反**（上波修复）：引用型字段必须与关系的 `from_type` 对齐，
   否则关系实例降不出来并报 Q-12(k)。本波所有关系样本按「出边字段写在 from 类型上」构造。
 - **D-5 SQL 导出把 `id` 当保留主键列名**：属性名为 `id` 时会报
@@ -278,7 +310,7 @@ DSL 标识符文法写不出 `"` / `;` / `\`，但 `import_jsonld` 认的是**�
 
 ## 10. 前提（改本目录前先读）
 
-1. **确定性**：全部 64 个 `.onto` + 1 个 `.jsonld` 样本分阶段诊断跑两遍，两遍输出逐字节相同
+1. **确定性**：全部 67 个 `.onto` + 1 个 `.jsonld` 样本分阶段诊断跑两遍，两遍输出逐字节相同
    （`.onto` 分阶段探针复跑 sha256 = `d1715c49…`；`sql-ld-hostile.jsonld` 导出的 DDL
    两次 sha256 相同；该值随样本行号/文件集变动，比较两次运行的输出即可）。
    本目录不得出现时间戳、随机 ID、绝对路径。
@@ -287,7 +319,7 @@ DSL 标识符文法写不出 `"` / `;` / `\`，但 `import_jsonld` 认的是**�
    `ONTO-LINT-008` 的降级层副产物（§4 D-1）是已知例外，判据请按层取码。
 4. **关系实例不写在语法里**：由引用型字段按 `(from_type, to_type)` 唯一匹配推断（Q-12(k)），
    匹配 0 个或 >1 个都**不猜**、产生 0 条并报有损诊断。
-5. **error 只该出现在反例里**：64 个 `.onto` 中，14 个文件故意带 error（`invalid/` 全部 7 个、
+5. **error 只该出现在反例里**：67 个 `.onto` 中，17 个文件故意带 error（`invalid/` 全部 10 个、
    `lint/03/04/05/06/07/10` 六个跨族反例、`tx/illegal-write.onto`），其余 **50 个 error=0**
    （`onto eval` rc=0）。唯一一个 `.jsonld` 样本（`inject/sql-ld-hostile.jsonld`）也 **error=0**
    ——它是注入面样本，不是非法模型样本（非法的是**键名**，不是图结构）。
@@ -332,10 +364,16 @@ for f in tests/fixtures/mcp/invalid/*.jsonl; do
 done
 
 # 7) 回归基线（不该因 fixtures 变动而变）
-cargo test --workspace                      # 258 passed / 0 failed
-ONTO_BIN=$PWD/target/debug/onto bash tools/acceptance/run.sh   # PASS=8 FAIL=0 NOT-RUN=0
+cargo test --workspace                      # 276 passed / 0 failed
+ONTO_BIN=$PWD/target/debug/onto bash tools/acceptance/run.sh   # PASS=17 FAIL=0 NOT-RUN=0（P0 8 + P1 9）
 
 # 8) 行长上限（>40 即输出，唯一允许的是 large-2001.onto）
 find tests/fixtures -name "*.onto" -exec sh -c \
   'n=$(wc -l < "$1"); test "$n" -gt 40 && echo "OVER($n): $1"' _ {} \;
+
+# 9) AC-19/20/21 约束谓词（期望 exit=1，且**只**出现该行声称的码；连跑两次输出逐字节相同）
+for f in require unique range; do
+  ./target/debug/onto validate --json tests/fixtures/invalid/$f.onto; echo "$f exit=$?"
+done
+# 反向对照（判据不天生红）：三条约束全部满足时 → ok=true、diagnostics=[]、exit=0
 ```

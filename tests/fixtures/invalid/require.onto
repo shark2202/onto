@@ -1,0 +1,23 @@
+// AC-19 反例：constraint must_have_capacity on Device { require capacity }，
+// 把可选字段 capacity（decimal?）提升为必填，而实体 D1 故意不给。
+// 期望：ONTO-TYPE-001（error）×1；subject 指该实体；message 含约束名与字段名。
+// 隔离：被引用的 Station 存在（无 REF-001）、键唯一（无 KEY-001）、无环、无断言。
+namespace req
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  capacity: decimal?
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+constraint must_have_capacity on Device { require capacity }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" }
+entity D1: Device { sn = "INV-001" station = ST1 }

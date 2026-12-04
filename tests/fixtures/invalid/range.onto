@@ -1,0 +1,15 @@
+// AC-21 反例：constraint capacity_range on Device { range capacity 0 100 }，
+// 一个实体超上界（D1=150.0），一个低于下界（D2=-5.0）。
+// 期望：ONTO-TYPE-001（error）×2（同码）；message 写明上/下界与实际值。
+// 隔离：无引用字段、键唯一、无断言。
+namespace rng
+
+type Device {
+  sn: string! @key
+  capacity: decimal!
+}
+
+constraint capacity_range on Device { range capacity 0 100 }
+
+entity D1: Device { sn = "INV-001" capacity = 150.0 }
+entity D2: Device { sn = "INV-002" capacity = -5.0 }

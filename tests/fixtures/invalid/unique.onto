@@ -1,0 +1,16 @@
+// AC-20 反例：constraint region_unique on Station { unique region }，
+// ST1 与 ST2 的 region 取同一个值「福建」。code 是 @key，不参与本判据。
+// 期望：ONTO-KEY-001（error）×1；message 列出两个冲突实体标识与相同取值。
+// 隔离：无引用字段、键唯一（无 @key 重复）、无断言（无 EVID-001）。
+namespace uniq
+
+type Station {
+  code: string! @key
+  name: string!
+  region: string!
+}
+
+constraint region_unique on Station { unique region }
+
+entity ST1: Station { code = "ST-001" name = "海翼光伏" region = "福建" }
+entity ST2: Station { code = "ST-002" name = "鹭岛储能" region = "福建" }
