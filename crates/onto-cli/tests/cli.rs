@@ -340,12 +340,17 @@ fn usage_errors_exit_two_and_unknown_command_is_not_silently_ok() {
     assert_eq!(code, 2);
     assert!(stderr.contains("未知参数"));
 
-    // 未实现的导出格式：用已列码 ONTO-EXPORT-001 报错，不假装成功。
-    // （P1 后 sql/shacl/mermaid/svg 已实装，仍缺的是 jsonschema，03 §2.2 已列该格式。）
+    // W11（brief #284）：03 §2.2 的八个格式已全部实装，不再有「已列但未实现」的格式。
+    // 契约变更：原先这里断言 jsonschema 报 ONTO-EXPORT-001，本波把它接上了。
+    // 现在要证明的是「真出文件」，而不是「报未实现」。
     copy_fixture(&root, "tx/snapshot-base.onto", "model.onto");
     let (code, stdout, _) = run(&root, &["export", "--json", "--format", "jsonschema", "model.onto"]);
-    assert_eq!(code, 1);
-    assert_eq!(codes_of(&envelope(&stdout)), vec!["ONTO-EXPORT-001".to_string()]);
+    assert_eq!(code, 0, "jsonschema 已实装，不得再报未实现：{stdout}");
+    assert!(root.join("out/model.schema.json").is_file(), "jsonschema 必须真的落盘");
+
+    // 未知格式仍是用法错误（不静默退化成 jsonld）。
+    let (code, _, _) = run(&root, &["export", "--format", "bogus", "model.onto"]);
+    assert_eq!(code, 2, "未知 --format 必须是用法错误");
 
     // 已实装格式不得再报“不支持”：SHACL 必须真的产出文件（P1 接线回归点）。
     let (code, stdout, _) = run(&root, &["export", "--json", "--format", "shacl", "model.onto"]);
@@ -1259,4 +1264,185 @@ fn p1_lint_emits_the_ninth_section_codes_with_their_default_severity() {
         !codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-LINT-001"),
         "ONTO-LINT-001 属 lint 规则，不应出现在 validate 里：{stdout}"
     );
+}
+
+// ---------------------------------------------------------------------------
+// W11 / brief #284：`export --format` 补齐 03 §2.2 的八个值
+//   turtle / ntriples（RDF 1.1，AC-23）+ jsonschema（JSON 侧，02 §10.3）
+//
+// 判据纪律（04 §一 第 6 条）：JSON 产物用 JSON 解析器判定，不用正则。
+// RDF 三序列化的**语义等价**由第三方 rdflib 在验收侧判定（@acceptance 的
+// AC-23），本文件只判命令面：退出码 / 信封 / 字节数 / 确定性 / 默认路径。
+// ---------------------------------------------------------------------------
+
+/// 03 §2.2 的八个格式值（顺序即文档顺序）。
+const P11_FORMATS: &[&str] = &[
+    "jsonld",
+    "shacl",
+    "jsonschema",
+    "sql",
+    "mermaid",
+    "svg",
+    "turtle",
+    "ntriples",
+];
+
+#[test]
+fn w11_every_documented_format_exports_successfully() {
+    let root = temp_root("w11-formats");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    for format in P11_FORMATS {
+        let out_rel = format!("out/model.{format}");
+        let (code, stdout, stderr) =
+            run(&root, &["export", "--json", "--format", format, "--out", &out_rel, "model.onto"]);
+        assert_eq!(code, 0, "`--format {format}` 必须成功：{stderr}\n{stdout}");
+
+        let env = envelope(&stdout);
+        assert_eq!(env["ok"], true, "{format}: {stdout}");
+        assert_eq!(env["data"]["format"], *format);
+        assert_eq!(env["data"]["path"], out_rel.as_str());
+
+        // 信封的 bytes 必须等于真实落盘的字节数（不是自报数）
+        let written = fs::read(root.join(&out_rel))
+            .unwrap_or_else(|e| panic!("`--format {format}` 必须真的出文件: {e}"));
+        assert_eq!(
+            env["data"]["bytes"].as_u64().unwrap() as usize,
+            written.len(),
+            "{format}: 信封 bytes 与落盘字节数不符"
+        );
+        assert!(!written.is_empty(), "{format}: 产物不得为空");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w11_new_formats_are_byte_deterministic() {
+    let root = temp_root("w11-determinism");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    for format in ["turtle", "ntriples", "jsonschema"] {
+        let a = format!("out/a.{format}");
+        let b = format!("out/b.{format}");
+        for rel in [&a, &b] {
+            let (code, stdout, _) =
+                run(&root, &["export", "--json", "--format", format, "--out", rel, "model.onto"]);
+            assert_eq!(code, 0, "{format}: {stdout}");
+        }
+        let first = fs::read(root.join(&a)).unwrap();
+        let second = fs::read(root.join(&b)).unwrap();
+        // R4：同输入两次运行字节相同
+        assert_eq!(first, second, "{format}: 两次导出必须逐字节相同");
+        // 产物不得内嵌时间戳/绝对路径（R4）
+        let text = String::from_utf8_lossy(&first);
+        assert!(!text.contains("/Users/"), "{format}: 产物不得含绝对路径");
+        assert!(!text.contains(root.to_str().unwrap()), "{format}: 产物不得含沙箱路径");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w11_default_out_paths_follow_the_format() {
+    let root = temp_root("w11-defaults");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    for (format, expected) in [
+        ("turtle", "out/model.ttl"),
+        ("ntriples", "out/model.nt"),
+        ("jsonschema", "out/model.schema.json"),
+    ] {
+        let (code, stdout, _) = run(&root, &["export", "--json", "--format", format, "model.onto"]);
+        assert_eq!(code, 0, "{format}: {stdout}");
+        assert_eq!(
+            envelope(&stdout)["data"]["path"], expected,
+            "{format} 的默认输出路径不对"
+        );
+        assert!(root.join(expected).exists(), "{format}: 默认路径必须真的出文件");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w11_jsonschema_output_is_valid_json_draft_2020_12() {
+    let root = temp_root("w11-jsonschema");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+    let (code, stdout, _) = run(
+        &root,
+        &["export", "--json", "--format", "jsonschema", "--out", "out/m.json", "model.onto"],
+    );
+    assert_eq!(code, 0, "{stdout}");
+
+    // 用 JSON 解析器判定（不是正则、不是字符串包含）
+    let doc: Value = serde_json::from_slice(&fs::read(root.join("out/m.json")).unwrap())
+        .expect("jsonschema 产物必须是合法 JSON");
+    assert_eq!(doc["$schema"], "https://json-schema.org/draft/2020-12/schema");
+    assert_eq!(doc["x-onto-format"], "jsonschema");
+    assert!(doc["$defs"].is_object(), "$defs 必须是对象");
+    assert!(!doc["$defs"].as_object().unwrap().is_empty(), "$defs 不得为空");
+    // 有损清单必须写进文档（R3：不静默丢）
+    assert!(
+        doc["x-onto-loss"].as_array().map(|a| !a.is_empty()).unwrap_or(false),
+        "x-onto-loss 必须非空（有损清单随产物交付）"
+    );
+    // anyOf 指向具体类型；非法写法 anyOf:[] 不得出现
+    if doc.get("anyOf").is_some() {
+        assert!(!doc["anyOf"].as_array().unwrap().is_empty(), "anyOf 不得为空数组（非法 schema）");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w11_unknown_and_missing_format_are_usage_errors() {
+    let root = temp_root("w11-usage");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    // 未知格式 = 用法错误 = 2（03 §2.3），不是 1，也不是静默退化成 jsonld
+    let (code, stdout, _) = run(&root, &["export", "--format", "bogus", "model.onto"]);
+    assert_eq!(code, 2, "未知 --format 必须是用法错误: {stdout}");
+    assert!(!root.join("out").exists(), "用法错误不得写产物");
+
+    // 缺 --format 同样是 2
+    let (code, _, _) = run(&root, &["export", "model.onto"]);
+    assert_eq!(code, 2, "缺 --format 必须是用法错误");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w11_out_escape_is_onto_sec_001_for_every_new_format() {
+    let root = temp_root("w11-sec");
+    copy_fixture(&root, "valid/pv.onto", "model.onto");
+
+    for format in ["turtle", "ntriples", "jsonschema"] {
+        let (code, stdout, _) = run(
+            &root,
+            &["export", "--json", "--format", format, "--out", "../escape.out", "model.onto"],
+        );
+        assert_eq!(code, 5, "{format}: 越界必须是 5（安全）: {stdout}");
+        assert!(
+            codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-SEC-001"),
+            "{format}: 越界必须报 ONTO-SEC-001: {stdout}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn w11_loss_diagnostics_are_not_swallowed_by_the_new_formats() {
+    // R3：有损项必须报 ONTO-LINT-008。默认显示级别是 error（03 §2.3 显示口径），
+    // 所以这里显式 `--level warning` —— 判的是「诊断存在」，不是「默认就打印」。
+    let root = temp_root("w11-loss");
+    copy_fixture(&root, "lint/13-export-loss.onto", "loss.onto");
+
+    for format in ["turtle", "ntriples", "jsonschema"] {
+        let (code, stdout, _) = run(
+            &root,
+            &["export", "--json", "--level", "warning", "--format", format, "loss.onto"],
+        );
+        assert_eq!(code, 0, "{format}: 有损是 warning，不改退出码: {stdout}");
+        assert!(
+            codes_of(&envelope(&stdout)).iter().any(|c| c == "ONTO-LINT-008"),
+            "{format}: 有损必须报 ONTO-LINT-008，不得静默丢: {stdout}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
 }
