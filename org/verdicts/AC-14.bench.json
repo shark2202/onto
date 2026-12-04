@@ -10,19 +10,19 @@
   "steps": [
     {
       "label": "AC-14/S2",
-      "wall_ms": 2937.3,
+      "wall_ms": 2692.3,
       "exit": 0,
       "cmd": "onto --root target/acceptance/ac-14 validate --json work/scale-10k50k.onto"
     },
     {
       "label": "AC-14/S3",
-      "wall_ms": 3390.8,
+      "wall_ms": 3295.5,
       "exit": 0,
       "cmd": "onto --root target/acceptance/ac-14 query Station -> Device -> Alarm --format json --limit 200000 --json work/scale-10k50k.onto"
     },
     {
       "label": "AC-14/S5",
-      "wall_ms": 180.0,
+      "wall_ms": 184.6,
       "exit": 0,
       "cmd": "onto --root target/acceptance/ac-14 render --view instance --out work/big.svg --json work/scale-2k5k.onto"
     }

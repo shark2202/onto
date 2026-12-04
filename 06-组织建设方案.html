@@ -642,6 +642,7 @@ jq -r .seq org/board.jsonl | sort -n | uniq -d   # 期望：无输出</code></pr
     <tr><td>P1 并行</td><td>@query / @lint / @render / @export-sql / @mcp / @packaging</td><td>查询+diff/三方合并、6 个 lint 码、五视图 SVG、SQL/SHACL、MCP 五工具、打包与基准（release 0.92 MiB、0 copyleft）</td><td>0</td><td>137 → 258</td></tr>
     <tr><td>P1 接线</td><td>@cli / @acceptance / @fixtures</td><td>CLI 接入 query/diff/merge/render/mcp/sql 导出；P1 九条 AC 判据；P1 样本</td><td>0</td><td><strong>首次全量 verdict：PASS=12 / FAIL=3 / NOT-RUN=2</strong></td></tr>
     <tr><td>P1 收口</td><td>@acceptance / @fixtures / @query / @mcp / @lint</td><td>路径对齐、conflict 补 <code>path</code>、MCP 非法输入、LINT-003/005 退役</td><td>0（<code>@cli</code> 一条断言已退役码的陈旧测试在 fan-in 变红，按裁决 19 重写）</td><td>258 → 276；verdict <strong>16/1/0</strong></td></tr>
+    <tr><td><strong>P1 门禁</strong></td><td>@acceptance / @lead 复核</td><td>AC-08/S4 改用数据库当裁判（撤回正则解析）；汇总文案按实际 AC 数拆分；<code>BENCH.md</code> 的 query/render 两组由 release 口径结案</td><td>1（<code>@cli</code> 陈旧测试断言已退役码）</td><td><strong>17 条全 PASS（P0 8 + P1 9），FAIL=0 / NOT-RUN=0，rc=0</strong></td></tr>
   </tbody>
 </table>
 
