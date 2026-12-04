@@ -54,8 +54,8 @@
 //! `rdf:parseType="Collection"` 落成 `rdf:first` / `rdf:rest` / `rdf:nil` 链 —— 与 Turtle 的
 //! `( … )` 是**同一份**三元组。这是 Protégé 写 `owl:intersectionOf` / `owl:unionOf` / `owl:oneOf`
 //! 的唯一写法；`owl:intersectionOf` / `owl:unionOf` / 数据侧的 `owl:oneOf` 因此都能读
-//! （类位置的 `owl:oneOf` 即 `ObjectOneOf` 不在 02 §19.2 的 16 个类表达式变体内，按 R3 报
-//! `ONTO-REF-001` 并点名）。
+//! （类位置的 `owl:oneOf` 即 `ObjectOneOf` 已在结构模型与 Functional Syntax 中支持——18 个类
+//! 表达式变体之一——但本模块的 RDF 映射尚未实现，按 R3 报 `ONTO-REF-001` 并点名）。
 //!
 //! **不支持**（报确定码并在 message 里点名缺的结构）：
 //! `rdf:parseType="Literal"`、`rdf:li` 容器简写、属性元素上的 `rdf:ID` 具体化简写、
@@ -2432,8 +2432,9 @@ Ontology(<urn:onto:ac25/ontology>
             read_rdfxml(collection_text, "coll-text.owl").expect_err("Collection 里的裸文本必须报错");
         assert_eq!(error[0].code, codes::PARSE_001, "诊断码：{:?}", error);
 
-        // (d) 类位置的 `owl:oneOf`（`ObjectOneOf`）不在 02 §19.2 的 16 个类表达式变体内 ——
-        //     必须报 REF_001 并**点名** ObjectOneOf，而不是静默丢成一个空类。
+        // (d) 类位置的 `owl:oneOf`（`ObjectOneOf`）已在 model + Functional Syntax 中支持，
+        //     但本模块的 RDF 映射尚未实现 —— 必须报 REF_001 并**点名** ObjectOneOf，
+        //     而不是静默丢成一个空类。
         let one_of = r##"<?xml version="1.0"?>
 <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
          xmlns:owl="http://www.w3.org/2002/07/owl#">

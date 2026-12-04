@@ -249,6 +249,9 @@ pub fn check_non_simple_property_restrictions(onto: &Ontology) -> Vec<Diagnostic
                 ClassExpression::ObjectExactCardinality { property, .. } => {
                     ("ObjectExactCardinality", property)
                 }
+                // OWL 2 DL §11.2：非简单属性也不得出现在 `ObjectHasSelf`（自反限制需要
+                // 简单性才能保持可判定）。
+                ClassExpression::ObjectHasSelf(property) => ("ObjectHasSelf", property),
                 _ => return,
             };
             let iri = property.iri();
@@ -258,7 +261,7 @@ pub fn check_non_simple_property_restrictions(onto: &Ontology) -> Vec<Diagnostic
             out.push(
                 Diagnostic::error(
                     codes::TYPE_001,
-                    format!("非简单属性 <{iri}> 不得用于 {feature}（OWL 2 DL 只允许简单属性出现在基数与全称限制里）"),
+                    format!("非简单属性 <{iri}> 不得用于 {feature}（OWL 2 DL 只允许简单属性出现在基数、全称限制与自反限制里）"),
                 )
                 .with_subject(iri)
                 .with_hint(
@@ -721,6 +724,7 @@ pub(crate) fn walk_axiom_class_expressions<'a>(
         AxiomKind::ObjectPropertyDomain(_, expr)
         | AxiomKind::ObjectPropertyRange(_, expr)
         | AxiomKind::DataPropertyDomain(_, expr) => walk_class_expression(expr, f),
+        AxiomKind::HasKey(expr, _, _) => walk_class_expression(expr, f),
         AxiomKind::ClassAssertion(expr, _) => walk_class_expression(expr, f),
         _ => {}
     }
@@ -732,6 +736,8 @@ fn walk_class_expression<'a>(expr: &'a ClassExpression, f: &mut dyn FnMut(&'a Cl
     match expr {
         ClassExpression::Atomic(_)
         | ClassExpression::ObjectHasValue(..)
+        | ClassExpression::ObjectOneOf(..)
+        | ClassExpression::ObjectHasSelf(..)
         | ClassExpression::DataSomeValuesFrom(..)
         | ClassExpression::DataAllValuesFrom(..)
         | ClassExpression::DataHasValue(..) => {}
@@ -808,6 +814,24 @@ fn walk_axiom_iris(axiom: &Axiom, f: &mut dyn FnMut(&str, bool)) {
             used(sub);
             used(sup);
         }
+        AxiomKind::EquivalentDataProperties(items) | AxiomKind::DisjointDataProperties(items) => {
+            for item in items {
+                used(item);
+            }
+        }
+        AxiomKind::DatatypeDefinition(datatype, range) => {
+            used(datatype);
+            walk_data_range_iris(range, &mut used);
+        }
+        AxiomKind::HasKey(class, object_properties, data_properties) => {
+            walk_class_expression_iris(class, &mut used);
+            for property in object_properties {
+                used(property.iri());
+            }
+            for property in data_properties {
+                used(property);
+            }
+        }
         AxiomKind::DataPropertyDomain(p, c) => {
             used(p);
             walk_class_expression_iris(c, &mut used);
@@ -825,6 +849,16 @@ fn walk_axiom_iris(axiom: &Axiom, f: &mut dyn FnMut(&str, bool)) {
             used(p.iri());
             used(subject);
             used(object);
+        }
+        AxiomKind::NegativeObjectPropertyAssertion(p, subject, object) => {
+            used(p.iri());
+            used(subject);
+            used(object);
+        }
+        AxiomKind::NegativeDataPropertyAssertion(p, subject, literal) => {
+            used(p);
+            used(subject);
+            walk_literal_iris(literal, &mut used);
         }
         AxiomKind::DataPropertyAssertion(p, subject, literal) => {
             used(p);
@@ -884,6 +918,12 @@ fn walk_class_expression_iris(expr: &ClassExpression, f: &mut dyn FnMut(&str)) {
             f(p.iri());
             f(individual);
         }
+        ClassExpression::ObjectOneOf(individuals) => {
+            for individual in individuals {
+                f(individual);
+            }
+        }
+        ClassExpression::ObjectHasSelf(p) => f(p.iri()),
         ClassExpression::DataSomeValuesFrom(p, range)
         | ClassExpression::DataAllValuesFrom(p, range) => {
             f(p);
@@ -1040,6 +1080,73 @@ mod tests {
             .message
             .contains("ObjectMinCardinality"));
         assert!(violation.diagnostic.hint.is_some(), "必须给改名/改结构的提示");
+    }
+
+    #[test]
+    fn transitive_property_in_object_has_self_reports_type_001() {
+        // 本轮新增的 `ObjectHasSelf`（`owl:hasSelf`）同样只允许简单属性（OWL 2 DL §11.2）：
+        // 传递属性 + 自反限制会破坏可判定性，必须红。
+        let model = onto(vec![
+            declare(P, EntityKind::ObjectProperty),
+            declare(A, EntityKind::Class),
+            AxiomKind::TransitiveObjectProperty(prop(P)),
+            AxiomKind::SubClassOf(
+                class(A),
+                ClassExpression::ObjectHasSelf(prop(P)),
+            ),
+        ]);
+
+        let report = check_report(&model);
+        assert_eq!(report.count(CheckKind::NonSimpleProperty), 1, "{report:?}");
+        let violation = &report.violations[0];
+        assert_eq!(violation.code(), "ONTO-TYPE-001");
+        assert_eq!(violation.subject(), Some(P));
+        assert!(
+            violation.diagnostic.message.contains("ObjectHasSelf"),
+            "必须点名是自反限制：{}",
+            violation.diagnostic.message
+        );
+    }
+
+    #[test]
+    fn simple_property_in_object_has_self_is_clean() {
+        let model = onto(vec![
+            declare(P, EntityKind::ObjectProperty),
+            declare(A, EntityKind::Class),
+            AxiomKind::SubClassOf(
+                class(A),
+                ClassExpression::ObjectHasSelf(prop(P)),
+            ),
+        ]);
+        assert!(
+            check_report(&model).is_clean(),
+            "简单属性 + hasSelf 是合法 OWL 2 DL"
+        );
+    }
+
+    #[test]
+    fn has_key_operands_are_all_walked_for_undeclared_iris() {
+        // `HasKey` 的三份操作数（类表达式 / 对象属性 / 数据属性）都必须进遍历：
+        // 漏掉任何一份，"未声明 IRI" 就会静默通过（R3）。
+        let dp = "http://e/dp";
+        let model = onto(vec![
+            declare(A, EntityKind::Class),
+            declare(P, EntityKind::ObjectProperty),
+            declare(dp, EntityKind::DataProperty),
+            AxiomKind::HasKey(
+                ClassExpression::ObjectIntersectionOf(vec![class(A), class(B)]),
+                vec![prop(P), prop(Q)],
+                vec![dp.to_string(), R.to_string()],
+            ),
+        ]);
+        let report = check_report(&model);
+        let subjects = report.subjects(CheckKind::UndeclaredIri);
+        assert!(subjects.contains(&B), "类表达式里的未声明 IRI 必须报：{subjects:?}");
+        assert!(subjects.contains(&Q), "对象属性列表里的未声明 IRI 必须报：{subjects:?}");
+        assert!(
+            subjects.contains(&R),
+            "数据属性列表里的未声明 IRI 必须报：{subjects:?}"
+        );
     }
 
     #[test]
