@@ -15,12 +15,17 @@
 //! `owl_check_diagnostics_are_the_library_set` 直接拿库的返回值逐条比 CLI 的 stdout：
 //! 谁在入口层私加一条检查，它就红。
 //!
-//! # 格式
+//! # 格式（三格式都在库里，入口只做分派）
 //!
-//! 03 §2.2 列了 `functional / rdfxml / turtle` 三个值。**只有 `functional` 是有实现的**：
-//! `crates/onto-owl/src/rdfxml.rs`、`turtle.rs` 在当前 main 上是 1 行空模块（RDF 侧属
-//! @owl-rdf 的 OWN）。所以本入口对这两个值**显式拒绝**（用法错误、退出码 2），
-//! 而不是读成空本体、也不是导出成半份产物——那两种都是 R3 禁止的静默丢。
+//! 03 §2.2 的三个值 `functional / rdfxml / turtle` **两端都已实现**
+//! （`onto_owl::syntax`、`onto_owl::turtle`、`onto_owl::rdfxml`）。入口层对格式的分派
+//! 只有两处：[`load_owl`]（按格式选读入函数）与 [`write_owl`]（按格式选写出函数）。
+//! **没有第三处** —— 多一个「按格式 if」就是 CLI 与 MCP 分叉的起点。
+//!
+//! RDF/XML 与 Turtle 的读入**不吃** [`ReadMode`]：RDF 图里没有「声明」这个概念
+//! （`Declaration(Class(<C>))` 就是一条 `rdf:type owl:Class` 三元组），未声明 IRI 的
+//! 闭世界判定仍在 `onto owl check`（02 §19.3）。入口层也不许再包一层自己的检查——
+//! 那会让 CLI 与 MCP 给出两个诊断集合（04 AC-30）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -35,6 +40,7 @@ use onto_owl::edit::{self, EditOp};
 use onto_owl::model::{Axiom, AxiomKind, ClassExpression, Entity, Ontology, PropertyExpression};
 use onto_owl::profile;
 use onto_owl::syntax;
+use onto_owl::{rdfxml, turtle};
 use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, OwlView, SubClassOf};
 
 use crate::args::Args;
@@ -48,11 +54,11 @@ pub const FORMATS: [&str; 3] = ["functional", "rdfxml", "turtle"];
 /// OWL 2 序列化格式（03 §2.2）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
-    /// W3C OWL 2 Functional Syntax（`.ofn`）。**唯一已实现**的一侧。
+    /// W3C OWL 2 Functional Syntax（`.ofn`）：`onto_owl::syntax`。
     Functional,
-    /// RDF/XML（`.owl` / `.rdfxml`）。库侧未实现（@owl-rdf）。
+    /// RDF/XML（`.owl` / `.rdfxml`）：`onto_owl::rdfxml`。
     Rdfxml,
-    /// Turtle（`.ttl`）。库侧未实现（@owl-rdf）。
+    /// Turtle（`.ttl`）：`onto_owl::turtle`。
     Turtle,
 }
 
@@ -88,25 +94,6 @@ impl Format {
             "ttl" | "turtle" => Some(Self::Turtle),
             _ => None,
         }
-    }
-}
-
-/// 未实现格式的**显式**拒绝消息（含归属与可用替代，不假装成功）。
-fn unavailable(format: Format, direction: &str) -> String {
-    format!(
-        "`--format {}` 的{direction}实现放在 crates/onto-owl/src/{}.rs（@owl-rdf 的 OWN），\
-         当前 main 上仍是 1 行空模块：入口层显式拒绝，不假装成功（R3 丢弃必报）。\
-         现可用：`--format functional`（OWL 2 规范语法，往返保真度最高）",
-        format.as_str(),
-        format.as_str()
-    )
-}
-
-/// 只有 Functional Syntax 两端都实现了。
-fn ensure_supported(format: Format, direction: &str) -> Result<(), String> {
-    match format {
-        Format::Functional => Ok(()),
-        other => Err(unavailable(other, direction)),
     }
 }
 
@@ -160,9 +147,9 @@ impl ReadMode {
     }
 }
 
-/// 读一个 Functional Syntax 文档的**原文**（`--add`/`--remove` 要沿用其中的 `Prefix(…)`）。
+/// 读一个 OWL 2 文档的**原文**（`owl edit` 的 `--add`/`--remove` 要沿用其中的 `Prefix(…)`）。
 ///
-/// 与 [`load_functional`] 分开只为拿到原文：解析仍全部交给库，入口层不预判语法。
+/// 与 [`load_owl`] 分开只为拿到原文：解析仍全部交给库，入口层不预判语法。
 fn read_document(sb: &Sandbox, rel: &str) -> Result<(String, String), LoadError> {
     let path = sb.input(rel).map_err(LoadError::Onto)?;
     let shown = sb.display(&path);
@@ -175,18 +162,52 @@ fn read_document(sb: &Sandbox, rel: &str) -> Result<(String, String), LoadError>
     Ok((text, shown))
 }
 
-/// 读一个 Functional Syntax 文档（`.ofn`）。
+/// 把**已读到的文本**按格式解析（[`load_owl`] 与 `owl edit` 共用同一处分派）。
 ///
-/// 入口层不拦、不改、不补声明：未声明 IRI 的处置由 [`ReadMode`] 决定。
-fn load_functional(
+/// 三个库函数的形状相同（`Result<Ontology, Vec<Diagnostic>>`），所以这里是**逐格式
+/// 一一对应**的调用，没有 fallback：某格式读不动就把它那**整份**诊断交回（R3），
+/// 不截断、不重排、不包一层自己的检查。
+fn parse_owl(
+    text: &str,
+    shown: &str,
+    format: Format,
+    mode: ReadMode,
+) -> Result<Ontology, Vec<Diagnostic>> {
+    match format {
+        Format::Functional => syntax::read_functional_with_options(text, shown, &mode.options()),
+        // RDF/XML 与 Turtle 没有「声明」概念，两个读入函数**不收** ReadOptions：
+        // 闭世界判定留在 `onto owl check`（02 §19.3、@owl-rdf 的交接口径）。
+        Format::Rdfxml => rdfxml::read_rdfxml(text, shown),
+        Format::Turtle => turtle::read_turtle(text, shown),
+    }
+}
+
+/// 按格式载入一个 OWL 2 文档。
+///
+/// 入口层不拦、不改、不补声明：Functional 侧未声明 IRI 的处置由 [`ReadMode`] 决定，
+/// RDF 侧的读不懂三元组由库报 `ONTO-REF-001`。
+fn load_owl(
     sb: &Sandbox,
     rel: &str,
+    format: Format,
     mode: ReadMode,
 ) -> Result<(Ontology, String), LoadError> {
     let (text, shown) = read_document(sb, rel)?;
-    match syntax::read_functional_with_options(&text, &shown, &mode.options()) {
+    match parse_owl(&text, &shown, format, mode) {
         Ok(onto) => Ok((onto, shown)),
         Err(diagnostics) => Err(LoadError::Diagnostics(diagnostics)),
+    }
+}
+
+/// 按格式写出一个 OWL 2 文档（[`load_owl`] 的对偶，同样是**唯一**的写出分派点）。
+///
+/// 写失败（空/相对 IRI、`datatype`+`language` 并存、n 元操作数不足、XML 1.0 控制字符…）
+/// 一律原样交回库的 `ONTO-EXPORT-001` / `ONTO-REF-001` 集合，不落地半份产物。
+fn write_owl(onto: &Ontology, format: Format) -> Result<String, Vec<Diagnostic>> {
+    match format {
+        Format::Functional => syntax::write_functional_string(onto),
+        Format::Rdfxml => rdfxml::write_rdfxml_string(onto),
+        Format::Turtle => turtle::write_turtle_string(onto),
     }
 }
 
@@ -247,11 +268,12 @@ fn counts_of(onto: &Ontology) -> Value {
     serde_json::to_value(onto.summary()).unwrap_or_else(|_| json!({}))
 }
 
-/// `owl import`：读入 OWL 2 本体，报计数；`--out` 时落一份**规范化** Functional Syntax。
+/// `owl import`：读入 OWL 2 本体，报计数；`--out` 时落一份**规范化**序列化。
 ///
-/// 「规范化」= 库的 `read_functional` 读出即 `canonicalize()`（公理按
-/// `(类型, 主语, 谓词, 对象)` 排序），因此 `import --out a.ofn` 的产物与输入顺序无关，
-/// 也是 `owl export --format functional` 的输入形态。
+/// 「规范化」= 库的读入函数读出即 `canonicalize()`（公理按
+/// `(类型, 主语, 谓词, 对象)` 排序），因此 `import --out X` 的产物与输入顺序无关，
+/// 也是 `owl export` 的输入形态。`--out` 的格式按**目标路径扩展名**判定（03 §2.2），
+/// 认不出时落 Functional Syntax（`.ofn` 是规范形式）。
 fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     let Some(rel) = args.positionals.get(1) else {
         return crate::usage(
@@ -262,10 +284,7 @@ fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(format) => format,
         Err(message) => return crate::usage(&message),
     };
-    if let Err(message) = ensure_supported(format, "读入") {
-        return crate::usage(&message);
-    }
-    let (onto, shown) = match load_functional(sb, rel, ReadMode::ClosedWorld) {
+    let (onto, shown) = match load_owl(sb, rel, format, ReadMode::ClosedWorld) {
         Ok(pair) => pair,
         Err(error) => return emit_load_error(out, error, args.has("strict")),
     };
@@ -285,7 +304,8 @@ fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             Err(error) => return crate::fail(out, error),
         };
         // 写失败（空/相对 IRI 等）由库报 EXPORT-001：一条不丢地交回信封，不落地半份产物。
-        let text = match syntax::write_functional_string(&onto) {
+        let out_format = Format::from_path(out_rel).unwrap_or(Format::Functional);
+        let text = match write_owl(&onto, out_format) {
             Ok(text) => text,
             Err(diagnostics) => {
                 return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
@@ -296,6 +316,7 @@ fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             return crate::fail(out, error);
         }
         data["path"] = json!(sb.display(&target));
+        data["out_format"] = json!(out_format.as_str());
         data["bytes"] = json!(bytes.len());
         data["hash"] = json!(content_hash(&bytes));
     }
@@ -303,9 +324,9 @@ fn cmd_import(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     crate::finish(out, Some(data), Vec::new())
 }
 
-/// `owl export`：把一个 OWL 2 文档写成目标格式（`--format functional`）。
+/// `owl export`：把一个 OWL 2 文档写成目标格式（`--format functional|rdfxml|turtle`）。
 ///
-/// 源格式按扩展名判定；`rdfxml`/`turtle` 作为**源**也需要 RDF 侧读入，故同样显式拒绝。
+/// 两侧都可能跨格式：**源**格式按扩展名判定，**目标**格式取 `--format`（03 §2.2）。
 fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     let Some(text) = args.opt("format") else {
         return crate::usage(&format!(
@@ -322,22 +343,16 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             ))
         }
     };
-    if let Err(message) = ensure_supported(target_format, "写出") {
-        return crate::usage(&message);
-    }
     let Some(rel) = args.positionals.get(1) else {
         return crate::usage(
             "owl export 需要一个 OWL 2 源文件：onto owl export --format functional <file.ofn> [--out <path>]",
         );
     };
-    // 源侧也要能读：扩展名是 .owl/.ttl 就走 RDF 读入（未实现）⇒ 显式拒绝，
-    // 不把 RDF/XML 当 Functional Syntax 硬解（那会得到一串无意义的 PARSE-001）。
-    if let Some(source_format) = Format::from_path(rel) {
-        if let Err(message) = ensure_supported(source_format, "读入") {
-            return crate::usage(&message);
-        }
-    }
-    let (onto, shown) = match load_functional(sb, rel, ReadMode::ClosedWorld) {
+    // 源侧格式：`--format` 是**目标**格式，源格式只能按扩展名判（03 §2.2）。
+    // 认不出的扩展名沿用 functional 读入：猜 RDF 侧只会得到一串 PARSE-001（显式诊断、
+    // 不是静默丢），而「按 Functional 读」是唯一不会把两个 RDF 语法互相误认的选择。
+    let source_format = Format::from_path(rel).unwrap_or(Format::Functional);
+    let (onto, shown) = match load_owl(sb, rel, source_format, ReadMode::ClosedWorld) {
         Ok(pair) => pair,
         Err(error) => return emit_load_error(out, error, args.has("strict")),
     };
@@ -349,7 +364,7 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(path) => path,
         Err(error) => return crate::fail(out, error),
     };
-    let text = match syntax::write_functional_string(&onto) {
+    let text = match write_owl(&onto, target_format) {
         Ok(text) => text,
         Err(diagnostics) => {
             return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
@@ -394,10 +409,7 @@ fn cmd_check(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(format) => format,
         Err(message) => return crate::usage(&message),
     };
-    if let Err(message) = ensure_supported(format, "读入") {
-        return crate::usage(&message);
-    }
-    let (onto, shown) = match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+    let (onto, shown) = match load_owl(sb, rel, format, ReadMode::DeferUndeclared) {
         Ok(pair) => pair,
         Err(error) => return emit_load_error(out, error, args.has("strict")),
     };
@@ -439,10 +451,7 @@ fn cmd_profile(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(format) => format,
         Err(message) => return crate::usage(&message),
     };
-    if let Err(message) = ensure_supported(format, "读入") {
-        return crate::usage(&message);
-    }
-    let (onto, shown) = match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+    let (onto, shown) = match load_owl(sb, rel, format, ReadMode::DeferUndeclared) {
         Ok(pair) => pair,
         Err(error) => return emit_load_error(out, error, args.has("strict")),
     };
@@ -490,10 +499,7 @@ fn cmd_render(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(format) => format,
         Err(message) => return crate::usage(&message),
     };
-    if let Err(message) = ensure_supported(format, "读入") {
-        return crate::usage(&message);
-    }
-    let (onto, shown) = match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+    let (onto, shown) = match load_owl(sb, rel, format, ReadMode::DeferUndeclared) {
         Ok(pair) => pair,
         Err(error) => return emit_load_error(out, error, args.has("strict")),
     };
@@ -590,9 +596,6 @@ fn cmd_edit(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(format) => format,
         Err(message) => return crate::usage(&message),
     };
-    if let Err(message) = ensure_supported(format, "读入") {
-        return crate::usage(&message);
-    }
     let adds = args.opt_all("add");
     let removes = args.opt_all("remove");
     let renames = args.opt_pairs("rename");
@@ -608,19 +611,22 @@ fn cmd_edit(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(pair) => pair,
         Err(error) => return emit_load_error(out, error, args.has("strict")),
     };
-    let mut onto = match syntax::read_functional_with_options(
-        &text,
-        &shown,
-        &ReadMode::DeferUndeclared.options(),
-    ) {
+    let mut onto = match parse_owl(&text, &shown, format, ReadMode::DeferUndeclared) {
         Ok(onto) => onto,
         Err(diagnostics) => {
             return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
         }
     };
-    // `--add`/`--remove` 的公理文本可以沿用**基文档里的**前缀声明；解析仍全交给库，
-    // 入口层只把声明原样搬过去（不自己展开 IRI、不自己切语法）。
-    let prefixes = prefix_declarations(&text);
+    // `--add`/`--remove` 的公理文本**一律按 Functional Syntax** 解析（03 §2.2 的编辑面），
+    // 所以只搬 Functional 基文档里的 `Prefix(...)`；解析仍全交给库，入口层只把声明原样
+    // 搬过去（不自己展开 IRI、不自己切语法）。RDF/XML 与 Turtle 源没有 `Prefix(...)` 声明
+    // ⇒ 那两种源下 `--add`/`--remove` 必须写**全 IRI**，写缩写会得到库的
+    // `ONTO-PARSE-001`「前缀未声明」（显式报错，不静默猜绑定）。
+    let prefixes = if format == Format::Functional {
+        prefix_declarations(&text)
+    } else {
+        Vec::new()
+    };
 
     let mut ops: Vec<EditOp> = Vec::with_capacity(adds.len() + removes.len() + renames.len());
     for (index, source) in adds.iter().enumerate() {
@@ -677,7 +683,8 @@ fn cmd_edit(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         if let Err(error) = tx::record_document(sb, tx_id, &sb.display(&target)) {
             return crate::fail(out, error);
         }
-        let text = match syntax::write_functional_string(&onto) {
+        // 回写的格式与**源**格式一致（就地编辑同一份文档，不悄悄换语法）。
+        let text = match write_owl(&onto, format) {
             Ok(text) => text,
             Err(diagnostics) => {
                 return crate::finish(out, None, escalate(diagnostics, args.has("strict")))
@@ -709,13 +716,14 @@ fn cmd_diff(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             "owl diff 需要两个 OWL 2 文档：onto owl diff <base.ofn> <ours.ofn> [--json] [--summary]",
         );
     };
+    // 两侧格式**各自**判定（可以一边 `.ofn` 一边 `.ttl`；`--format` 给了就强制两侧都用它）。
+    // 用法错误在**任何一侧读入之前**先判完：否则第一侧已经读出错来，第二侧的用法错
+    // 会把那些诊断顶掉（R3：诊断不许丢）。
+    let mut formats: Vec<Format> = Vec::with_capacity(2);
     for rel in [base_rel, ours_rel] {
-        let format = match resolve_format(args, rel) {
-            Ok(format) => format,
+        match resolve_format(args, rel) {
+            Ok(format) => formats.push(format),
             Err(message) => return crate::usage(&message),
-        };
-        if let Err(message) = ensure_supported(format, "读入") {
-            return crate::usage(&message);
         }
     }
 
@@ -723,8 +731,8 @@ fn cmd_diff(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     // 读不动的诊断**两侧合并**（base 在前），不只报第一条（R3）。
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
     let mut loaded: Vec<Option<(Ontology, String)>> = Vec::with_capacity(2);
-    for rel in [base_rel, ours_rel] {
-        match load_functional(sb, rel, ReadMode::DeferUndeclared) {
+    for (rel, format) in [base_rel, ours_rel].into_iter().zip(formats) {
+        match load_owl(sb, rel, format, ReadMode::DeferUndeclared) {
             Ok(pair) => loaded.push(Some(pair)),
             Err(LoadError::Onto(error)) => return crate::fail(out, error),
             Err(LoadError::Diagnostics(items)) => {
@@ -1031,12 +1039,33 @@ mod tests {
         assert_eq!(Format::from_path("m"), None);
     }
 
+    /// 三种格式各一次往返：`write_owl` → `parse_owl` 必须回到**逐字段相同**的模型。
+    ///
+    /// 这是 AC-25「三种序列化语义等价」在**入口层**的判据：入口只做分派，所以任何一侧
+    /// 接错（例如 Turtle 走成 rdfxml、写出还写死 functional）在这里立刻红 —— 而且红在
+    /// 「模型不相等」，不是红在「文件不在」，比只看退出码硬一条。
     #[test]
-    fn only_functional_is_supported_and_others_name_their_owner() {
-        assert!(ensure_supported(Format::Functional, "读入").is_ok());
-        let message = ensure_supported(Format::Rdfxml, "读入").unwrap_err();
-        assert!(message.contains("rdfxml.rs"));
-        assert!(message.contains("--format functional"));
+    fn all_three_formats_round_trip_through_the_entry_dispatch() {
+        let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
+        for format in [Format::Functional, Format::Rdfxml, Format::Turtle] {
+            let text = write_owl(&onto, format)
+                .unwrap_or_else(|d| panic!("{} 写不出: {d:?}", format.as_str()));
+            assert!(!text.trim().is_empty(), "{} 产物为空", format.as_str());
+            let back = parse_owl(&text, "m", format, ReadMode::DeferUndeclared)
+                .unwrap_or_else(|d| panic!("{} 读不回: {d:?}", format.as_str()));
+            assert_eq!(back, onto, "{} 往返后模型必须逐字段相同", format.as_str());
+        }
+    }
+
+    /// R4 确定性：同一模型两次写出**逐字节相同**（三格式各一条）。
+    #[test]
+    fn writing_each_format_twice_is_byte_identical() {
+        let onto = syntax::read_functional(DOC, "t.ofn").expect("样例应可读");
+        for format in [Format::Functional, Format::Rdfxml, Format::Turtle] {
+            let first = write_owl(&onto, format).expect("可写出");
+            let second = write_owl(&onto, format).expect("可写出");
+            assert_eq!(first, second, "{} 两次写出必须逐字节相同", format.as_str());
+        }
     }
 
     const DOC: &str = r#"Prefix(:=<http://e/>)
