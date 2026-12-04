@@ -6,8 +6,8 @@
 //!
 //! | 工具 | 唯一依赖的库函数 |
 //! |---|---|
-//! | `owl_import` | `onto_owl::syntax::read_functional_with_options` |
-//! | `owl_export` | 上面 + `onto_owl::syntax::write_functional_string` |
+//! | `owl_import` | `onto_owl::{syntax,rdfxml,turtle,owlxml}` 的 `read_*`（按 `format` 分派） |
+//! | `owl_export` | 同上 + 对应 `write_*_string` |
 //! | `owl_check` | `onto_owl::check::check_report` |
 //! | `owl_profile` | `onto_owl::profile::profile` |
 //! | `owl_render` | `onto_render::owl_views::render` |
@@ -34,11 +34,29 @@
 //!   「5 类结构违规在同一份样本上一次性给出」也就不可能。放宽读入后由
 //!   `check_undeclared_iris` 报**同一个码**（`ONTO-REF-001`）：码不变，来源更准。
 //!
-//! ## 支持面（如实）
+//! ## 支持面：与 CLI 同一格式集合（04 AC-30 的**能力面**同源）
 //!
-//! 序列化格式只接 `functional`：`rdfxml` / `turtle` 的实现属 `@owl-rdf` 的 brief #295，
-//! 尚未合入。本模块**显式拒绝**另外两种（`ONTO-MCP-001` + hint），不静默换成别的格式
-//! （R4「丢弃必报」的反面：能力缺失也必须报，不许假装成功）。
+//! [`OWL_FORMATS`] 是 03 §2.2 的四个取值 `functional / rdfxml / turtle / owlxml`，
+//! 与 `onto owl export --help` 认的集合**逐项相同**（CLI 侧是 `onto_cli::owl::FORMATS`）。
+//! 两份实现各自分派到**同一组** `onto_owl` 库函数：
+//!
+//! | 格式 | 读入 | 写出 | 默认扩展名 |
+//! |---|---|---|---|
+//! | `functional` | `syntax::read_functional_with_options` | `syntax::write_functional_string` | `.ofn` |
+//! | `rdfxml` | `rdfxml::read_rdfxml` | `rdfxml::write_rdfxml_string` | `.owl` |
+//! | `turtle` | `turtle::read_turtle` | `turtle::write_turtle_string` | `.ttl` |
+//! | `owlxml` | `owlxml::read_owlxml` | `owlxml::write_owlxml_string` | `.owx` |
+//!
+//! **分派只有两处**（[`read_ontology_in`] 与 [`write_ontology_string`]），一处一个 `match`：
+//! 多一个「按格式 if」就是 CLI 与 MCP 分叉的起点。
+//!
+//! 未知格式报 **`ONTO-MCP-001` 并列出可用格式**，**不静默回退**到 `functional`
+//! （回退会让调用方以为成功了：一份 RDF/XML 被当 Functional 解析，得到的是
+//! 一堆 `PARSE-001` 而不是「格式不认识」）。
+//!
+//! `rdfxml` / `turtle` / `owlxml` 的读入**不吃** `require_declared`：RDF 图与 OWL/XML
+//! 结构里没有「声明」这个概念，未声明 IRI 的闭世界判定仍在 `owl_check`（02 §19.3）。
+//! 入口层不补检查——补了就是两个诊断集合（04 AC-30）。
 
 use std::fs;
 
@@ -52,14 +70,71 @@ use onto_owl::edit::{self, EditOp};
 use onto_owl::model::{Axiom, AxiomKind, Entity, Ontology};
 use onto_owl::profile;
 use onto_owl::syntax::{self, ReadOptions};
+use onto_owl::{owlxml, rdfxml, turtle};
 use onto_render::owl_views::{self, OwlProperty, OwlPropertyKind, OwlSignature, OwlView};
 
 use crate::sandbox::Sandbox;
 use crate::session::{Params, MAX_EXPORT_BYTES, MAX_INPUT_BYTES};
 use crate::sha256;
 
-/// 本版本 MCP 侧支持的 OWL 序列化格式（`rdfxml`/`turtle` 待 `@owl-rdf` #295 合入）。
-pub const OWL_FORMATS: [&str; 1] = ["functional"];
+/// MCP 侧支持的 OWL 序列化格式（03 §2.2，顺序即提示串顺序、与 `onto_cli::owl::FORMATS` 相同）。
+///
+/// 判据（04 AC-30 能力面）：这个数组的集合必须与 `onto owl export --help` 认的集合相等。
+/// 只增不改名——改一个名字就是两个入口的能力面分叉。
+pub const OWL_FORMATS: [&str; 4] = ["functional", "rdfxml", "turtle", "owlxml"];
+
+/// OWL 2 序列化格式（03 §2.2）。
+///
+/// 存在这个枚举的唯一理由：让「按格式分派」是**穷尽 `match`**（库加格式则这里编译不过），
+/// 而不是一个可以漏分支的 `if`。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwlFormat {
+    /// W3C OWL 2 Functional Syntax（`.ofn`）：`onto_owl::syntax`。
+    Functional,
+    /// RDF/XML（`.owl`）：`onto_owl::rdfxml`。
+    RdfXml,
+    /// Turtle（`.ttl`）：`onto_owl::turtle`。
+    Turtle,
+    /// OWL/XML（`.owx`）：`onto_owl::owlxml`——OWL 2 结构规范的 1:1 XML 编码。
+    OwlXml,
+}
+
+impl OwlFormat {
+    /// 解析 `format` 参数：**只认 [`OWL_FORMATS`] 里的四个规范名**（大小写不敏感）。
+    ///
+    /// 刻意不吃别名（CLI 的 `--format` 吃 `owx` / `ttl` 等）：诊断里列的是规范名，
+    /// 若这里再接受规范名之外的写法，「接受集」就比「列出集」大 —— 那是 R3
+    /// （未知输入必须报码并列出可用项）的反面。
+    pub fn parse(text: &str) -> Option<Self> {
+        match text.trim().to_ascii_lowercase().as_str() {
+            "functional" => Some(Self::Functional),
+            "rdfxml" => Some(Self::RdfXml),
+            "turtle" => Some(Self::Turtle),
+            "owlxml" => Some(Self::OwlXml),
+            _ => None,
+        }
+    }
+
+    /// 规范名（回给调用方的 `data.format`）。
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Functional => "functional",
+            Self::RdfXml => "rdfxml",
+            Self::Turtle => "turtle",
+            Self::OwlXml => "owlxml",
+        }
+    }
+
+    /// `out` 省略时的默认扩展名（与 `onto export` 的 `out/model.<ext>` 惯例一致）。
+    pub fn extension(self) -> &'static str {
+        match self {
+            Self::Functional => "ofn",
+            Self::RdfXml => "owl",
+            Self::Turtle => "ttl",
+            Self::OwlXml => "owx",
+        }
+    }
+}
 
 /// 视图取值域（03 §2.2 `owl render --view`）。
 pub const OWL_VIEWS: [&str; 2] = ["class-hierarchy", "property-matrix"];
@@ -78,19 +153,26 @@ pub fn import(sandbox: &Sandbox, args: &Value) -> Envelope {
         Ok(value) => value,
         Err(diagnostic) => return Envelope::error(diagnostic),
     };
-    let format = match params.string("format") {
-        Ok(value) => value.unwrap_or_else(|| OWL_FORMATS[0].to_string()),
+    let format_name = match params.string("format") {
+        Ok(value) => value,
         Err(diagnostic) => return Envelope::error(diagnostic),
     };
     if let Err(diagnostic) = params.reject_unknown(&["path", "format"]) {
         return Envelope::error(diagnostic);
     }
-    if let Err(diagnostic) = check_format("owl_import", &format) {
-        return Envelope::error(diagnostic);
-    }
+    // `format` 是**源**格式（03 §2.2 `owl import`）：给了就认给的，没给按扩展名判
+    // （与 CLI 的 `resolve_format` 同口径的宽松版：认不出的扩展名按 functional 读，
+    // 读不动时库会一条不漏地报 PARSE/REF，不是静默丢）。
+    let format = match format_name {
+        Some(name) => match check_format("owl_import", &name) {
+            Ok(format) => format,
+            Err(diagnostic) => return Envelope::error(diagnostic),
+        },
+        None => infer_format(&path),
+    };
 
-    let (ontology, shown) = match read_ontology(sandbox, &path, true) {
-        Ok(pair) => pair,
+    let (ontology, shown) = match read_ontology_in(sandbox, &path, format, true) {
+        Ok((ontology, shown, _)) => (ontology, shown),
         Err(envelope) => return envelope,
     };
     let mut data = match serde_json::to_value(ontology.summary()) {
@@ -99,7 +181,7 @@ pub fn import(sandbox: &Sandbox, args: &Value) -> Envelope {
     };
     if let Some(object) = data.as_object_mut() {
         object.insert("path".to_string(), json!(shown));
-        object.insert("format".to_string(), json!(format));
+        object.insert("format".to_string(), json!(format.as_str()));
         object.insert("iri".to_string(), json!(ontology.iri));
         object.insert("version_iri".to_string(), json!(ontology.version_iri));
     }
@@ -123,8 +205,8 @@ pub fn export(sandbox: &Sandbox, args: &Value) -> Envelope {
         Ok(value) => value,
         Err(diagnostic) => return Envelope::error(diagnostic),
     };
-    let format = match params.string("format") {
-        Ok(value) => value.unwrap_or_else(|| OWL_FORMATS[0].to_string()),
+    let format_name = match params.string("format") {
+        Ok(value) => value,
         Err(diagnostic) => return Envelope::error(diagnostic),
     };
     let out = match params.string("out") {
@@ -134,15 +216,23 @@ pub fn export(sandbox: &Sandbox, args: &Value) -> Envelope {
     if let Err(diagnostic) = params.reject_unknown(&["path", "format", "out"]) {
         return Envelope::error(diagnostic);
     }
-    if let Err(diagnostic) = check_format("owl_export", &format) {
-        return Envelope::error(diagnostic);
-    }
+    // `format` 是**目标**格式（03 §2.2 `owl export`：源格式按扩展名判，目标格式取 `format`）。
+    // 这同时是能力面同源的前提：`{"path": "m.ofn", "format": "rdfxml"}` 就是 CLI 的
+    // `onto owl export --format rdfxml m.ofn`，两个入口调的是同一个 `write_rdfxml_string`。
+    let format = match format_name {
+        Some(name) => match check_format("owl_export", &name) {
+            Ok(format) => format,
+            Err(diagnostic) => return Envelope::error(diagnostic),
+        },
+        // 省略 = functional（本工具从第一版起就是这个默认，不在这里改口径）。
+        None => OwlFormat::Functional,
+    };
 
-    let (ontology, shown) = match read_ontology(sandbox, &path, true) {
-        Ok(pair) => pair,
+    let (ontology, shown) = match read_ontology_in(sandbox, &path, infer_format(&path), true) {
+        Ok((ontology, shown, _)) => (ontology, shown),
         Err(envelope) => return envelope,
     };
-    let text = match syntax::write_functional_string(&ontology) {
+    let text = match write_ontology_string(&ontology, format) {
         Ok(text) => text,
         Err(diagnostics) => return Envelope::failure(diagnostics),
     };
@@ -156,7 +246,7 @@ pub fn export(sandbox: &Sandbox, args: &Value) -> Envelope {
             .with_hint("拆分本体后分次导出"),
         );
     }
-    let out_rel = out.unwrap_or_else(|| format!("out/model.{}", extension(&format)));
+    let out_rel = out.unwrap_or_else(|| format!("out/model.{}", format.extension()));
     let target = match sandbox.output(&out_rel) {
         Ok(path) => path,
         Err(error) => return Envelope::error(error.into_diagnostic()),
@@ -166,7 +256,7 @@ pub fn export(sandbox: &Sandbox, args: &Value) -> Envelope {
     }
     Envelope::success(Some(json!({
         "path": shown,
-        "format": format,
+        "format": format.as_str(),
         // 03 §1.2：输出里不出现绝对路径。
         "out": sandbox.display(&target),
         "bytes": bytes.len(),
@@ -901,12 +991,34 @@ fn read_ontology(
         .map(|(ontology, shown, _)| (ontology, shown))
 }
 
-/// 同 [`read_ontology`]，但把源文本一并返回（`owl_edit` 要把它里的 `Prefix(…)` 带给解析器）。
-fn read_ontology_text(
+/// 按**格式**读入（`owl_import` / `owl_export` 的唯一入口）。
+///
+/// 四种格式各调 `onto_owl` 的对应 `read_*`；入口层不解析任何语法（04 AC-30）。
+fn read_ontology_in(
     sandbox: &Sandbox,
     rel: &str,
+    format: OwlFormat,
     require_declared: bool,
 ) -> Result<(Ontology, String, String), Envelope> {
+    if format == OwlFormat::Functional {
+        // `require_declared` 只对 Functional 有意义（另外三种是图/结构编码，没有「声明」）。
+        return read_ontology_text(sandbox, rel, require_declared);
+    }
+    let (text, shown) = read_source(sandbox, rel)?;
+    let parsed = match format {
+        OwlFormat::RdfXml => rdfxml::read_rdfxml(&text, &shown),
+        OwlFormat::Turtle => turtle::read_turtle(&text, &shown),
+        OwlFormat::OwlXml => owlxml::read_owlxml(&text, &shown),
+        OwlFormat::Functional => unreachable!("上面已提前返回"),
+    };
+    match parsed {
+        Ok(ontology) => Ok((ontology, shown, text)),
+        Err(diagnostics) => Err(Envelope::failure(diagnostics)),
+    }
+}
+
+/// 读源文件（沙箱 + 大小上限 + UTF-8），返回 `(文本, 相对 --root 的显示路径)`。
+fn read_source(sandbox: &Sandbox, rel: &str) -> Result<(String, String), Envelope> {
     let path = sandbox
         .input(rel)
         .map_err(|error| Envelope::error(error.into_diagnostic()))?;
@@ -930,10 +1042,20 @@ fn read_ontology_text(
     let text = String::from_utf8(bytes).map_err(|_| {
         Envelope::error(
             OntoError::io(format!("读文件 {shown} 失败: 不是合法 UTF-8"))
-                .with_hint("OWL 2 Functional Syntax 必须是 UTF-8 文本")
+                .with_hint("OWL 2 文档必须是 UTF-8 文本；路径相对 --root 解析")
                 .into_diagnostic(),
         )
     })?;
+    Ok((text, shown))
+}
+
+/// 同 [`read_ontology`]，但把源文本一并返回（`owl_edit` 要把它里的 `Prefix(…)` 带给解析器）。
+fn read_ontology_text(
+    sandbox: &Sandbox,
+    rel: &str,
+    require_declared: bool,
+) -> Result<(Ontology, String, String), Envelope> {
+    let (text, shown) = read_source(sandbox, rel)?;
     let options = ReadOptions { require_declared };
     match syntax::read_functional_with_options(&text, &shown, &options) {
         Ok(ontology) => Ok((ontology, shown, text)),
@@ -941,29 +1063,52 @@ fn read_ontology_text(
     }
 }
 
-/// 本版本只支持 `functional`；别的格式**显式拒绝**（能力缺失也要报）。
-fn check_format(tool: &str, format: &str) -> Result<(), Diagnostic> {
-    if OWL_FORMATS.contains(&format) {
-        return Ok(());
+/// 按格式写出（`owl_export` 的唯一出口）。失败时**不产生半份产物**（各库函数已保证）。
+fn write_ontology_string(
+    ontology: &Ontology,
+    format: OwlFormat,
+) -> Result<String, Vec<Diagnostic>> {
+    match format {
+        OwlFormat::Functional => syntax::write_functional_string(ontology),
+        OwlFormat::RdfXml => rdfxml::write_rdfxml_string(ontology),
+        OwlFormat::Turtle => turtle::write_turtle_string(ontology),
+        OwlFormat::OwlXml => owlxml::write_owlxml_string(ontology),
     }
-    Err(
-        Diagnostic::error(
+}
+
+/// 格式白名单：**未知格式报 `ONTO-MCP-001` 并列出可用格式**，不回退到 `functional`。
+///
+/// 回退是最坏的静默失败：调用方给了 `rdfxml`，拿到 0 字节错误的 `PARSE-001` 洪流
+/// 或（更糟）一个「成功」的 Functional 产物，而它以为自己拿到了 RDF/XML。
+fn check_format(tool: &str, format: &str) -> Result<OwlFormat, Diagnostic> {
+    match OwlFormat::parse(format) {
+        Some(parsed) => Ok(parsed),
+        None => Err(Diagnostic::error(
             codes::MCP_001,
             format!(
-                "本版本 MCP `{tool}` 只支持 `{}`，收到 `{format}`",
+                "`{tool}` 不认识 format `{format}`；可用格式：{}",
                 OWL_FORMATS.join(" / ")
             ),
         )
-        .with_hint("rdfxml / turtle 由 @owl-rdf 的 brief #295 落地后接入；现在拒绝而不是换格式写"),
-    )
+        .with_subject(format.to_string())
+        .with_hint(r#"`{"format": "rdfxml"}`；省略 `format` 等价于 `functional`"#)),
+    }
 }
 
-/// 格式 → 默认扩展名（与 `onto export` 的 `out/model.<ext>` 惯例一致）。
-fn extension(format: &str) -> &'static str {
-    match format {
-        "rdfxml" => "owl",
-        "turtle" => "ttl",
-        _ => "ofn",
+/// 按路径扩展名判格式（03 §2.2；与 `onto_cli::owl::Format::from_path` 同一张表）。
+///
+/// 认不出的扩展名/无扩展名 ⇒ `Functional`：这是唯一不会把两个 RDF 语法互相误认的选择
+/// （猜 RDF 侧只会得到一串 `PARSE-001`）。CLI 的 `owl export` 源侧用的是同一条兜底。
+fn infer_format(rel: &str) -> OwlFormat {
+    let name = rel.rsplit(['/', '\\']).next().unwrap_or(rel);
+    let ext = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext.to_ascii_lowercase());
+    match ext.as_deref() {
+        Some("owl") | Some("rdfxml") | Some("rdf") | Some("xml") => OwlFormat::RdfXml,
+        Some("ttl") | Some("turtle") => OwlFormat::Turtle,
+        Some("owx") | Some("owlxml") => OwlFormat::OwlXml,
+        _ => OwlFormat::Functional,
     }
 }
 
@@ -980,12 +1125,43 @@ mod tests {
     use super::*;
 
     #[test]
-    fn 只支持_functional_且别的格式显式拒绝() {
-        assert!(check_format("owl_import", "functional").is_ok());
-        for format in ["rdfxml", "turtle", "jsonld", ""] {
+    fn 四种格式都放行且分派到库函数() {
+        for name in OWL_FORMATS {
+            let parsed = check_format("owl_import", name).expect(name);
+            assert_eq!(parsed.as_str(), name, "规范名必须回环");
+            assert_eq!(OwlFormat::parse(name), Some(parsed));
+        }
+        // 四个规范名恰好四条（集合相等，不是 ≥4）
+        assert_eq!(OWL_FORMATS.len(), 4);
+        assert_eq!(
+            OwlFormat::parse("FUNCTIONAL"),
+            Some(OwlFormat::Functional),
+            "大小写不敏感"
+        );
+        assert_eq!(
+            OwlFormat::parse(" turtle "),
+            Some(OwlFormat::Turtle),
+            "两端空白不影响（与 CLI 的 parse 同口径）"
+        );
+    }
+
+    #[test]
+    fn 未知格式报_mcp_001_并列出四种可用格式且不回退() {
+        for format in ["jsonld", "n3", "owx", "ttl", "owl", "", "function", "turtle2"] {
             let diagnostic = check_format("owl_import", format).unwrap_err();
             assert_eq!(diagnostic.code, codes::MCP_001, "{format}");
-            assert!(diagnostic.hint.is_some(), "拒绝必须给下一步：{format}");
+            let message = &diagnostic.message;
+            for name in OWL_FORMATS {
+                assert!(message.contains(name), "必须列出 `{name}`：{message}");
+            }
+            assert!(
+                diagnostic.hint.is_some(),
+                "拒绝必须给下一步：{format}"
+            );
+            assert!(
+                OwlFormat::parse(format).is_none(),
+                "未在 OWL_FORMATS 里的写法不得被当成格式：{format}"
+            );
         }
     }
 
@@ -995,14 +1171,40 @@ mod tests {
             assert!(OwlView::parse(name).is_some(), "{name} 必须可解析");
         }
         assert!(OwlView::parse("schema").is_none(), "内核 View 名不得混进 OWL 视图");
-        assert_eq!(extension("functional"), "ofn");
-        assert_eq!(extension("rdfxml"), "owl");
-        assert_eq!(extension("turtle"), "ttl");
     }
 
     #[test]
-    fn 默认扩展名对_unknown_不撒谎() {
-        // 未知格式不会走到这里（`check_format` 先拒），但函数本身仍要确定性。
-        assert_eq!(extension("bogus"), "ofn");
+    fn 默认扩展名四种各一个且未知根本走不到() {
+        assert_eq!(OwlFormat::Functional.extension(), "ofn");
+        assert_eq!(OwlFormat::RdfXml.extension(), "owl");
+        assert_eq!(OwlFormat::Turtle.extension(), "ttl");
+        assert_eq!(OwlFormat::OwlXml.extension(), "owx");
+        // 没有 `unknown` 分支：未知格式在 `check_format` 就报码，不会拿到一个默认扩展名。
+        assert!(OWL_FORMATS.iter().all(|name| switch_extension(name).is_some()));
+    }
+
+    #[test]
+    fn 扩展名推断与格式表一一对应() {
+        // 每种格式的默认扩展名，读入侧都要能认回同一个格式（往返不靠人脑翻译）
+        for name in OWL_FORMATS {
+            let format = OwlFormat::parse(name).expect(name);
+            let path = format!("models/m.{}", format.extension());
+            assert_eq!(infer_format(&path), format, "{path}");
+        }
+        // 常见同义扩展名
+        assert_eq!(infer_format("a/b/x.owl"), OwlFormat::RdfXml);
+        assert_eq!(infer_format("a/b/x.rdfxml"), OwlFormat::RdfXml);
+        assert_eq!(infer_format("a/b/x.ttl"), OwlFormat::Turtle);
+        assert_eq!(infer_format("a/b/x.owlxml"), OwlFormat::OwlXml);
+        assert_eq!(infer_format("x.OFN"), OwlFormat::Functional);
+        assert_eq!(infer_format("x.OFN"), OwlFormat::Functional, "大小写不敏感");
+        // 无扩展名/未知扩展名 ⇒ functional（与 CLI `owl export` 的源侧兜底同口径）
+        assert_eq!(infer_format("noext"), OwlFormat::Functional);
+        assert_eq!(infer_format("a/b/x.jsonld"), OwlFormat::Functional);
+    }
+
+    /// 辅助：确认每个规范名都能映射到扩展名（不经过 `parse` 以外的路径）。
+    fn switch_extension(name: &str) -> Option<&'static str> {
+        OwlFormat::parse(name).map(OwlFormat::extension)
     }
 }

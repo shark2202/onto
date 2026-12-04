@@ -118,12 +118,14 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_import",
-            "description": "Read an OWL 2 Functional file; counts.",
+            "description": "Read an OWL 2 file; counts.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path under --root." },
-                    "format": { "type": "string", "enum": ["functional"] }
+                    // 取值域**从 owl 模块取**，不在这里抄一份（抄了就会分叉：schema 说一种、
+                    // 实际接受四种 ⇒ 客户端看不见那三种格式，缺陷 #27 的第四种形态）。
+                    "format": { "type": "string", "enum": crate::owl::OWL_FORMATS }
                 },
                 "required": ["path"],
                 "additionalProperties": false
@@ -131,12 +133,12 @@ pub fn tools_json() -> Value {
         },
         {
             "name": "owl_export",
-            "description": "Write ontology as Functional Syntax.",
+            "description": "Write an OWL 2 file.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "path": { "type": "string", "description": "Path under --root." },
-                    "format": { "type": "string", "enum": ["functional"] },
+                    "format": { "type": "string", "enum": crate::owl::OWL_FORMATS },
                     "out": { "type": "string" }
                 },
                 "required": ["path"],
@@ -296,6 +298,35 @@ mod tests {
             "owl_diff",
         ] {
             assert!(text.contains(expected), "缺 OWL 工具 `{expected}`");
+        }
+    }
+
+    /// **第四种格式面**：`inputSchema` 里 `format` 的 `enum` 必须与分派表
+    /// [`crate::owl::OWL_FORMATS`] 逐项相同（含顺序）。
+    ///
+    /// 为什么单独判：schema 是**客户端看得见的那一面**。分派支持四种而 schema 只列一种，
+    /// 就是「能力存在但调用方看不见」——`owl_import` 的 `format` 若写死成 `["functional"]`，
+    /// 一个只会照着 schema 填参数的 agent 永远不会去试 `rdfxml`/`turtle`/`owlxml`。
+    #[test]
+    fn 格式取值域在_schema_与分派表之间不许分叉() {
+        let tools = tools_json();
+        let array = tools.as_array().expect("tools 是数组");
+        for name in ["owl_import", "owl_export"] {
+            let tool = array
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap_or_else(|| panic!("缺工具 `{name}`"));
+            let declared: Vec<&str> = tool["inputSchema"]["properties"]["format"]["enum"]
+                .as_array()
+                .unwrap_or_else(|| panic!("`{name}` 的 format 必须有 enum"))
+                .iter()
+                .map(|value| value.as_str().expect("enum 项是字符串"))
+                .collect();
+            assert_eq!(
+                declared,
+                crate::owl::OWL_FORMATS,
+                "`{name}` 的 schema 取值域必须等于 owl::OWL_FORMATS（不许在这里抄一份）"
+            );
         }
     }
 
