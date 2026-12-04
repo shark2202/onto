@@ -1,0 +1,17 @@
+// AC-24 样本（DSL 面）：证据可表达（实体注解 @evidence + @status），双时态**不可表达**。
+// 判据 04 §三 AC-24 要求「实体带 @evidence 与 valid_from/valid_to/tx_from/tx_to」；
+// 03 §6 没有业务时间/事务时间语法，实体一律 Bitemporal::new()（lower/to_graph.rs 明写）
+// ⇒ 双时态只能由 JSON-LD 输入携带，见同目录 evidence-temporal.jsonld（同一模型的
+//   导出产物 + 注入的四个时间字段）。
+// 已知副作用（非本 AC 判据）：降级层 LINT-008 必然出现（@key Q-12(d)、Q-12(g) 等），见 §4 D-1。
+namespace pv
+
+type Station { code: string! @key name: string! }
+type Evidence { id: string! @key uri: string! }
+type Device { sn: string! @key station: Station! }
+
+relation located_at: pv.Device -> pv.Station { src: 1..1, dst: 0..* }
+
+entity ST1: pv.Station { code = "ST-001" name = "海翼光伏" }
+entity E1: pv.Evidence { id = "E-001" uri = "https://logs.invalid/observation/1" }
+entity D1: pv.Device { sn = "INV-001" station = ST1 } @evidence(E1) @status("verified")

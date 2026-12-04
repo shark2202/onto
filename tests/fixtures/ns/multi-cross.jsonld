@@ -1,0 +1,43 @@
+{
+    "@context": {
+      "@vocab": "https://onto.example/vocab#",
+      "onto": "https://onto.example/onto#",
+      "prov": "http://www.w3.org/ns/prov#",
+      "xsd": "http://www.w3.org/2001/XMLSchema#"
+    },
+    "@graph": [
+      {"@id":"grid:Device/INV-001","@type":"grid:Device","metrics":["om:Metric/M-001"],"onto:key":"INV-001","onto:kind":"entity","sn":"INV-001","station":"pv:Station/ST-001"},
+      {"@id":"om:Metric/M-001","@type":"om:Metric","code":"M-001","onto:key":"M-001","onto:kind":"entity","reading":"12.5"},
+      {"@id":"pv:Station/ST-001","@type":"pv:Station","code":"ST-001","name":"海翼光伏","onto:key":"ST-001","onto:kind":"entity"},
+      {"@id":"located_at@grid:Device/INV-001->pv:Station/ST-001","@type":"located_at","onto:from":"grid:Device/INV-001","onto:kind":"relation","onto:to":"pv:Station/ST-001"},
+      {"@id":"monitors@grid:Device/INV-001->om:Metric/M-001","@type":"monitors","onto:from":"grid:Device/INV-001","onto:kind":"relation","onto:to":"om:Metric/M-001"}
+    ],
+    "onto:assertions": [],
+    "onto:schema": {
+      "constraints": [],
+      "defaultNamespace": "pv",
+      "namespaces": [
+        {"id":"pv","iriBase":"https://data.haiyi.example/pv/","prefix":"pv"},
+        {"id":"grid","iriBase":"https://data.haiyi.example/grid/","prefix":"grid"},
+        {"id":"om","iriBase":"https://data.haiyi.example/om/","prefix":"om"}
+      ],
+      "properties": [
+        {"datatype":{"list":{"ref":"pv:Metric"}},"enum_values":[],"id":"pv:Device.metrics","name":"metrics","owner_type":"grid:Device","range":null,"required":false,"unique":false,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Device.sn","name":"sn","owner_type":"grid:Device","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":{"ref":"pv:Station"},"enum_values":[],"id":"pv:Device.station","name":"station","owner_type":"grid:Device","range":null,"required":true,"unique":false,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Metric.code","name":"code","owner_type":"om:Metric","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":"decimal","enum_values":[],"id":"pv:Metric.reading","name":"reading","owner_type":"om:Metric","range":null,"required":true,"unique":false,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Station.code","name":"code","owner_type":"pv:Station","range":null,"required":true,"unique":true,"unit":null},
+        {"datatype":"string","enum_values":[],"id":"pv:Station.name","name":"name","owner_type":"pv:Station","range":null,"required":true,"unique":false,"unit":null}
+      ],
+      "relations": [
+        {"acyclic":false,"dstCard":"0..*","fromType":"grid:Device","id":"pv:located_at","inverse":null,"name":"located_at","srcCard":"1..1","toType":"pv:Station"},
+        {"acyclic":false,"dstCard":"0..*","fromType":"grid:Device","id":"pv:monitors","inverse":null,"name":"monitors","srcCard":"0..*","toType":"om:Metric"}
+      ],
+      "types": [
+        {"abstract":false,"description":null,"id":"grid:Device","kind":"entity","label":null,"name":"Device","parent":null},
+        {"abstract":false,"description":null,"id":"om:Metric","kind":"entity","label":null,"name":"Metric","parent":null},
+        {"abstract":false,"description":null,"id":"pv:Station","kind":"entity","label":null,"name":"Station","parent":null}
+      ]
+    }
+  }

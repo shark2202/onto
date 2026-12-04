@@ -1,0 +1,21 @@
+// AC-22 / AC-23 样本（DSL 面）：三个命名空间，各自有 iri_base（DSL 无 iri_base 语法，
+// 由 lower 合成 `urn:onto:<prefix>:`，见 Q-12：不是占位域名，是不联网的绝对 IRI）。
+// 用途：AC-22 要求「模型里每个前缀都出现在 @context」⇒ 本模型有 pv/grid/om 三个前缀；
+//       AC-23 要求八种格式都能导出同一模型。
+// 限定：DSL 里类型只能落在**默认命名空间**（02 §4.2 的 `namespace` 只有前缀，且字段类型
+//   不接受限定名 `om.Metric`），跨命名空间的标识/类型引用只能由 JSON-LD 输入表达
+//   ⇒ 跨前缀样本见同目录 multi-cross.jsonld。
+namespace pv
+namespace grid
+namespace om
+
+type Station { code: string! @key name: string! }
+type Device { sn: string! @key station: Station! metrics: [Metric]? }
+type Metric { code: string! @key reading: decimal! }
+
+relation located_at: pv.Device -> pv.Station { src: 1..1, dst: 0..* }
+relation monitors: pv.Device -> pv.Metric { src: 0..*, dst: 0..* }
+
+entity ST1: pv.Station { code = "ST-001" name = "海翼光伏" }
+entity D1: pv.Device { sn = "INV-001" station = ST1 metrics = [M1] }
+entity M1: pv.Metric { code = "M-001" reading = 12.5 }
