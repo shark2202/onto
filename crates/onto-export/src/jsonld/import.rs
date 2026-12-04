@@ -4,7 +4,7 @@
 //! 也无法还原的结构一律报错，不降级、不静默丢（05 Q-12 / R3）：
 //!
 //! - 字节不是合法 JSON ⇒ `ONTO-PARSE-001`；
-//! - `@context` 与 [`super::context`] 不一致、顶层/节点出现未知保留成员、
+//! - `@context` 与模型命名空间推导出的上下文不一致、顶层/节点出现未知保留成员、
 //!   缺 `onto:schema`、kind 与字段不匹配、枚举取值非法、标识重复 ⇒ `ONTO-EXPORT-001`。
 //!
 //! 恢复顺序与 `@graph` 内的节点顺序无关：先收齐实体，再收关系，最后把关系挂上
@@ -23,9 +23,10 @@ use onto_core::schema::{
 use onto_core::version::Bitemporal;
 
 use super::{
-    diagnostic_to_error, parse_error, unsupported, ASSERTIONS_KEY, ENTITY_KEY, EVIDENCE_KEY,
-    FROM_KEY, KIND_ENTITY, KIND_KEY, KIND_RELATION, LABEL_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY,
-    SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY, VALID_FROM_KEY, VALID_TO_KEY,
+    diagnostic_to_error, is_reserved_prefix, parse_error, unsupported, Vocabulary,
+    ASSERTIONS_KEY, ENTITY_KEY, EVIDENCE_KEY, FROM_KEY, KIND_ENTITY, KIND_KEY, KIND_RELATION,
+    LABEL_KEY, RESERVED_TOP_KEYS, SCHEMA_KEY, SPAN_KEY, STATUS_KEY, TO_KEY, TX_FROM_KEY, TX_TO_KEY,
+    VALID_FROM_KEY, VALID_TO_KEY,
 };
 
 /// 解析 JSON-LD 字节，还原成与导出前同构的 [`Graph`]。
@@ -51,14 +52,11 @@ pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
     }
 
     let context = top.get("@context").ok_or_else(|| {
-        unsupported("缺少 @context，无法确定谓词展开基准", "从导出结果重新生成，不要删 @context")
+        unsupported(
+            "缺少 @context，无法确定谓词展开基准",
+            "从导出结果重新生成，不要删 @context",
+        )
     })?;
-    if *context != super::context() {
-        return Err(unsupported(
-            "@context 与本实现固定的上下文不一致",
-            "用 onto export --format jsonld 重新导出；本实现不支持自定义 @context",
-        ));
-    }
 
     let schema_value = top.get(SCHEMA_KEY).ok_or_else(|| {
         unsupported(
@@ -67,6 +65,10 @@ pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
         )
     })?;
     let schema = parse_schema(schema_value)?;
+
+    // `@context` 由模型生成（02 §10.1 v1.1），所以只能先还原 schema 再校验：
+    // 固定常量已不存在，校验的是「与这个模型应该得到的上下文是否一致」。
+    check_context(context, &Vocabulary::from_schema(&schema)?, &schema)?;
 
     let nodes = top
         .get("@graph")
@@ -117,6 +119,58 @@ pub fn import_jsonld(bytes: &[u8]) -> Result<Graph, OntoError> {
     }
 
     Ok(graph)
+}
+
+/// 校验文档 `@context` 与模型命名空间推导出的上下文一致。
+///
+/// 判据不是「字节相等」而是**该一致的必须一致**：`@version` 必须是 1.1、`@vocab` 必须
+/// 等于默认命名空间的 IRI、模型里每个前缀必须以同一个 IRI 出现在 `@context`。
+/// 文档可以多声明前缀（不参与模型还原），但不许少声明、也不许改 IRI——那会让
+/// `@id` / `@type` 展开到别处，回读就不再是同构的（AC-07）。
+fn check_context(context: &Value, vocabulary: &Vocabulary, schema: &Schema) -> Result<(), OntoError> {
+    let object = context.as_object().ok_or_else(|| {
+        unsupported(
+            "@context 必须是内联对象",
+            "远程上下文（字符串或 URL）会引入网络依赖，本实现不接受（02 §10.1）",
+        )
+    })?;
+    let version = object.get("@version").and_then(Value::as_f64);
+    if version != Some(crate::jsonld::CONTEXT_VERSION) {
+        return Err(unsupported(
+            format!(
+                "@context 的 @version 必须是 {}（实际 {:?}）",
+                crate::jsonld::CONTEXT_VERSION,
+                object.get("@version")
+            ),
+            "用 onto export --format jsonld 重新导出；AC-22 要求声明 JSON-LD 1.1",
+        ));
+    }
+    let vocab = object.get("@vocab").and_then(Value::as_str);
+    if vocab != Some(vocabulary.vocab.as_str()) {
+        return Err(unsupported(
+            format!(
+                "@context 的 @vocab 与模型默认命名空间的 IRI 不一致（期望 {}，实际 {:?}）",
+                vocabulary.vocab, vocab
+            ),
+            "用 onto export --format jsonld 重新导出；@vocab 必须由模型命名空间生成",
+        ));
+    }
+    // 只要求**模型**的命名空间（保留前缀是导出侧的规则；文档把 onto: 绑到别处
+    // 不影响模型还原，因为 @id/@type 是按字面读回来的）。
+    for namespace in schema.namespaces() {
+        let (prefix, iri) = (&namespace.prefix, &namespace.iri_base);
+        let declared = object.get(prefix).and_then(Value::as_str);
+        if declared != Some(iri.as_str()) {
+            return Err(unsupported(
+                format!(
+                    "@context 缺少前缀声明或 IRI 不一致：{prefix} 期望 {iri}，实际 {declared:?}"
+                ),
+                "用 onto export --format jsonld 重新导出；每个模型前缀都必须映射到它自己的 IRI",
+            )
+            .with_subject(prefix.clone()));
+        }
+    }
+    Ok(())
 }
 
 /// 断言：复用 `Assertion::from_json`，但把内部码统一收敛成 `ONTO-EXPORT-001`
@@ -180,8 +234,8 @@ impl ParsedNode {
             }
         };
 
-        let from = optional_str(object, FROM_KEY, &id)?;
-        let to = optional_str(object, TO_KEY, &id)?;
+        let from = optional_iri_ref(object, FROM_KEY, &id)?;
+        let to = optional_iri_ref(object, TO_KEY, &id)?;
         let key = optional_str(object, ENTITY_KEY, &id)?;
         let status = optional_str(object, STATUS_KEY, &id)?;
         let labels = string_array(object, LABEL_KEY, &id)?;
@@ -219,10 +273,10 @@ impl ParsedNode {
                 )
                 .with_subject(id));
             }
-            if name.starts_with("onto:") || name.starts_with("prov:") || name.starts_with("xsd:") {
+            if is_reserved_prefix(name) {
                 return Err(unsupported(
                     format!("节点 {id} 出现未知保留谓词 {name}"),
-                    "本实现不认识的 onto:/prov:/xsd: 谓词不静默丢弃：删除它，或报给维护者新增映射",
+                    "本实现不认识的保留谓词（onto:/prov:/time:/xsd:/sh:）不静默丢弃：删除它，或报给维护者新增映射",
                 )
                 .with_subject(id));
             }
@@ -544,6 +598,29 @@ fn optional_str(
         Some(Value::String(text)) => Ok(Some(text.clone())),
         Some(_) => Err(unsupported(
             format!("{what} 的 {key} 必须是字符串"),
+            "从导出结果重新生成，不要手工改类型",
+        )),
+    }
+}
+
+/// 关系端点：`{"@id": "…"}`（导出形态）或裸字符串（W11 之前的字节，向后兼容）。
+fn optional_iri_ref(
+    object: &Map<String, Value>,
+    key: &str,
+    what: &str,
+) -> Result<Option<String>, OntoError> {
+    match object.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.clone())),
+        Some(value @ Value::Object(_)) => match value.get("@id").and_then(Value::as_str) {
+            Some(text) => Ok(Some(text.to_owned())),
+            None => Err(unsupported(
+                format!("{what} 的 {key} 是对象但没有 @id"),
+                "关系两端写成 {\"@id\": \"…\"} 或裸字符串；其它形态无法还原",
+            )),
+        },
+        Some(_) => Err(unsupported(
+            format!("{what} 的 {key} 必须是节点引用或字符串"),
             "从导出结果重新生成，不要手工改类型",
         )),
     }

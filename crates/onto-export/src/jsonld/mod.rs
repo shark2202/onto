@@ -10,17 +10,31 @@
 //!
 //! | 模型对象 | JSON-LD 表示 |
 //! |---|---|
-//! | 命名空间前缀 | [`context`] 的固定 `@context`（**不**按 schema 动态生成，不联网） |
+//! | 命名空间前缀 | [`context_for`]：每个模型 `namespace` 前缀 → 它自己的 `iri_base`，`@vocab` = 默认命名空间的 `iri_base`，含 `"@version": 1.1`（02 §10.1 规则 1–2） |
 //! | 实体 | `@graph` 里的节点：`@id` = 实体标识，`@type` = 类型名 |
 //! | 关系实例 | `@graph` 里的节点：`@id` = 关系标识，`@type` = 关系类型名，两端用 `onto:from` / `onto:to` |
 //! | 属性 | 节点上的谓词（键名原样保留，不做 IRI 改写，故可无损回读） |
 //! | 证据 | `prov:wasDerivedFrom`（02 §10.1 给出的两个选项之一，这里固定用它） |
-//! | 双时态 | `onto:validFrom` / `onto:validTo` / `onto:txFrom` / `onto:txTo` |
+//! | 业务时间 | OWL-Time 的 `time:hasBeginning` / `time:hasEnd`（02 §10.1） |
+//! | 事务时间 | `onto:txFrom` / `onto:txTo`（无标准对应，文件头 `onto:meta` 里声明） |
 //! | 键、标签、状态、源位置 | `onto:key` / `onto:label` / `onto:status` / `onto:span` |
 //! | 图/关系的区分 | `onto:kind` = `entity` / `relation`（显式，不靠键推断） |
 //! | schema（类型/关系/约束/命名空间） | 顶层 `onto:schema`（类型层不塞进 `@graph`，避免与实例同名混淆） |
 //! | 属性定义（`Schema.properties`） | `onto:schema.properties` 数组，每项用 `PropertyDef::to_json()`（键名与 02 §6.1 一致） |
 //! | 断言（`Graph.assertions`） | 顶层 `onto:assertions` 数组，每项用 `Assertion::to_json()`（键名与 02 §6.1 一致） |
+//! | 文件头（格式/版本/有损清单/事务时间声明） | 顶层 `onto:meta`（导入时忽略，它只描述导出物自身） |
+//!
+//! # `@context` 由模型生成，不再有占位域名（02 §10.1 v1.1 契约）
+//!
+//! v1 的 `@context` 是 4 条固定前缀，`@vocab` 指向 `https://onto.example/vocab#`，
+//! 于是模型里的 `pv:` **没有声明**——自洽但不互操作（AC-22 要的正是这一点）。现在：
+//! 每个 `namespace` 前缀映射到它自己的 `iri_base`，`@vocab` 取默认命名空间的
+//! `iri_base`，保留前缀 (prov/time/xsd/sh/onto) 固定。模型没给 IRI base、或给了
+//! `example.com` / `example.org` / `onto.example` 占位域名时**报 `ONTO-EXPORT-001`**，
+//! 不静默造一个（AC-22 的反例判据）。
+//!
+//! 未在 `@context` 声明的前缀不得出现在 `@id` / `@type` / 谓词里（规则 5）：导出前
+//! 逐个展开校验，漏声明即报错而不是写出一个「看起来像 IRI」的相对引用。
 //!
 //! # 为何属性与断言直用内核的规范字节形态
 //!
@@ -29,15 +43,20 @@
 //! 就意味着有两处要同步，历史上 W2a 正是因为这两个字段还没出生而静默丢了它们。
 //! 所以这两类直接复用 [`PropertyDef::to_json`] / [`Assertion::to_json`]，**一套键名**。
 //!
-//! # 有损项：本期为零
+//! # 有损项：JSON-LD 侧为零；RDF 序列化侧见下
 //!
 //! 上表覆盖了 `graph::Graph`（含 `schema::Schema`、`Schema.properties`、`Graph.assertions`）
 //! 的全部字段，因此导出→导入是 **同构**的：`import_jsonld(export_jsonld(g))` 应与
 //! `g` 逐字段相等（`Graph` 的 `PartialEq`），双时态、`span`、类型 `span`、属性定义与
 //! 断言也在内。没有丢弃就没有丢弃诊断。
 //!
-//! 这不是「静默丢」（05 Q-12 / Q-13）：一旦出现本格式**无法**表达的结构（属性名
-//! 与保留谓词冲突、导入时遇到未知保留谓词或未知顶层成员），函数**返回**
+//! [`rdf`] 的投影（供 `turtle` / `ntriples` 共用）**只携带 `@graph` 的实例图**，
+//! 类型层（`onto:schema`）、断言（`onto:assertions`）与文件头（`onto:meta`）留在
+//! JSON 侧；`onto:span` 在 RDF 侧压成字面量。这些损失不打折地写在两个序列化格式
+//! 的文件头里（AC-23 要求的「有损清单」），不是静默丢。
+//!
+//! 其余任何**无法**表达的结构（属性名与保留谓词冲突、未声明前缀、缺 IRI base、
+//! 结构化属性值、导入时遇到未知保留谓词或未知顶层成员），函数**返回**
 //! `ONTO-EXPORT-001` 并给出定位与修复方向，而不是悄悄压扁——签名没有诊断通道，
 //! 所以失败即错误，不降级。
 //!
@@ -53,38 +72,265 @@
 //! 只用 02 §14.1 / 03 §4 已发布的码，本模块**不新增**任何码：
 //!
 //! - `ONTO-PARSE-001`：导入的字节不是合法 JSON。
-//! - `ONTO-EXPORT-001`：JSON-LD 结构无法表达/无法还原模型（`@context` 不匹配、
-//!   顶层或节点出现未知保留谓词、缺 `onto:schema`、属性名撞保留谓词）。
+//! - `ONTO-EXPORT-001`：结构无法表达/无法还原模型（`@context` 与模型不一致、
+//!   缺 IRI base、占位域名、未声明前缀、顶层或节点出现未知保留谓词、缺
+//!   `onto:schema`、属性名撞保留前缀）。
 //! - `ONTO-IO-001`：写出失败（由 `io::Error` 转换而来）。
 //! - `ONTO-KEY-001`：导入时同一标识重复（来自 [`Graph::add_entity`] /
 //!   [`Graph::add_relation`]，不静默合并）。
 
 pub mod export;
 pub mod import;
+pub mod rdf;
+
+#[cfg(test)]
+mod tests;
 
 pub use export::{export_jsonld, export_jsonld_bytes};
 pub use import::import_jsonld;
 
-use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+use serde_json::{json, Map, Value};
 
 use onto_core::api::{codes, Diagnostic, OntoError};
+use onto_core::schema::Schema;
 
-/// 固定的 `@context`（02 §10.1「`@context` 固定，不依赖网络」）。
+/// 保留前缀及其固定 IRI（02 §10.1 规则 4）。
 ///
-/// 前缀声明是**常量**：schema 的命名空间只写进 `onto:schema`，不进 `@context`，
-/// 这样同一图表的 `@context` 永远一致，也不会因加载环境不同而变化。
-/// `@vocab` 让裸属性名（如 `sn`）有确定的展开基准，不需要为每个属性声明前缀。
-pub fn context() -> Value {
+/// `onto` 不在契约的「固定四个」里，但本格式自己的元数据谓词（`onto:key` /
+/// `onto:txFrom` / …）必须**有声明**（规则 5：未声明的前缀不得出现在谓词里），
+/// 所以它也必须出现在 `@context` 里。取一个不含占位域名、不随模型变化的 URN。
+pub const RESERVED_PREFIXES: &[(&str, &str)] = &[
+    ("onto", "urn:onto:vocab:"),
+    ("prov", "http://www.w3.org/ns/prov#"),
+    ("sh", "http://www.w3.org/ns/shacl#"),
+    ("time", "http://www.w3.org/2006/time#"),
+    ("xsd", "http://www.w3.org/2001/XMLSchema#"),
+];
+
+/// 禁止出现在产物里的占位域名（AC-22）。
+pub const PLACEHOLDER_DOMAINS: &[&str] = &["example.com", "example.org", "onto.example"];
+
+/// 模型格式版本（03 §十 末：导出文件头里标注）。
+pub const MODEL_FORMAT: &str = "0.1";
+
+/// `@context` 的 `@version`（02 §10.1 规则 1）。
+pub const CONTEXT_VERSION: f64 = 1.1;
+
+/// 绝对 IRI 的 scheme 白名单。
+///
+/// 只靠「`x:y` 里有冒号」判绝对 IRI 会把 `pv:Device` 也算成 IRI（`pv` 是合法
+/// scheme 语法），于是「未声明前缀」这条永远判不出来。所以只认这些惯用 scheme，
+/// 其余带冒号的短前缀一律视为**待声明的紧凑 IRI**。
+pub(crate) const ABSOLUTE_SCHEMES: &[&str] = &[
+    "http", "https", "urn", "mailto", "did", "tag", "data", "file", "ftp", "ssh", "git",
+];
+
+/// 值是不是绝对 IRI（`scheme:` 且 scheme 在白名单里且有非空剩余部分）。
+pub(crate) fn is_absolute_iri(value: &str) -> bool {
+    match value.split_once(':') {
+        Some((scheme, rest)) => {
+            !rest.is_empty() && ABSOLUTE_SCHEMES.contains(&scheme.to_ascii_lowercase().as_str())
+        }
+        None => false,
+    }
+}
+
+/// 模型的展开基座：`@vocab` 与「前缀 → IRI」。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Vocabulary {
+    /// `@vocab`：默认命名空间的 `iri_base`。
+    pub vocab: String,
+    /// 已声明前缀（含保留前缀），按前缀字典序。
+    pub prefixes: BTreeMap<String, String>,
+}
+
+impl Vocabulary {
+    /// 从 schema 生成展开基座；缺 IRI base / 占位域名 / 前缀冲突一律 `ONTO-EXPORT-001`。
+    pub fn from_schema(schema: &Schema) -> Result<Self, OntoError> {
+        let vocab = default_iri_base(schema)?;
+        let mut prefixes: BTreeMap<String, String> = RESERVED_PREFIXES
+            .iter()
+            .map(|(prefix, iri)| ((*prefix).to_owned(), (*iri).to_owned()))
+            .collect();
+        for namespace in schema.namespaces() {
+            if namespace.prefix.is_empty() {
+                return Err(unsupported(
+                    "命名空间前缀为空：无法写进 @context",
+                    "给该 namespace 一个短前缀（如 pv）后重新导出",
+                ));
+            }
+            check_iri_base(&namespace.prefix, &namespace.iri_base)?;
+            match prefixes.get(&namespace.prefix) {
+                Some(existing) if existing != &namespace.iri_base => {
+                    return Err(unsupported(
+                        format!(
+                            "命名空间前缀 {} 与保留前缀冲突：{} vs {}",
+                            namespace.prefix, existing, namespace.iri_base
+                        ),
+                        format!(
+                            "改掉该命名空间的前缀；保留前缀固定为 {}（02 §10.1 规则 4）",
+                            RESERVED_PREFIXES
+                                .iter()
+                                .map(|(p, _)| *p)
+                                .collect::<Vec<_>>()
+                                .join(" / ")
+                        ),
+                    )
+                    .with_subject(namespace.prefix.clone()));
+                }
+                _ => {
+                    prefixes.insert(namespace.prefix.clone(), namespace.iri_base.clone());
+                }
+            }
+        }
+        Ok(Self { vocab, prefixes })
+    }
+
+    /// 把 `@id` / `@type` / 谓词位置上的名字展开为绝对 IRI。
+    ///
+    /// - 前缀已声明 ⇒ 前缀 IRI + 本地名；
+    /// - 无冒号 ⇒ `@vocab` + 名字；
+    /// - 白名单 scheme ⇒ 原样（已经是绝对 IRI）；
+    /// - 其余带冒号 ⇒ **未声明前缀**，报 `ONTO-EXPORT-001`（规则 5）。
+    pub fn expand(&self, value: &str, position: &str, subject: &str) -> Result<String, OntoError> {
+        if value.trim().is_empty() {
+            return Err(unsupported(
+                format!("{position} 出现空名字：无法展开为 IRI"),
+                "给该对象一个标识后重新导出",
+            )
+            .with_subject(subject.to_owned()));
+        }
+        match value.split_once(':') {
+            Some((prefix, local)) => {
+                if let Some(base) = self.prefixes.get(prefix) {
+                    return Ok(format!("{base}{local}"));
+                }
+                if is_absolute_iri(value) {
+                    return Ok(value.to_owned());
+                }
+                Err(unsupported(
+                    format!("{position} 里的前缀 `{prefix}` 未在 @context 声明：{value}"),
+                    "给该前缀声明一个 namespace（含 iri_base），或改用已声明的前缀（02 §10.1 规则 5）",
+                )
+                .with_subject(subject.to_owned()))
+            }
+            None => Ok(format!("{}{value}", self.vocab)),
+        }
+    }
+}
+
+/// 默认命名空间的 `iri_base`（= `@vocab`）。
+fn default_iri_base(schema: &Schema) -> Result<String, OntoError> {
+    let default = schema.default_namespace();
+    let found = schema
+        .namespace(default)
+        .map(|n| n.iri_base.clone())
+        .or_else(|| {
+            schema
+                .namespaces()
+                .find(|n| n.prefix == default)
+                .map(|n| n.iri_base.clone())
+        });
+    let Some(iri_base) = found else {
+        return Err(unsupported(
+            format!("默认命名空间 {default} 没有 IRI base：无法生成 @vocab"),
+            "给该 namespace 一个绝对 IRI；本导出器不造占位域名（02 §10.1 规则 3）",
+        )
+        .with_subject(default.to_owned()));
+    };
+    check_iri_base(default, &iri_base)?;
+    Ok(iri_base)
+}
+
+/// 校验一个 `iri_base`：非空、绝对 IRI、不含占位域名。
+fn check_iri_base(prefix: &str, iri_base: &str) -> Result<(), OntoError> {
+    let trimmed = iri_base.trim();
+    if trimmed.is_empty() {
+        return Err(unsupported(
+            format!("命名空间 {prefix} 的 iri_base 为空：无法生成绝对 IRI"),
+            "给该 namespace 一个绝对 IRI（如 urn:onto:pv:）后重新导出",
+        )
+        .with_subject(prefix.to_owned()));
+    }
+    let lowered = trimmed.to_ascii_lowercase();
+    for placeholder in PLACEHOLDER_DOMAINS {
+        if lowered.contains(placeholder) {
+            return Err(unsupported(
+                format!("命名空间 {prefix} 的 iri_base 含占位域名 `{placeholder}`：{trimmed}"),
+                "换成真实的 IRI base；02 §10.1 规则 3 禁止 example.com / example.org / onto.example",
+            )
+            .with_subject(prefix.to_owned()));
+        }
+    }
+    if !is_absolute_iri(trimmed) {
+        return Err(unsupported(
+            format!("命名空间 {prefix} 的 iri_base 不是绝对 IRI：{trimmed}"),
+            "写成带 scheme 的绝对 IRI（如 urn:onto:pv: 或 https://data.example.org/pv/ 之外的自身域名）",
+        )
+        .with_subject(prefix.to_owned()));
+    }
+    Ok(())
+}
+
+/// 由 [`Vocabulary`] 生成 `@context`（02 §10.1 规则 1–4）。
+///
+/// 容器是 `serde_json::Map`（`BTreeMap` 后端）⇒ 键按字典序，`@version` / `@vocab`
+/// 自然排在前面；同输入两次导出的 `@context` 字节相同（R4）。
+pub fn context_for(vocabulary: &Vocabulary) -> Value {
+    let mut context = Map::new();
+    context.insert("@version".to_owned(), json!(CONTEXT_VERSION));
+    context.insert("@vocab".to_owned(), json!(vocabulary.vocab));
+    for (prefix, iri) in &vocabulary.prefixes {
+        context.insert(prefix.clone(), json!(iri));
+    }
+    // JSON 侧的顶层成员（类型层 / 断言 / 文件头）用 `@type: @json` 声明成**不透明**
+    // JSON 载荷：否则真 JSON-LD 处理器会钻进 `onto:schema` 的 JSON 键，
+    // 把 `types` / `iriBase` 这些名字按 `@vocab` 展开成一堆假谓词
+    // （实测：不声明时 expansion 会多出 40+ 条与本图无关的三元组）。
+    for (term, iri) in JSON_SIDE_TERMS {
+        context.insert(
+            (*term).to_owned(),
+            json!({ "@id": iri, "@type": "@json" }),
+        );
+    }
+    Value::Object(context)
+}
+
+/// 只属于 JSON 侧的顶层成员：`(键名, 展开后的谓词 IRI)`。
+///
+/// 它们随 `@type: @json` 成为单个不透明字面量，于是 RDF 侧与 JSON 侧的差集
+/// 收敛成「文件级」的三条，而不是把 schema 的 JSON 键摊成几十条伪三元组。
+pub const JSON_SIDE_TERMS: &[(&str, &str)] = &[
+    (ASSERTIONS_KEY, "urn:onto:vocab:assertions"),
+    (META_KEY, "urn:onto:vocab:meta"),
+    (SCHEMA_KEY, "urn:onto:vocab:schema"),
+];
+
+/// 文件头 `onto:meta`：格式、版本、有损清单与事务时间声明（AC-23 / AC-24）。
+pub fn meta_json() -> Value {
     json!({
-        "@vocab": "https://onto.example/vocab#",
-        "onto": "https://onto.example/onto#",
-        "prov": "http://www.w3.org/ns/prov#",
-        "xsd": "http://www.w3.org/2001/XMLSchema#",
+        "format": "jsonld",
+        "modelFormat": MODEL_FORMAT,
+        "conformance": "JSON-LD 1.1",
+        "losses": [],
+        "transactionTime": {
+            "predicates": [TX_FROM_KEY, TX_TO_KEY],
+            "note": "事务时间（系统时间）无 W3C 标准对应，保留 onto:* 谓词，并在本文件头声明（02 §10.1）",
+        },
+        "businessTime": {
+            "predicates": [VALID_FROM_KEY, VALID_TO_KEY],
+            "standard": "OWL-Time",
+        },
+        "projection": "本文件同时携带类型层（onto:schema）与断言（onto:assertions）；turtle / ntriples 与本文件的 @graph 同源投影，只承载实例图，有损清单见那两个文件头",
     })
 }
 
 /// 顶层 schema 成员名。
 pub const SCHEMA_KEY: &str = "onto:schema";
+/// 文件头：格式/版本/有损清单/事务时间声明（导出物自身的元数据，导入时忽略）。
+pub const META_KEY: &str = "onto:meta";
 /// 顶层断言数组（`Graph.assertions`；W2c 裁决 5：断言落图，必须可导出）。
 pub const ASSERTIONS_KEY: &str = "onto:assertions";
 /// 节点的对象种类（`entity` / `relation`）。
@@ -103,10 +349,10 @@ pub const STATUS_KEY: &str = "onto:status";
 pub const SPAN_KEY: &str = "onto:span";
 /// 证据引用；按 02 §10.1 固定选 `prov:wasDerivedFrom`。
 pub const EVIDENCE_KEY: &str = "prov:wasDerivedFrom";
-/// 业务时间起点。
-pub const VALID_FROM_KEY: &str = "onto:validFrom";
-/// 业务时间终点。
-pub const VALID_TO_KEY: &str = "onto:validTo";
+/// 业务时间起点（OWL-Time，02 §10.1）。
+pub const VALID_FROM_KEY: &str = "time:hasBeginning";
+/// 业务时间终点（OWL-Time，02 §10.1）。
+pub const VALID_TO_KEY: &str = "time:hasEnd";
 /// 系统时间起点。
 pub const TX_FROM_KEY: &str = "onto:txFrom";
 /// 系统时间终点。
@@ -136,7 +382,15 @@ pub const RESERVED_NODE_KEYS: &[&str] = &[
 ];
 
 /// 顶层被本格式占用的成员。
-pub const RESERVED_TOP_KEYS: &[&str] = &["@context", "@graph", SCHEMA_KEY, ASSERTIONS_KEY];
+pub const RESERVED_TOP_KEYS: &[&str] =
+    &["@context", "@graph", SCHEMA_KEY, ASSERTIONS_KEY, META_KEY];
+
+/// 保留前缀：属性名撞上它们即无法表达（会与 `@context` 的声明打架）。
+pub fn is_reserved_prefix(name: &str) -> bool {
+    RESERVED_PREFIXES
+        .iter()
+        .any(|(prefix, _)| name.starts_with(prefix) && name[prefix.len()..].starts_with(':'))
+}
 
 /// 把 [`Diagnostic`] 折叠成 [`OntoError`]，不丢 subject/span/hint。
 pub(crate) fn diagnostic_to_error(diagnostic: Diagnostic) -> OntoError {
