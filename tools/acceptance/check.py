@@ -2544,6 +2544,58 @@ def chk_l0_readable(ctx, step, rec, structures_csv, allow_refusal="0"):
                    % (codes, structures, _short([d.get("message") for d in ds], 240)))
 
 
+def _unshare_bnodes(g):
+    """把被**多处引用**的空白节点克隆成多份（每个入边一份）。
+
+    OWL 里空白节点身份没有语义：一个被两条公理共享的匿名表达式（Protégé 常见，
+    如 `owl:equivalentClass rdf:nodeID="genid7"` + `rdfs:subClassOf rdf:nodeID="genid7"`）
+    与"两个结构相同的副本"表达的是同一组公理。不归一化就会把语义等价的往返判成"丢了三元组"。
+    只做这一种归一化，**不放宽任何其他判据**。
+    """
+    from rdflib import BNode
+    for _ in range(16):
+        indeg = {}
+        for _s, _p, o in g:
+            if isinstance(o, BNode):
+                indeg[o] = indeg.get(o, 0) + 1
+        shared = [b for b, n in indeg.items() if n > 1]
+        if not shared:
+            break
+        for b in shared:
+            parents = [(s2, p2) for s2, p2, o2 in g if o2 == b]
+            for s2, p2 in parents[1:]:
+                clone = BNode()
+                for _bs, bp, bo in list(g.triples((b, None, None))):
+                    g.add((clone, bp, clone if bo == b else bo))
+                g.remove((s2, p2, b))
+                g.add((s2, p2, clone))
+    return g
+
+
+# OWL 2 里**对称**的谓词：方向不承载语义（`EquivalentClasses(A B)` ≡ `(B A)`）。
+# 图级比对前把两侧都补成正反双写，方向差异不再产生"丢/多三元组"的假红。
+SYMMETRIC_OWL_PREDICATES = (
+    "http://www.w3.org/2002/07/owl#equivalentClass",
+    "http://www.w3.org/2002/07/owl#equivalentProperty",
+    "http://www.w3.org/2002/07/owl#disjointWith",
+    "http://www.w3.org/2002/07/owl#propertyDisjointWith",
+    "http://www.w3.org/2002/07/owl#sameAs",
+    "http://www.w3.org/2002/07/owl#differentFrom",
+    "http://www.w3.org/2002/07/owl#inverseOf",
+)
+
+
+def _symmetrize(g):
+    """对称谓词补成正反双写（只消除方向差异，不改任何其他三元组）。"""
+    from rdflib import URIRef, Literal
+    for uri in SYMMETRIC_OWL_PREDICATES:
+        p = URIRef(uri)
+        for s2, _p, o2 in list(g.triples((None, p, None))):
+            if not isinstance(o2, Literal):
+                g.add((o2, p, s2))
+    return g
+
+
 def chk_rdf_preserves(ctx, step, rec, orig_tpl, orig_fmt, prod_tpl, prod_fmt,
                       allowed_add_types_csv="", allowed_add_preds_csv=""):
     """02 §19.3.0 L1 往返保真：产物相对**原文件**一条三元组都不许丢，多出来的只许是
@@ -2567,6 +2619,8 @@ def chk_rdf_preserves(ctx, step, rec, orig_tpl, orig_fmt, prod_tpl, prod_fmt,
         return False, "有图是空的（原 %d 条 / 产物 %d 条）—— 空对空不算保真" % (len(go), len(gp))
     from rdflib import URIRef
     from rdflib.compare import graph_diff, to_isomorphic
+    # 空白节点身份无语义：先归一化"共享 bnode → 多份副本"，再比图。
+    go, gp = _symmetrize(_unshare_bnodes(go)), _symmetrize(_unshare_bnodes(gp))
     inboth, lost, added = graph_diff(to_isomorphic(go), to_isomorphic(gp))
     decl_types = {x.strip() for x in str(allowed_add_types_csv or "").split(",") if x.strip()}
     decl_preds = {x.strip() for x in str(allowed_add_preds_csv or "").split(",") if x.strip()}
@@ -2681,6 +2735,8 @@ def chk_owl_restrictions(ctx, step, rec, path_tpl, fmt, orig_tpl, orig_fmt, min_
     if go is None:
         return False, "原文件 rdflib 解析失败：%s" % _short(n2.strip().splitlines(), 200)
     from rdflib import URIRef
+    # 共享空白节点 vs 多份副本在 OWL 里等价；不归一化会把"内联"当成"多出一条约束"。
+    gp, go = _unshare_bnodes(gp), _unshare_bnodes(go)
     qual = [URIRef(x) for x in OWL_RESTRICTION_QUALIFIERS]
     bad = []
     nodes = sorted(set(gp.subjects(URIRef(RDF_TYPE), URIRef(OWL_RESTRICTION))),
