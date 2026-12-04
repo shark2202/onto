@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use crate::api::{ModelView, OntoError, Storage};
+use crate::api::{OntoError, Storage};
 
 use super::atomic::{atomic_write, clean_stale_tmp, content_hash};
 use super::changes::{self, ChangeRecord};
@@ -117,29 +117,29 @@ impl FileStorage {
 }
 
 impl Storage for FileStorage {
-    fn load(&self) -> Result<Box<dyn ModelView>, OntoError> {
+    /// 字节级读（Q-11 裁决 2）：交出的就是落盘时的字节，一个比特都不改写。
+    ///
+    /// “快照不存在” 返回 `ONTO-STORE-001`，**不**返回空字节（02 §5.3 闭世界）。
+    ///
+    /// 注意同名固有方法：`FileStorage::load_bytes` 返回 `Result<Option<Vec<u8>>>`
+    /// （区分“不存在”与“空快照”，tx 的基线靠它）；Rust 在具体类型上优先解析固有方法，
+    /// 所以要调本 trait 方法必须写全路径：`<FileStorage as Storage>::load_bytes(&st)`。
+    fn load_bytes(&self) -> Result<Vec<u8>, OntoError> {
         let path = self.layout.snapshot_path();
-        let Some(bytes) = self.load_bytes()? else {
-            return Err(OntoError::store(format!("快照不存在: {}", path.display()))
-                .with_hint("先编译一次源文件：onto eval model.onto"));
-        };
-        let model = SnapshotModel::from_bytes(&bytes)?;
-        Ok(Box::new(model))
+        let bytes = FileStorage::load_bytes(self)?.ok_or_else(|| {
+            OntoError::store(format!("快照不存在: {}", path.display()))
+                .with_hint("先编译一次源文件：onto eval model.onto")
+        })?;
+        Ok(bytes)
     }
 
-    /// `api::ModelView` 在 W0 冻结时是**空 trait**，没有也不允许有序列化方法，
-    /// 所以从 `&dyn ModelView` 出发拿不到规范字节（Rust 的 trait object 无法向下转型）。
+    /// 原子写入字节（临时文件 + fsync + rename，见 02 §6.2）。
     ///
-    /// 本实现的处理是显式拒绝、绝不静默写半份快照：调用方请用
-    /// [`FileStorage::save_model`]（泛型，任何 `SnapshotView` 都能写）或
-    /// [`FileStorage::save_model_with_change`]。
-    /// 已上板 note 给 @kernel-api：若要 `save` 直接可用，需在 `api::ModelView` 上冻结一个
-    /// `fn to_snapshot_bytes(&self) -> Result<Vec<u8>, OntoError>` 之类的只读钩子。
-    fn save(&self, _model: &dyn ModelView) -> Result<(), OntoError> {
-        Err(
-            OntoError::store("api::ModelView 为空 trait，无法序列化 dyn 视图")
-                .with_hint("改用 FileStorage::save_model(&model) 或 save_model_with_change(&model)"),
-        )
+    /// 写前先校验：字节必须能被 `SnapshotModel` 吃回去，否则拒写——
+    /// 宁可不落盘，也不落一份自己都读不回来的快照。
+    fn save_bytes(&self, bytes: &[u8]) -> Result<(), OntoError> {
+        SnapshotModel::from_bytes(bytes)?;
+        atomic_write(&self.layout.snapshot_path(), bytes)
     }
 }
 
@@ -160,12 +160,23 @@ mod tests {
         m
     }
 
-    impl ModelView for StubModel {}
+    impl ModelView for StubModel {
+        fn to_canonical_bytes(&self) -> Result<Vec<u8>, OntoError> {
+            self.to_snapshot_bytes()
+        }
+    }
 
     impl SnapshotView for StubModel {
         fn to_snapshot_bytes(&self) -> Result<Vec<u8>, OntoError> {
             SnapshotModel::with_model(json!({ "node": self.node_id })).to_snapshot_bytes()
         }
+    }
+
+    /// 字节级读 + 自己解释：Q-11 后的读路径（存储层不再知道模型类型）。
+    ///
+    /// 用全路径调 trait 方法：具体类型上 `load_bytes` 会优先解析到返回 `Option` 的固有方法。
+    fn load_via_storage(st: &FileStorage) -> Result<SnapshotModel, OntoError> {
+        SnapshotModel::from_bytes(&<FileStorage as Storage>::load_bytes(st)?)
     }
 
     fn test_root(tag: &str) -> PathBuf {
@@ -180,7 +191,9 @@ mod tests {
     fn store_save_load_roundtrip_is_equivalent() {
         let root = test_root("roundtrip");
         let fs1 = FileStorage::new(&root);
-        let missing = fs1.load().err().expect("空目录读快照必须是错误，不是空模型");
+        let missing = load_via_storage(&fs1)
+            .err()
+            .expect("空目录读快照必须是错误，不是空模型");
         assert_eq!(missing.code, codes::STORE_001);
         assert!(missing.hint.unwrap().contains("onto eval"));
 
@@ -189,17 +202,15 @@ mod tests {
         };
         fs1.save_model(&stub).expect("save_model");
 
-        let loaded = fs1.load().expect("load");
-        let view = loaded
-            .as_ref();
-        let _: &dyn ModelView = view;
+        let loaded = load_via_storage(&fs1).expect("load");
+        let _: &dyn ModelView = &loaded;
         // 往返等价：落盘字节 == 重新编码字节
         let bytes = fs1.load_bytes().unwrap().unwrap();
         let model = SnapshotModel::from_bytes(&bytes).unwrap();
         assert_eq!(model.to_snapshot_bytes().unwrap(), bytes);
         assert_eq!(model.model(), &json!({"node": "Station:1"}));
 
-        // 经 api::Storage 拿到的是读得回来的视图：再存一次字节不变
+        // 字节级往返：落盘字节 → 快照容器 → 重新编码，字节不变
         let saved_again = SnapshotModel::from_bytes(&bytes).unwrap();
         fs1.save_model(&saved_again).unwrap();
         assert_eq!(fs1.load_bytes().unwrap().unwrap(), bytes);
@@ -246,7 +257,7 @@ mod tests {
         fs::write(&tmp, "{\"format\":1,\"model\":{\"node\":\"half".as_bytes()).unwrap();
 
         // 残留 tmp 存在时快照仍可读，且读的是完整旧字节
-        let loaded = st.load().expect("残留 tmp 不应影响读取");
+        let loaded = load_via_storage(&st).expect("残留 tmp 不应影响读取");
         let _ = loaded;
         assert_eq!(st.load_bytes().unwrap().unwrap(), good);
 
@@ -257,15 +268,13 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
     }
 
+    // Q-11 裁决 2：save_bytes 写前校验——非法字节一律拒写，且拒绝时不得留下任何残留。
     #[test]
-    fn store_save_rejects_opaque_model_view() {
-        struct Empty;
-        impl ModelView for Empty {}
+    fn store_save_bytes_rejects_invalid_bytes_without_writing() {
         let root = test_root("opaque");
         let st = FileStorage::new(&root);
-        let err = st.save(&Empty).unwrap_err();
+        let err = <FileStorage as Storage>::save_bytes(&st, b"not a snapshot").unwrap_err();
         assert_eq!(err.code, codes::STORE_001);
-        assert!(err.hint.unwrap().contains("save_model"));
         // 拒绝时不得凭空造出快照或目录内容
         assert!(st.load_bytes().unwrap().is_none());
         assert!(super::super::atomic::stale_tmp_paths(&st.layout().onto_dir()).is_empty());

@@ -12,8 +12,10 @@ pub const SNAPSHOT_FORMAT: u32 = 1;
 
 /// 能产出规范快照字节的模型视图。
 ///
-/// `api::ModelView` 在冻结时是空的、且不带任何序列化方法，所以「怎么写出去」由本层约定：
-/// 模型侧实现这个 trait（`SnapshotModel` 已实现），存储侧只认 `&dyn SnapshotView`。
+/// W0 冻结的 `api::ModelView` 是空 trait；Q-11 裁决后它有了
+/// `to_canonical_bytes()`，本 trait 保留为**快照形态**的专用入口（把 `model` 包进
+/// `{"format":1,...}` 并校验），而 `to_canonical_bytes` 是 `ModelView` 的一等方法。
+/// 两者对 `SnapshotModel` 是同一个产出（见下方的 impl）。
 pub trait SnapshotView: ModelView {
     /// 规范快照字节（确定性、可直接哈希）。
     fn to_snapshot_bytes(&self) -> Result<Vec<u8>, OntoError>;
@@ -96,7 +98,12 @@ impl SnapshotModel {
     }
 }
 
-impl ModelView for SnapshotModel {}
+impl ModelView for SnapshotModel {
+    /// Q-11 裁决 1：规范字节就是快照字节（本层原本就有这条派生，无需另算）。
+    fn to_canonical_bytes(&self) -> Result<Vec<u8>, OntoError> {
+        self.to_snapshot_bytes()
+    }
+}
 
 impl SnapshotView for SnapshotModel {
     fn to_snapshot_bytes(&self) -> Result<Vec<u8>, OntoError> {

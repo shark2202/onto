@@ -13,9 +13,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::api::{codes, Diagnostic, ModelView, SourceSpan};
+use crate::api::{codes, Diagnostic, ModelView, OntoError, SourceSpan};
 use crate::schema::Schema;
 use crate::version::Bitemporal;
 
@@ -299,8 +299,177 @@ impl Graph {
     }
 }
 
-/// 图的只读视图实现（api::ModelView 在 W0 是空 trait，此处按约定空实现）。
-impl ModelView for Graph {}
+/// 图的只读视图实现（05 Q-11）。
+///
+/// 规范字节 = 确定性 JSON 快照文档，顶层形态与 `store::snapshot` 的快照文档一致：
+///
+/// ```text
+/// {"format":1,"model":{"schema":{...},"entities":[...],"relations":[...]}}\n
+/// ```
+///
+/// 三条契约（R-02、R4、02 §6.1）：
+/// 1. **确定性**：数组一律由 `BTreeMap` 迭代产出（即按 id 字典序），对象键由
+///    `serde_json::Map`（底层 `BTreeMap`）排序；不写时间戳、不写绝对路径、不用随机 ID。
+/// 2. **无损**：实体/关系的全部字段（含 `properties`、`evidence_refs`、双时态、`span`）
+///    与 schema 的命名空间/类型/关系/约束全部入字节，不为「好序列化」而丢字段。
+/// 3. **可落盘**：字节能被 `store::snapshot::SnapshotModel::from_bytes` 接受，因此
+///    `Storage::save_bytes` 能原样接住它（`graph::tests` 有对这一条的断言，
+///    防止两处 format 号各改各的）。
+///
+/// 已知边界（如实登记，不在本块内假装做完）：
+/// - Q-11 裁决的签名只有 `to_canonical_bytes`，**没有**反向的 `from_canonical_bytes`，
+///   因此「字节 → Graph」的重建不在本块能力范围内。
+/// - `Schema` 当前不持有 `PropertyDef`（只有 `add_type` / `add_relation` / `add_constraint`），
+///   所以属性定义（datatype / range / enum_values / unit）不在字节里。这不是本块丢字段，
+///   而是上游还没有这条数据；上游补上后本块随之补齐，否则就是静默有损（R3）。
+impl ModelView for Graph {
+    fn to_canonical_bytes(&self) -> Result<Vec<u8>, OntoError> {
+        // 快照格式号；与 store::snapshot::SNAPSHOT_FORMAT 必须相等（有测试把关）。
+        const FORMAT: u32 = 1;
+
+        // 以下都是本块内的局部函数：brief #44 只授权改「impl ModelView for Graph 这一个块」，
+        // 所以规范化逻辑全部落在块内，不在 graph/mod.rs 里新增自由函数。
+        fn temporal_json(t: &Bitemporal) -> Value {
+            json!({
+                "valid_from": t.valid_from,
+                "valid_to": t.valid_to,
+                "tx_from": t.tx_from,
+                "tx_to": t.tx_to,
+            })
+        }
+
+        fn span_json(span: &Option<SourceSpan>) -> Value {
+            match span {
+                // SourceSpan 自带 Serialize：{"file","line","column"[,"len"]}。
+                Some(span) => serde_json::to_value(span).unwrap_or(Value::Null),
+                None => Value::Null,
+            }
+        }
+
+        fn properties_json(properties: &BTreeMap<String, Value>) -> Value {
+            // 逐项插入 serde_json::Map（底层 BTreeMap）⇒ 键序固定。
+            let mut map = serde_json::Map::new();
+            for (key, value) in properties {
+                map.insert(key.clone(), value.clone());
+            }
+            Value::Object(map)
+        }
+
+        fn schema_json(schema: &Schema) -> Value {
+            let namespaces: Vec<Value> = schema
+                .namespaces()
+                .map(|ns| {
+                    json!({
+                        "id": ns.id,
+                        "prefix": ns.prefix,
+                        "iri_base": ns.iri_base,
+                    })
+                })
+                .collect();
+
+            let types: Vec<Value> = schema
+                .types()
+                .map(|t| {
+                    json!({
+                        "id": t.id,
+                        "name": t.name,
+                        "kind": t.kind.as_str(),
+                        "label": t.label,
+                        "description": t.description,
+                        "parent": t.parent,
+                        "is_abstract": t.is_abstract,
+                    })
+                })
+                .collect();
+
+            let relations: Vec<Value> = schema
+                .relations()
+                .map(|r| {
+                    json!({
+                        "id": r.id,
+                        "name": r.name,
+                        "from": r.from_type,
+                        "to": r.to_type,
+                        "src_card": r.src_card.to_string(),
+                        "dst_card": r.dst_card.to_string(),
+                        "acyclic": r.acyclic,
+                        "inverse": r.inverse,
+                    })
+                })
+                .collect();
+
+            let constraints: Vec<Value> = schema
+                .constraints()
+                .iter()
+                .map(|c| {
+                    json!({
+                        "id": c.id,
+                        "kind": c.kind.as_str(),
+                        "target": c.target,
+                        "params": c.params,
+                        "severity": c.severity.as_str(),
+                        "message": c.message,
+                    })
+                })
+                .collect();
+
+            json!({
+                "default_namespace": schema.default_namespace(),
+                "namespaces": namespaces,
+                "types": types,
+                "relations": relations,
+                "constraints": constraints,
+            })
+        }
+
+        fn entity_json(entity: &Entity) -> Value {
+            json!({
+                "id": entity.id,
+                "type": entity.type_name,
+                "key": entity.key,
+                "properties": properties_json(&entity.properties),
+                "labels": entity.labels,
+                "evidence_refs": entity.evidence_refs,
+                "status": entity.status,
+                "temporal": temporal_json(&entity.temporal),
+                "span": span_json(&entity.span),
+            })
+        }
+
+        fn relation_json(relation: &RelationInstance) -> Value {
+            json!({
+                "id": relation.id,
+                "type": relation.type_name,
+                "from": relation.from,
+                "to": relation.to,
+                "properties": properties_json(&relation.properties),
+                "evidence_refs": relation.evidence_refs,
+                "temporal": temporal_json(&relation.temporal),
+                "span": span_json(&relation.span),
+            })
+        }
+
+        // 邻接表（out_adj / in_adj）是 entities + relations 的派生索引，可由后两组数组重建，
+        // 因此不入字节：它不携带任何不能从上面两组数组恢复的信息。
+        let entities: Vec<Value> = self.entities.values().map(entity_json).collect();
+        let relations: Vec<Value> = self.relations.values().map(relation_json).collect();
+
+        let document = json!({
+            "format": FORMAT,
+            "model": {
+                "schema": schema_json(&self.schema),
+                "entities": entities,
+                "relations": relations,
+            },
+        });
+
+        let mut bytes = serde_json::to_vec(&document)
+            .map_err(|e| OntoError::internal(format!("规范字节序列化失败: {e}")))?;
+        // 末尾单个换行：与 store::snapshot 一致，保证「文本文件 + 可直接哈希」。
+        bytes.push(b'\n');
+        Ok(bytes)
+    }
+}
 
 fn duplicate_key(id: &str, what: &str) -> Diagnostic {
     Diagnostic::error(
@@ -432,15 +601,65 @@ mod tests {
         );
     }
 
-    // 用例 4：impl ModelView for Graph 可直接当 trait object 用。
+    // 用例 4：impl ModelView for Graph —— 规范字节确定性 + 可被快照容器接受 + 无损。
     #[test]
     fn graph_implements_model_view() {
-        let graph = Graph::new(demo_schema());
-        {
-            // trait object 可用即通过；空 trait 无方法可调用。
-            let _view: &dyn ModelView = &graph;
+        fn build(reversed: bool) -> Graph {
+            let mut graph = Graph::new(demo_schema());
+            let keys = if reversed {
+                vec!["ST1", "D2", "D1"]
+            } else {
+                vec!["D1", "D2", "ST1"]
+            };
+            for key in keys {
+                if key.starts_with('S') {
+                    graph
+                        .add_entity(Entity::with_key("pv", "Station", key))
+                        .unwrap();
+                } else {
+                    graph.add_entity(device(key)).unwrap();
+                }
+            }
+            graph
+                .add_relation(RelationInstance::new(
+                    "pv:located_at/1",
+                    "located_at",
+                    "pv:Device/D1",
+                    "pv:Station/ST1",
+                ))
+                .unwrap();
+            graph
         }
-        let _boxed: Box<dyn ModelView> = Box::new(graph);
+
+        let graph = build(false);
+        let bytes = graph.to_canonical_bytes().unwrap();
+
+        // (1) 确定性：同一模型两次调用字节完全相同（R4）。
+        assert_eq!(bytes, graph.to_canonical_bytes().unwrap());
+        // 插入顺序不影响字节：遍历只由 BTreeMap 的 id 字典序决定。
+        assert_eq!(bytes, build(true).to_canonical_bytes().unwrap());
+
+        // (2) 顶层形态 = 快照文档，末尾单换行 ⇒ Storage::save_bytes 能原样接住。
+        assert_eq!(&bytes[bytes.len() - 1..], b"\n");
+        crate::store::snapshot::SnapshotModel::from_bytes(&bytes)
+            .expect("规范字节必须能被快照容器接受");
+        let doc: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(doc["format"], json!(crate::store::snapshot::SNAPSHOT_FORMAT));
+
+        // (3) 无损：schema 三类实体 + 关系 + 实体属性值都在字节里。
+        let model = &doc["model"];
+        assert_eq!(model["schema"]["types"].as_array().unwrap().len(), 3);
+        assert_eq!(model["schema"]["relations"].as_array().unwrap().len(), 1);
+        assert_eq!(model["schema"]["relations"][0]["src_card"], "1..1");
+        assert_eq!(model["entities"].as_array().unwrap().len(), 3);
+        assert_eq!(model["entities"][0]["id"], "pv:Device/D1");
+        assert_eq!(model["entities"][0]["properties"]["sn"], "D1");
+        assert_eq!(model["relations"].as_array().unwrap().len(), 1);
+        assert_eq!(model["relations"][0]["to"], "pv:Station/ST1");
+
+        // (4) 仍是 object-safe：dyn ModelView 也能调规范字节。
+        let boxed: Box<dyn ModelView> = Box::new(graph);
+        assert_eq!(boxed.to_canonical_bytes().unwrap(), bytes);
     }
 
     // 用例 5：邻接迭代按关系 id 字典序，与插入顺序无关。

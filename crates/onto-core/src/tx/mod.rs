@@ -35,7 +35,11 @@ mod tests {
         m
     }
 
-    impl ModelView for StubModel {}
+    impl ModelView for StubModel {
+        fn to_canonical_bytes(&self) -> Result<Vec<u8>, OntoError> {
+            self.to_snapshot_bytes()
+        }
+    }
 
     impl SnapshotView for StubModel {
         fn to_snapshot_bytes(&self) -> Result<Vec<u8>, OntoError> {

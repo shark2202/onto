@@ -4,6 +4,7 @@ use std::fmt;
 use std::str::FromStr;
 
 use super::error::OntoError;
+use crate::graph::Graph;
 
 /// `onto render --view` 的五个取值（03-接口与命令.md §2.2、02-设计.md §11.2）。
 ///
@@ -64,9 +65,20 @@ impl FromStr for View {
 /// 渲染适配器（02-设计.md §11；输出 SVG / Mermaid）。
 ///
 /// 约定：
+/// - **收具体类型**（05 Q-11 裁决 3）：v1 直接接收 [`Graph`]，不做 `dyn` 多态——
+///   理由与 [`Exporter`](super::Exporter) 相同（空 trait 读不到东西，复制一份只读 API
+///   只会让两处签名长期不同步）。
 /// - 同一输入两次输出字节一致；不使用随机初始位置、自增 ID 或时间戳。
 /// - 单图默认上限 2000 节点 / 5000 边，超限返回 `ONTO-LIMIT-001`（02 §11.3）。
 pub trait Renderer {
-    /// 把 `view` 渲染到 `out`。
-    fn render(&self, view: View, out: &mut dyn std::io::Write) -> Result<(), OntoError>;
+    /// 把 `graph` 的 `view` 视图渲染到 `out`。
+    ///
+    /// 渲染结果必须只由 `graph` 与 `view` 决定（确定性，02 §11.1）；模型无法在
+    /// 该视图下表达时返回 `ONTO-EXPORT-001` 或 `ONTO-LIMIT-001`，**不得静默丢节点/边**。
+    fn render(
+        &self,
+        graph: &Graph,
+        view: View,
+        out: &mut dyn std::io::Write,
+    ) -> Result<(), OntoError>;
 }
