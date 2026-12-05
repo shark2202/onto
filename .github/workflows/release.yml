@@ -1,0 +1,171 @@
+name: release
+
+# 预编译发布流水线（人类友好缺口 ③）：tag `v*` 触发 → 三平台构建 → 装配 → 挂到 Release。
+#
+# 三件事在别处已经有判据，这里**不重写**，只调用：
+#   - 许可证门禁 / 体积上限 / 两次装配逐字节相同 ⇒ scripts/package.sh --verify-twice
+#   - 两个二进制同目录（缺一个 MCP 模式就报 ONTO-IO-001，缺陷 #32）⇒ package.sh 的装配步骤 + 下面的冒烟
+#   - 下载件被校验 sha256 后安装 ⇒ scripts/install.sh（CI 里用 --from-dist 跑一遍，等于把
+#     「发出去的包能不能装上」当发布门禁，而不是等用户来报）
+#
+# 发布物（每个 target）：
+#   onto-<ver>-<target>.tar.gz          平铺 onto / onto-mcp / LICENSES.md / manifest.json
+#   onto-<ver>-<target>.tar.gz.sha256   sha256sum 格式，install.sh 就靠它校验
+# 另有一份合并的 SHA256SUMS 供 `sha256sum -c SHA256SUMS`。
+#
+# 不提交任何二进制产物（R3）：只把 tag + 这里的脚本入库，产物只存在于 Release。
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  package:
+    name: package ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # macOS arm64 / macOS x86_64 / Linux x86_64 —— install.sh 的发布矩阵与这三行必须一致
+          # （detect_target() 只认这三个三元组；不一致时脚本会明说「该平台暂无预编译产物」而不是 404）
+          - os: macos-14
+            target: aarch64-apple-darwin
+          - os: macos-14          # arm64 机器上交叉出 x86_64（clang 自带双架构 SDK，无需额外 linker）
+            target: x86_64-apple-darwin
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+    steps:
+      - uses: actions/checkout@v4
+
+      # tag 与 Cargo.toml 的版本必须一致。不然打出来的包名（onto-<ver>-<target>）与 tag 对不上，
+      # install.sh 会去下载一个不存在的资源名 —— 这种错在发布后才发现，所以提前硬拦。
+      - name: 版本一致性（tag == Cargo.toml [workspace.package] version）
+        run: |
+          set -euo pipefail
+          ver=$(awk '/^\[/ { sec = $0 }
+                     sec == "[workspace.package]" && $1 == "version" { gsub(/"/, "", $3); print $3; exit }' Cargo.toml)
+          [ -n "$ver" ] || { echo "::error::Cargo.toml 里读不到 [workspace.package] version"; exit 1; }
+          echo "VER=$ver" >> "$GITHUB_ENV"
+          [ "v$ver" = "${GITHUB_REF_NAME}" ] \
+            || { echo "::error::tag ${GITHUB_REF_NAME} 与 Cargo.toml version $ver 不一致"; exit 1; }
+          echo "tag ${GITHUB_REF_NAME} == Cargo.toml version $ver"
+
+      - name: 工具链（host 上零操作，交叉时补 target）
+        run: |
+          set -euo pipefail
+          rustc -vV
+          cargo --version
+          rustup target add "${{ matrix.target }}"
+
+      - name: 构建（release，--locked）
+        run: cargo build --release --locked --workspace --target "${{ matrix.target }}"
+
+      - name: 装配产物（许可证门禁 + 确定性自检 + 两个二进制同目录）
+        # --target：产物落在 target/<triple>/release/，产物目录名随之变
+        # --verify-twice：两次装配逐字节相同（04 §9.1 确定性），不同即退出 1
+        # --online：CI 首次构建要拉依赖；断网构建（AC-13）是另一条验收，不在这里冒充
+        # 不传 --out：产物落在 Cargo.toml [workspace.metadata.package] 的 dist_dir = target/dist
+        # （target/ 已被 .gitignore 覆盖，二进制产物没有进仓库的路径）
+        run: |
+          bash scripts/package.sh --no-build --online --verify-twice \
+            --target "${{ matrix.target }}"
+
+      - name: 冒烟：产物真能装上、MCP 真能找到同目录的 onto-mcp
+        # 这是「发布门禁」而不是「演示」：install.sh 的 --from-dist 走的正是用户那条
+        # 校验路径（manifest.json 里两个二进制的 sha256），失败即非 0。
+        run: |
+          set -euo pipefail
+          bash scripts/install.sh --from-dist "target/dist/onto-${VER}-${{ matrix.target }}" \
+            --prefix "$RUNNER_TEMP/onto-smoke"
+
+      - name: 打 tar.gz + sha256
+        run: |
+          set -euo pipefail
+          dir="target/dist/onto-${VER}-${{ matrix.target }}"
+          [ -d "$dir" ] || { echo "::error::没有产物目录 $dir"; exit 1; }
+          base=$(basename "$dir")
+          # 归档内平铺四个文件；install.sh 解包后直接在解包目录里校验并安装。
+          # 走 `gzip -n` 而不是 `tar -czf`：后者会把**当前时间**写进 gzip 头（第 4~7 字节），
+          # 同一个 tag 重跑就得到不同的 sha256 —— 那是构建噪声，不是内容差异。
+          # 归档字节**不**承诺跨重建可复现（二进制里含构建路径）；可复现的是**内容**：
+          # manifest.json 里两个二进制的 sha256 由 package.sh --verify-twice 保证，归档本身的
+          # sha256 随归档一起发布，校验永远成立。
+          tar -cf - -C "$dir" onto onto-mcp LICENSES.md manifest.json | gzip -n -9 > "target/dist/$base.tar.gz"
+          # 在产物目录内计算，校验文件里只写文件名（不带路径）
+          cd target/dist
+          if command -v sha256sum >/dev/null 2>&1; then
+            sha256sum "$base.tar.gz" > "$base.tar.gz.sha256"
+          else
+            shasum -a 256 "$base.tar.gz" > "$base.tar.gz.sha256"
+          fi
+          cat "$base.tar.gz.sha256"
+          tar -tzf "$base.tar.gz"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: onto-${{ matrix.target }}
+          path: |
+            target/dist/*.tar.gz
+            target/dist/*.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: 挂到 Release
+    needs: package
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: 汇总 SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd artifacts
+          # 排序后再合并：同一个 tag 重跑，SHA256SUMS 内容相同（确定性）
+          cat *.tar.gz.sha256 | LC_ALL=C sort -k2 > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 创建（或补传）Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME}"
+          cat > "$RUNNER_TEMP/notes.md" <<'EOF'
+          预编译二进制（无需 Rust 工具链）。
+
+          ## 一行安装
+
+          ```sh
+          curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install.sh | sh
+          ```
+
+          装到 `~/.local/bin`，**两个**二进制（`onto` 与 `onto-mcp`）落在同一目录 ——
+          `onto mcp` 是代理，缺 `onto-mcp` 会报 `ONTO-IO-001`。
+
+          ## 手工校验
+
+          ```sh
+          sha256sum -c SHA256SUMS        # 或 macOS: shasum -a 256 -c SHA256SUMS
+          ```
+
+          支持平台：macOS arm64 / macOS x86_64 / Linux x86_64。
+          EOF
+          # 幂等：tag 重推/重跑时只补传产物，不再造第二个 Release
+          if gh release view "$tag" >/dev/null 2>&1; then
+            echo "release $tag 已存在 —— 只补传产物"
+          else
+            gh release create "$tag" --title "$tag" --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+          gh release upload "$tag" artifacts/*.tar.gz artifacts/*.tar.gz.sha256 artifacts/SHA256SUMS --clobber
+          gh release view "$tag" --json tagName,assets --jq '.tagName, (.assets[].name)'
