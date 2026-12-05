@@ -972,7 +972,8 @@ fn owl_非法参数报_mcp_001_且越界不写字节() {
     let path = write_model(&root, "clean.ofn", OWL_CLEAN);
     let frames = vec![
         tool_call(1, "owl_import", json!({ "path": "../../etc/passwd" })),
-        tool_call(2, "owl_export", json!({ "path": path, "format": "rdfxml" })),
+        // `jsonld` 是真未知格式（`rdfxml` 现在是支持格式——见下面「格式面同源」用例）
+        tool_call(2, "owl_export", json!({ "path": path, "format": "jsonld" })),
         tool_call(
             3,
             "owl_export",
@@ -1276,6 +1277,147 @@ fn owl_diff_语义相同为空_真改只报一条_两次字节相同() {
         stdouts.push(run.stdout);
     }
     assert_eq!(stdouts[0], stdouts[1], "两次独立进程的 stdout 必须逐字节相同");
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// 10b. 格式面同源（04 AC-30 的能力面）：四种格式各 export + import，公理数一致
+// ---------------------------------------------------------------------------
+
+/// 03 §2.2 的四个格式值，与 `onto_cli::owl::FORMATS` 与 `owl::OWL_FORMATS` 同一集合。
+const FORMATS: [&str; 4] = ["functional", "rdfxml", "turtle", "owlxml"];
+
+/// 四种格式各一次 `owl_export` + 一次 `owl_import`，公理数必须与 functional 基准相同。
+///
+/// 判据（不是「能跑通」）：① 每个格式的产物真的落地且 `bytes > 0`；② 读回来的
+/// `data.format` = 推断出的格式（写出的扩展名必须能被读入侧认回，否则往返靠人脑翻译）；
+/// ③ 四种格式的**公理数与各类计数逐项相等**——格式是编码，不是语义。
+#[test]
+fn owl_四种格式各往返一次且公理数一致() {
+    let root = temp_root("owl-formats");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+
+    let baseline = tool_data(&root, "owl_import", json!({ "path": path }));
+    assert_eq!(baseline["ok"], json!(true), "{baseline}");
+    assert_eq!(
+        baseline["data"]["format"],
+        json!("functional"),
+        "省略 format 时按扩展名（.ofn）判，不是硬编码默认值"
+    );
+    let axioms = baseline["data"]["axioms"].as_u64().unwrap();
+    assert!(axioms >= 11, "样本至少 11 条公理，实际 {axioms}");
+
+    let mut extensions: Vec<String> = Vec::new();
+    for format in FORMATS {
+        // --- export：`format` 是目标格式，源格式按扩展名（.ofn ⇒ functional）---
+        let exported = tool_data(&root, "owl_export", json!({ "path": path, "format": format }));
+        assert_eq!(exported["ok"], json!(true), "{format}: {exported}");
+        assert_eq!(exported["data"]["format"], json!(format), "{format}");
+        let out = exported["data"]["out"].as_str().unwrap().to_string();
+        let bytes = exported["data"]["bytes"].as_u64().unwrap();
+        assert!(bytes > 0, "{format} 产出 {bytes} 字节");
+        assert_eq!(
+            exported["data"]["sha256"].as_str().unwrap().len(),
+            64,
+            "{format} 必须给 sha256"
+        );
+        let ext = out.rsplit_once('.').unwrap().1.to_string();
+        extensions.push(ext.clone());
+        assert!(root.join(&out).is_file(), "{format} 产物必须落地: {out}");
+
+        // --- import：不写 format，靠扩展名认回（写出扩展名 == 读入识别的扩展名）---
+        let inferred = tool_data(&root, "owl_import", json!({ "path": out }));
+        assert_eq!(inferred["ok"], json!(true), "{format}: {inferred}");
+        assert_eq!(
+            inferred["data"]["format"],
+            json!(format),
+            "扩展名 `.{ext}` 必须识别成 `{format}`"
+        );
+        assert_eq!(
+            inferred["data"]["axioms"], baseline["data"]["axioms"],
+            "{format} 往返后公理数必须与 functional 基准相同"
+        );
+        for key in [
+            "classes",
+            "object_properties",
+            "data_properties",
+            "annotation_properties",
+            "named_individuals",
+            "datatypes",
+            "sub_class_of",
+            "class_assertions",
+        ] {
+            assert_eq!(
+                inferred["data"][key], baseline["data"][key],
+                "{format} 往返后 `{key}` 必须不变（格式是编码，不是语义）"
+            );
+        }
+
+        // --- 显式给 format 与靠扩展名推断必须同一条路 ---
+        let explicit = tool_data(&root, "owl_import", json!({ "path": out, "format": format }));
+        assert_eq!(explicit["data"], inferred["data"], "{format}: 两条路必须一致");
+    }
+
+    // 四种默认扩展名互不相同（否则 `.owl`/`.owx` 撞车就会静默换格式）
+    extensions.sort_unstable();
+    extensions.dedup();
+    assert_eq!(extensions.len(), 4, "四种格式的默认扩展名必须互不相同");
+
+    // R4：同一输入两次导出逐字节相同
+    for format in FORMATS {
+        let once = tool_data(&root, "owl_export", json!({ "path": path, "format": format }));
+        let twice = tool_data(&root, "owl_export", json!({ "path": path, "format": format }));
+        assert_eq!(once["data"]["sha256"], twice["data"]["sha256"], "{format}");
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+/// 未知格式：报 `ONTO-MCP-001` + **列出四个可用格式**，且**不回退**到 functional（零写入）。
+///
+/// 「回退」有两种可观测形态，两种都必须被判掉：① 产物被落地（调用方以为成功）；
+/// ② 信封 `ok=true` 且 `data.format` 变成了 functional。
+#[test]
+fn owl_未知格式报_mcp_001_并列出四种可用格式() {
+    let root = temp_root("owl-unknown-format");
+    let path = write_model(&root, "clean.ofn", OWL_CLEAN);
+    // 先造一份真正的 OWL/XML 产物（第 5 帧要用它证明「大小写不敏感」不是把合法输入当未知）
+    let run = run_in(
+        &root,
+        &[tool_call(0, "owl_export", json!({ "path": path, "format": "owlxml", "out": "out/m.owx" }))],
+        &[],
+    );
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let frames = vec![
+        tool_call(1, "owl_import", json!({ "path": "out/m.owx", "format": "jsonld" })),
+        tool_call(
+            2,
+            "owl_export",
+            json!({ "path": path, "format": "n3", "out": "out/x.n3" }),
+        ),
+        // 别名也不算：`owx` 是扩展名不是格式名。诊断里列的是规范名，接受集不许比列出集大。
+        tool_call(3, "owl_import", json!({ "path": "out/m.owx", "format": "owx" })),
+        // 大小写不敏感：`OWLXML` 是**支持**的（否则是把合法输入当未知）
+        tool_call(4, "owl_import", json!({ "path": "out/m.owx", "format": "OWLXML" })),
+    ];
+    let run = run_in(&root, &frames, &[]);
+    assert_eq!(run.code, 0, "stderr: {}", run.stderr);
+    let responses = parse_responses(&run.stdout);
+
+    for index in [0, 1, 2] {
+        let data = error_envelope(&responses[index]);
+        assert_eq!(code_of(data), Some("ONTO-MCP-001"), "{}", responses[index]);
+        let message = data["diagnostics"][0]["message"].as_str().unwrap();
+        for format in FORMATS {
+            assert!(message.contains(format), "诊断必须列出 `{format}`：{message}");
+        }
+    }
+    assert!(
+        !root.join("out/x.n3").exists(),
+        "被拒绝的导出不许留下文件（回退会留下产物）"
+    );
+    let tolerant = envelope(&responses[3]);
+    assert_eq!(tolerant["ok"], json!(true), "{tolerant}");
+    assert_eq!(tolerant["data"]["format"], json!("owlxml"));
     let _ = fs::remove_dir_all(&root);
 }
 
