@@ -26,6 +26,8 @@ pub const OPTIONS: &[&str] = &[
     "add", "remove",
     // 03 §2.2 / brief #454 `watch --emit`：输出目录、视图集（逗号分隔）、轮询间隔毫秒。
     "emit", "views", "interval",
+    // brief #464 `init --template minimal|owl`：取值面在 [`crate::init::TEMPLATES`]。
+    "template",
 ];
 
 /// **双值**选项（一次吃掉两个 token）。
@@ -165,10 +167,10 @@ pub fn parse<I: IntoIterator<Item = String>>(argv: I) -> Result<Args, String> {
 
 /// 已实现的能力小结，用于用法错误提示（不假装更多）。
 pub fn implemented_summary() -> &'static str {
-    "eval / validate / lint / query / diff / merge / mcp / spec / \
+    "eval / validate / lint / query / diff / merge / mcp / spec / init / \
      owl import|export|check|profile|render|edit|diff / \
      tx begin|write|commit|rollback / \
      export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... / \
      watch --emit ... \
-     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename --adapter --emit --views --interval --once）"
+     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename --adapter --emit --views --interval --once --template）"
 }

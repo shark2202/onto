@@ -10,6 +10,8 @@
 //! 复跑：`cargo test -p onto-cli`（`mcp` 用例需要 `cargo build --workspace`）
 
 use std::fs;
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -2888,5 +2890,205 @@ fn watch_usage_errors_exit_2() {
         !root.join("out").exists(),
         "用法错误必须在写任何文件之前失败"
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// brief #464：`onto init` —— 一条命令生成一个**当场能通过校验**的项目
+//
+// 判据只认「进程 + 退出码 + 真实落盘字节」，不 import 被测实现。四件事各一条用例：
+// (1) minimal 生成后 `validate` 绿；(2) owl 模板生成后 `owl check` 绿；
+// (3) 目标目录非空 ⇒ 退出码 2 且**零落盘**；(4) 两次 init 到不同目录**逐字节相同**。
+// 另加两条：(5) README 里写的那三条"下一步命令"必须真能跑绿（否则 README 是假广告）；
+// (6) 写失败（目录只读）也必须**不留半成品**。
+// ---------------------------------------------------------------------------
+
+/// 列目录（排序后比较，读取顺序不是判据）。
+fn dir_listing(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .filter_map(Result::ok)
+        .map(|e| e.file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+#[test]
+fn init_minimal_writes_a_project_that_validates_immediately() {
+    // 零参数：直接在 `--root`（空目录）里生成，不要求用户先想一个目录名。
+    let root = temp_root("init-minimal");
+    let (code, stdout, stderr) = run(&root, &["init", "--json"]);
+    assert_eq!(code, 0, "init 必须零参数可跑: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], true, "{stdout}");
+    assert_eq!(env["data"]["template"], "minimal");
+    assert_eq!(env["data"]["dir"], ".");
+    assert_eq!(env["data"]["files"], json!(["model.onto", "README.md"]));
+    // 自检证据进信封：生成时**真的**跑过一次 validate（不是"应该能过"）
+    assert_eq!(env["data"]["checks"][0]["check"], "validate", "{stdout}");
+    assert_eq!(env["data"]["checks"][0]["ok"], true, "{stdout}");
+    assert_eq!(dir_listing(&root), vec!["README.md", "model.onto"]);
+    assert!(no_tmp_residue(&root), "原子写不许留 .tmp 残渣");
+
+    // 判据（1）：生成后**立刻** `validate` 通过（新的进程、真实文件）。
+    let (code, stdout, _) = run(&root, &["validate", "model.onto", "--json"]);
+    assert_eq!(code, 0, "生成的项目必须当场通过校验: {stdout}");
+    let env = envelope(&stdout);
+    assert!(codes_of(&env).is_empty(), "不该有任何诊断: {stdout}");
+    assert_eq!(env["data"]["counts"]["types"], 3, "{stdout}");
+    assert_eq!(env["data"]["counts"]["relations"], 1, "{stdout}");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn init_owl_template_passes_owl_check() {
+    let root = temp_root("init-owl");
+    let (code, stdout, stderr) = run(&root, &["init", "proj", "--template", "owl", "--json"]);
+    assert_eq!(code, 0, "owl 模板必须生成成功: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["dir"], "proj");
+    assert_eq!(
+        env["data"]["files"],
+        json!(["model.onto", "ontology.ofn", "README.md"])
+    );
+    // 两个模型各自的自检都在信封里（minimal 的 validate + owl 的 check）
+    let checks = env["data"]["checks"].as_array().unwrap();
+    assert_eq!(checks.len(), 2, "{stdout}");
+    assert_eq!(dir_listing(&root.join("proj")), vec!["README.md", "model.onto", "ontology.ofn"]);
+
+    // 判据（2）：`owl check` 真跑（另一个进程、真实文件），必须 clean。
+    let (code, stdout, stderr) = run(&root, &["owl", "check", "proj/ontology.ofn", "--json"]);
+    assert_eq!(code, 0, "owl 模板必须通过 owl check: {stdout}{stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["clean"], true, "{stdout}");
+    assert_eq!(env["data"]["counts"]["total"], 0, "{stdout}");
+    // 内容对得上 brief：2 个类 + 1 个对象属性 + 1 条 SubClassOf
+    let (code, stdout, _) = run(&root, &["owl", "import", "proj/ontology.ofn", "--json"]);
+    assert_eq!(code, 0, "{stdout}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["counts"]["classes"], 2, "{stdout}");
+    assert_eq!(env["data"]["counts"]["object_properties"], 1, "{stdout}");
+    assert_eq!(env["data"]["counts"]["sub_class_of"], 1, "{stdout}");
+    // owl 模板同样自带一个能校验的 model.onto
+    let (code, _, _) = run(&root, &["validate", "proj/model.onto", "--json"]);
+    assert_eq!(code, 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn init_refuses_non_empty_target_and_writes_nothing() {
+    let root = temp_root("init-nonempty");
+    fs::write(root.join("mine.onto"), "namespace pv\n").unwrap();
+    let before = dir_listing(&root);
+
+    // 零参数：`--root` 本身非空 ⇒ 拒绝（这就是"绝不在已有项目上覆盖"）
+    let (code, stdout, stderr) = run(&root, &["init"]);
+    assert_eq!(code, 2, "非空目录是用法错误（退出码 2）: {stdout}{stderr}");
+    assert!(stdout.is_empty(), "用法错误不往 stdout 写信封: {stdout}");
+    assert!(stderr.contains("非空"), "要说清为什么拒绝: {stderr}");
+    assert_eq!(dir_listing(&root), before, "拒绝必须零落盘");
+
+    // 子目录同一条判据，并且拒绝时**不许**把目录建出来
+    fs::create_dir(root.join("sub")).unwrap();
+    fs::write(root.join("sub/x.txt"), "x").unwrap();
+    let (code, _, stderr) = run(&root, &["init", "sub"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(dir_listing(&root.join("sub")), vec!["x.txt"], "拒绝必须零落盘");
+    assert!(!root.join("sub/model.onto").exists());
+
+    // 目标是文件（不是目录）⇒ 同样拒绝，不覆盖文件
+    let (code, _, stderr) = run(&root, &["init", "mine.onto"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert_eq!(fs::read_to_string(root.join("mine.onto")).unwrap(), "namespace pv\n");
+
+    // 未知模板必须报用法错（不许静默退回 minimal）
+    let (code, _, stderr) = run(&root, &["init", "fresh", "--template", "nope"]);
+    assert_eq!(code, 2, "{stderr}");
+    assert!(stderr.contains("minimal") && stderr.contains("owl"), "{stderr}");
+    assert!(!root.join("fresh").exists(), "参数错误不许创建目录");
+
+    // 反向：不存在的多层子目录是真能建出来并落盘的（拒绝的是"非空"，不是"多层"）
+    let (code, _, stderr) = run(&root, &["init", "a/b/c", "--template", "owl"]);
+    assert_eq!(code, 0, "多层新目录必须能生成: {stderr}");
+    assert_eq!(dir_listing(&root.join("a/b/c")), vec!["README.md", "model.onto", "ontology.ofn"]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn init_is_byte_identical_across_directories() {
+    // 判据（4）：两次 init 到**不同目录**逐字节相同 —— 没有时间戳、没有绝对路径、
+    // 没有随机 ID。两份模板各比一次（README 内容不同，但同模板必须一样）。
+    let root = temp_root("init-deterministic");
+    for (a, b, template) in [
+        ("a", "b", "minimal"),
+        ("c", "d", "owl"),
+    ] {
+        let (code, _, stderr) = run(&root, &["init", a, "--template", template]);
+        assert_eq!(code, 0, "{stderr}");
+        let (code, _, stderr) = run(&root, &["init", b, "--template", template]);
+        assert_eq!(code, 0, "{stderr}");
+        for name in ["model.onto", "README.md", "ontology.ofn"] {
+            let left = root.join(a).join(name);
+            let right = root.join(b).join(name);
+            if !left.exists() {
+                assert!(!right.exists(), "{template}: {name} 应当两边都没有");
+                continue;
+            }
+            let (lb, rb) = (fs::read(&left).unwrap(), fs::read(&right).unwrap());
+            assert_eq!(lb, rb, "{template}/{name} 两次生成必须逐字节相同");
+            let text = String::from_utf8(lb).unwrap();
+            assert!(!text.contains("/Users/") && !text.contains("/private/"), "{name} 含绝对路径");
+            assert!(
+                !text.contains(root.to_str().unwrap()),
+                "{name} 不许把目标目录的绝对路径写进内容"
+            );
+        }
+        assert_eq!(dir_listing(&root.join(a)), dir_listing(&root.join(b)));
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn init_readme_next_steps_all_run_green() {
+    // README 承诺的三条命令必须真能跑绿 —— 否则生成的是一个"文档说能用"的项目。
+    let root = temp_root("init-readme");
+    let (code, _, stderr) = run(&root, &["init"]);
+    assert_eq!(code, 0, "{stderr}");
+    for args in [
+        vec!["validate", "model.onto"],
+        vec!["render", "--view", "schema", "model.onto", "--out", "schema.svg"],
+        vec!["query", "Station -> Device", "model.onto", "--format", "json"],
+        vec!["watch", "--emit", ".onto/views", "--once", "model.onto"],
+    ] {
+        let (code, stdout, stderr) = run(&root, &args);
+        assert_eq!(code, 0, "README 里的 `{:?}` 必须能跑: {stdout}{stderr}", args);
+    }
+    assert!(root.join("schema.svg").exists());
+    assert!(root.join(".onto/views/manifest.json").exists());
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn init_failure_leaves_no_partial_project() {
+    // 写失败（目标目录只读）⇒ 非 0 退出且**不留半成品**。
+    // 以 root 运行时 0555 拦不住写入，此时跳过（不假装验过）。
+    let root = temp_root("init-rollback");
+    let target = root.join("ro");
+    fs::create_dir(&target).unwrap();
+    let mut perms = fs::metadata(&target).unwrap().permissions();
+    perms.set_mode(0o555);
+    fs::set_permissions(&target, perms.clone()).unwrap();
+    let probe = target.join(".probe");
+    let enforced = fs::write(&probe, b"x").is_err();
+    let _ = fs::remove_file(&probe);
+
+    if enforced {
+        let (code, _, stderr) = run(&root, &["init", "ro"]);
+        assert_ne!(code, 0, "只读目录必须失败: {stderr}");
+        assert_eq!(dir_listing(&target), Vec::<String>::new(), "失败不许留文件: {stderr}");
+    }
+    perms.set_mode(0o755);
+    fs::set_permissions(&target, perms).unwrap();
     let _ = fs::remove_dir_all(&root);
 }

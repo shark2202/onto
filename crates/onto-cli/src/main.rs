@@ -27,6 +27,7 @@
 
 mod adapter;
 mod args;
+mod init;
 mod output;
 mod owl;
 mod pipeline;
@@ -134,6 +135,8 @@ fn run() -> i32 {
         "mcp" => cmd_mcp(&args, &sandbox, adapter),
         "export" => cmd_export(&args, &out, &sandbox, adapter),
         "spec" => cmd_spec(&args, &out),
+        // 人类友好缺口 ③（brief #464）：一条命令生成一个**当场能通过校验**的项目骨架。
+        "init" => init::cmd_init(&args, &out, &sandbox),
         // OWL 2 命令面（03 §2.2 的 `owl import|export|check|profile|render|edit|diff`）。
         // 全部接线在 `owl` 模块里，本入口不改松任何判据（02 §19.7 同源要求）。
         "owl" => owl::cmd_owl(&args, &out, &sandbox),
@@ -194,6 +197,7 @@ fn print_help() {
     println!("query: onto query '<A -> B -> C>' [源文件] [--where '<段.属性 op 值>']... [--format table|json|jsonl] [--limit N]");
     println!("diff:  onto diff <base> <target> [--summary]");
     println!("merge: onto merge <base> <ours> <theirs> [--out <path>]（有冲突则退出码 4 且不写文件）");
+    println!("init:   onto init [<dir>] [--template minimal|owl]（生成 model.onto + README.md；owl 另加 ontology.ofn；目标目录非空则拒绝，退出码 2）");
     println!("render: onto render --view schema|instance|evidence|state|impact [源文件] [--out <path.svg>]");
     println!("watch:  onto watch --emit <dir> [--views schema,instance,evidence,state,impact] [--interval <ms>] [--once] [<source>]（默认全视图/300ms；模型未变则零写入）");
     println!("export: onto export --format jsonld|shacl|sql|mermaid|svg [源文件] [--out <path>] [--view <view>]");
