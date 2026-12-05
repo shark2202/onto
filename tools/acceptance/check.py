@@ -39,14 +39,25 @@ VERDICTS_DIR = os.path.join(REPO, "org", "verdicts")
 # 正确地报 ONTO-SEC-001 —— 那是取证路径非法，不是实现有问题。沙箱不放宽，改的是取证方式。
 WORK_BASE_REL = os.path.join("target", "acceptance")
 # 规格文件的唯一覆盖点（自测用：喂一份**受控规格**证明「期望集是解析出来的，不是抄写的」）。
-# 生产跑法不读这个环境变量。
-SPEC_03 = (os.environ.get("ONTO_ACCEPTANCE_SPEC_03")
-           or os.path.join(REPO, "03-接口与命令.md"))
+# 生产跑法不读这些环境变量。文档 id → 仓库内默认路径；覆盖值在**调用时**读环境 ——
+# 自证脚本要在同一进程里反复换受控规格（brief #442 的「规格漂移」）。
+_SPEC_DOC_DEFAULT = {
+    "03": os.path.join(REPO, "03-接口与命令.md"),
+    "05": os.path.join(REPO, "05-追踪矩阵与路线图.md"),
+}
+_SPEC_DOC_ENV = {"03": "ONTO_ACCEPTANCE_SPEC_03", "05": "ONTO_ACCEPTANCE_SPEC_05"}
+
+
+def spec_doc_path(doc):
+    """规格文档的实际路径：`ONTO_ACCEPTANCE_SPEC_<doc>` 给的**受控规格**优先，否则仓库那份。"""
+    return os.environ.get(_SPEC_DOC_ENV.get(doc, ""), "") or _SPEC_DOC_DEFAULT[doc]
+
+
+SPEC_03 = spec_doc_path("03")
 SPEC_04 = os.path.join(REPO, "04-验收与测试.md")
 # 05（追踪矩阵与路线图）里的裁决行也是规格面：适配器入口的形状（Q-22）在 03 与 05 两处
 # 都可能被声明，取值的**唯一**来源是文档，不是判据里的一次抄写。
-SPEC_05 = (os.environ.get("ONTO_ACCEPTANCE_SPEC_05")
-           or os.path.join(REPO, "05-追踪矩阵与路线图.md"))
+SPEC_05 = spec_doc_path("05")
 CMD_TIMEOUT = 60
 
 PASS, FAIL, NOTRUN = "PASS", "FAIL", "NOT-RUN"
@@ -423,42 +434,82 @@ def load_owl_format_tools():
 ADAPTER_FLAG = "--adapter"
 _ADAPTER_DECL_RE = re.compile(r"--adapter\s*<\s*([^>]+?)\s*>")
 
+# 取值域的**来源表**默认值（用例可在 `probe_adapters["spec_sources"]` 里给一份，ac18.py 就给了）。
+# 顺序 = 优先级；`authority` 的文档才是取值域来源，其余只做**对照展示**（detail 里的 `文档03=…`）。
+DEFAULT_ADAPTER_SPEC_SOURCES = (
+    {"doc": "05", "label": "文档05", "authority": True},
+    {"doc": "03", "label": "文档03", "authority": False},
+)
 
-def load_adapter_spec():
-    """返回 `(flag, [取值…], {出处: [取值…]})`，取值域**解析自**规格文档。
+
+def _adapter_decls_in(path):
+    """一篇规格里 `--adapter <a|b>` 声明的取值元组集合（markdown 的 `\\|` 转义照收）。"""
+    text = open(path, encoding="utf-8").read()
+    found = set()
+    for m in _ADAPTER_DECL_RE.finditer(text):
+        vals = tuple(sorted({v.strip() for v in re.split(r"\\?\|", m.group(1)) if v.strip()}))
+        if vals:
+            found.add(vals)
+    return found
+
+
+def load_adapter_spec(sources=None):
+    """返回 `(flag, [取值…], {展示名: [取值…]})`，取值域**解析自**规格文档。
+
+    `sources` 是用例声明的来源表（`probe_adapters["spec_sources"]`），缺省
+    `DEFAULT_ADAPTER_SPEC_SOURCES`（05 主、03 对照）。每个来源的路径可被
+    `ONTO_ACCEPTANCE_SPEC_<doc>` **受控覆盖**；没设就是仓库里那份。
 
     规则（缺一不可审）：
-      · 03 与 05 里出现**任何** `--adapter <a|b>` 声明都算数（markdown 的 `\\|` 转义照收）；
-      · 两处（或多处）声明必须**一致**，不一致 = 规格自相矛盾 ⇒ 拒绝拿它判人；
-      · 一处声明都没有 ⇒ 硬错（不能拿空集当「全部接受」，也不能凭空发明取值）。
+      · 单个文档里多处**互相矛盾**的声明 ⇒ 拒绝判人（同一份规格自己打架）；
+      · **受控**文档（被 env 覆盖过的）构成权威面：它们之间必须一致，不一致 ⇒ 拒绝判人；
+        取值域取其中**优先级最高**的那个 —— 受控规格就是这一跑的规格（brief #442）；
+        其余文档只做对照，不同步时在 detail 里明示，不静默也不改红/绿；
+      · 生产跑法（没有任何受控覆盖）行为不变：**所有**声明了的文档必须一致，不一致 ⇒ 拒绝判人；
+      · 权威面一个声明都没有 ⇒ 回落到任意声明了的文档；全都没声明 ⇒ 硬错
+        （不拿空集当「全部接受」，也不凭空发明取值）。
     """
-    decls = {}
-    for label, path in (("03", SPEC_03), ("05", SPEC_05)):
+    sources = list(sources or DEFAULT_ADAPTER_SPEC_SOURCES)
+    per = []
+    for s in sources:
+        doc = str(s["doc"])
+        label = str(s.get("label") or ("文档" + doc))
+        env = s.get("env") or _SPEC_DOC_ENV.get(doc) or ("ONTO_ACCEPTANCE_SPEC_%s" % doc)
+        override = os.environ.get(env) or ""
+        path = override or _SPEC_DOC_DEFAULT.get(doc) or ""
+        if not path:
+            raise SystemExit("check: 规格来源 %s 无默认路径且未给 env（doc=%r）—— 来源表写错了"
+                             % (label, doc))
         try:
-            text = open(path, encoding="utf-8").read()
+            found = _adapter_decls_in(path)
         except OSError as e:
-            if label == "03":
-                raise SystemExit("check: 读不到规格 %s: %s" % (path, e))
-            continue
-        found = set()
-        for m in _ADAPTER_DECL_RE.finditer(text):
-            vals = tuple(sorted({v.strip() for v in re.split(r"\\?\|", m.group(1)) if v.strip()}))
-            if vals:
-                found.add(vals)
-        if found:
-            decls[label] = found
-    if not decls:
+            if override:
+                raise SystemExit("check: 读不到受控规格 %s（%s=%s）: %s" % (label, env, path, e))
+            found = set()
+        if len(found) > 1:
+            raise SystemExit(
+                "check: %s（%s）里 `--adapter` 有多处互相矛盾的声明（%s）—— 拒绝拿它判人"
+                % (label, path, "; ".join(",".join(v) for v in sorted(found))))
+        per.append({"label": label, "path": path, "override": bool(override),
+                    "authority": bool(s.get("authority", True)),
+                    "values": sorted(next(iter(found))) if found else []})
+
+    declared = [p for p in per if p["values"]]
+    if not declared:
         raise SystemExit(
-            "check: 03/05 里都找不到 `--adapter <…>` 取值域 —— 适配器入口无从反解（不许猜）")
-    merged = set()
-    for found in decls.values():
-        merged |= found
-    if len(merged) > 1:
+            "check: 规格里都找不到 `--adapter <…>` 取值域（看过 %s）—— 适配器入口无从反解（不许猜）"
+            % ", ".join("%s:%s" % (p["label"], p["path"]) for p in per))
+    # 受控覆盖点优先：它们就是这一跑的规格，必须彼此一致；其余文档只做对照。
+    controlled = [p for p in declared if p["override"]]
+    authorities = controlled or declared
+    if len({tuple(p["values"]) for p in authorities}) > 1:
         raise SystemExit(
             "check: 规格里 `--adapter` 的取值域声明不一致（%s）—— 规格自相矛盾，拒绝继续"
-            % "; ".join("%s: %s" % (k, sorted(v)) for k, v in sorted(decls.items())))
-    values = sorted(next(iter(merged)))
-    return ADAPTER_FLAG, values, dict((k, sorted(next(iter(v)))) for k, v in sorted(decls.items()))
+            % "; ".join("%s: %s" % (p["label"], p["values"]) for p in authorities))
+    auth = [p for p in authorities if p["authority"]] or authorities
+    domain = auth[0]
+    declared_in = dict((p["label"], p["values"]) for p in per)
+    return ADAPTER_FLAG, list(domain["values"]), declared_in
 
 
 def diag_codes(env):
@@ -2279,7 +2330,7 @@ def chk_adapter_surface(ctx, step, rec, cap):
     内存 Storage —— 那要观测实现内部（从实现写判据），而「字节存取路径换了、字节不变」
     本来就是它的外部语义。
     """
-    flag, values, declared_in = load_adapter_spec()
+    flag, values, declared_in = load_adapter_spec(step.get("spec_sources"))
     probe = _adapter_probe(ctx, cap)
     runs = _adapter_runs(probe)
     by = dict((r["adapter"], r) for r in runs)
@@ -2318,12 +2369,17 @@ def chk_adapter_surface(ctx, step, rec, cap):
             missing = [v for v in doc if not _id_token_hit(msg, v)]
             if missing:
                 problems.append("拒绝 %s 的报文没列出可用值 %s（R3）" % (unknown, missing))
-    where = " ｜ ".join("文档%s=%s" % (k, (_fmt_set(declared_in[k]) if declared_in.get(k)
-                                        else "未列出")) for k in ("03", "05"))
+    # 展示名由**用例**声明（ac18.py 的 `ADAPTER_SPEC_SOURCES` 给 `文档05`/`文档03`），
+    # 判据里不再写死文档号；受控规格之外的文档不同步时**明示**，不静默。
+    where = " ｜ ".join("%s=%s" % (label, _fmt_set(vs) if vs else "未列出")
+                        for label, vs in declared_in.items())
+    drift = ["%s=%s" % (label, _fmt_set(vs)) for label, vs in declared_in.items()
+             if vs and sorted(vs) != list(values)]
     ok = not problems
     return ok, ("%s=%s ｜ 入口面: %s ｜ CLI 认 %s / 拒 %s ｜ %s" % (
         flag, _fmt_set(doc), where, _fmt_set(accepted), unknown or "（未探）",
-        "；".join(problems) if problems else "规格取值全认、规格外必拒且列出可用值"))
+        "；".join(problems) if problems else "规格取值全认、规格外必拒且列出可用值"
+        + ("（未受控文档不同步，取值域以受控规格为准：%s）" % "、".join(drift) if drift else "")))
 
 
 def chk_adapter_identity(ctx, step, rec, cap):
@@ -2341,7 +2397,8 @@ def chk_adapter_identity(ctx, step, rec, cap):
 
     labels = [r["adapter"] for r in runs]
     if DEFAULT_ADAPTER_LABEL not in labels:
-        return False, "探针里没有默认运行（不加 %s）—— 基准侧不可判定" % load_adapter_spec()[0]
+        return False, ("探针里没有默认运行（不加 %s）—— 基准侧不可判定"
+                       % load_adapter_spec(step.get("spec_sources"))[0])
 
     problems = []
     for r in runs:
@@ -3604,7 +3661,7 @@ def _probe_adapters(ctx, step, rerun):
     取值域（05 ?-22）。抄一份的后果是规格换形状时判据不变而假红/假绿。
     """
     spec = step["probe_adapters"]
-    flag, values, declared_in = load_adapter_spec()
+    flag, values, declared_in = load_adapter_spec(spec.get("spec_sources"))
     unknown = str(spec.get("unknown") or "").strip()
     base_tpl = spec.get("baseline")
     base = {"path": (ctx.expand(base_tpl) if base_tpl else ""), "sha": None, "bytes": None}
