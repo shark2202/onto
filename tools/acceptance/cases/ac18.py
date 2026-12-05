@@ -19,9 +19,16 @@ JSON-LD 输出一致，且核心无需修改。
   ② **第二条载入路径**（stub 适配器）走同一内核、给出同一诊断集合与同一份规范化 JSON-LD —— S2；
   ③ 「核心无需修改」= 两条路径的产物**逐字节相同**（适配器只换存储/导出实现，不改内核语义）。
 
-`--adapter` 的**取值域从规格反解**（`check.load_adapter_spec()` 读 05 §Q-22 与 03 的
-`--adapter <a|b>` 声明），用例里不写死 `file`/`stub`：抄一份进判据的代价是双向的 ——
-规格加一个适配器而判据没跟上 ⇒ 假红；判据多一个规格里没有的 ⇒ 假绿。
+`--adapter` 的**取值域从规格反解**（`check.load_adapter_spec()` 按下面的
+`ADAPTER_SPEC_SOURCES` 读 05 §Q-22 与 03 的 `--adapter <a|b>` 声明），用例里不写死
+`file`/`stub`：抄一份进判据的代价是双向的 —— 规格加一个适配器而判据没跟上 ⇒ 假红；
+判据多一个规格里没有的 ⇒ 假绿。
+
+**规格漂移**（brief #442 / selftest ㊴e）：来源表里的每个文档都能被
+`ONTO_ACCEPTANCE_SPEC_<doc>` 换成一份**受控规格**（例如 `ONTO_ACCEPTANCE_SPEC_05=<file>`）。
+受控的那份就是**这一跑的规格**，取值域从它反解；detail 里按 `文档05={file}` 的形状打印
+（集合字典序、花括号包裹）。没设就从仓库的 05 读。判据里没有一处写死取值域，所以「规格里
+只剩 file」时用例仍然 PASS —— 那证明期望集是**解析出来的**，而不是抄了一份进判据。
 
 S2 是**探针**（`probe_adapters`）：默认（不加 flag）+ 每个规格取值 + 一个规格外的名字，
 各跑一条真进程，取齐「退出码 / 产物 sha256 / 诊断三元组 / 报文」。两条断言分开：
@@ -42,6 +49,15 @@ SPEC = ("04 §三 AC-18；01 R-16（P2 适配器通过接口扩展、不执行�
         "05 §Q-22 适配器入口 = 全局 --adapter <file|stub>（默认 file）")
 
 _MODEL = "tests/fixtures/valid/pv.onto"
+
+# ── `--adapter` 取值域的来源（顺序 = 优先级；`authority` 的才是取值域来源） ──────────────
+# `doc` 指仓库根的哪一份规格；`env` 是它的**受控覆盖点**（自测喂受控规格用，生产跑法不设）。
+# 05 是裁决行所在地（Q-22）⇒ 权威；03 §1.1 若也写了这一行只做**对照展示**
+# （detail 里的 `文档03=…`）：两处不同步时以受控/权威的那份为准，并在 detail 里明示。
+ADAPTER_SPEC_SOURCES = (
+    {"doc": "05", "label": "文档05", "env": "ONTO_ACCEPTANCE_SPEC_05", "authority": True},
+    {"doc": "03", "label": "文档03", "env": "ONTO_ACCEPTANCE_SPEC_03", "authority": False},
+)
 
 STEPS = [
     {
@@ -71,6 +87,8 @@ STEPS = [
         # 取值域从规格反解（`values: @spec`）；`unknown` 是规格里**没有**的名字，
         # 用来挡「什么适配器名都认」——只判「规格里的都认」会被一个永远 exit=0 的实现全绿。
         "probe_adapters": {
+            # 取值域从规格反解，且**来源由本用例声明**（含受控覆盖点）：判据里不写死 `file`/`stub`。
+            "spec_sources": ADAPTER_SPEC_SOURCES,
             "values": "@spec",
             "unknown": "no-such-adapter",
             "default_argv": ["export", "--format", "jsonld",

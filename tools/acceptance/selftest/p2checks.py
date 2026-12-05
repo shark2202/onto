@@ -14,6 +14,7 @@
 只证红会把判据天生红当成合格。
 """
 
+import io
 import os
 import sys
 import tempfile
@@ -576,6 +577,71 @@ def main():
         run("没有默认运行（基准侧不可判定）",
             check.chk_adapter_identity, False, "adapter_probe",
             ctx=actx(probe_ap(missing_default=True)))
+
+        # ── AC-18 规格漂移（brief #442 / selftest ㊴e）：取值域跟着**受控规格**走 ──
+        # 这一层证两件事，缺一就是假绿：
+        #   ① 期望集是**解析出来的**（受控规格换个取值域，判据跟着换）—— 写死 stub 的实现会红；
+        #   ② 矛盾**仍被拒**（两处受控规格互相打架 ⇒ SystemExit）—— 别把「漂移」做成「放宽」。
+        print("== AC-18 规格漂移：期望集从（受控）规格反解，矛盾仍被拒")
+        doc03 = io.open(check._SPEC_DOC_DEFAULT["03"], encoding="utf-8").read()
+        doc05 = io.open(check._SPEC_DOC_DEFAULT["05"], encoding="utf-8").read()
+        DECL = "--adapter <file\\|stub>"
+
+        def spec_file(name, text):
+            return write(tmp, name, text)
+
+        only_file = spec_file("05-file-only.md", doc05.replace(DECL, "--adapter <file>"))
+        with_drift = spec_file("05-drifted.md", doc05.replace(DECL, "--adapter <file\\|drift>"))
+        no_decl = spec_file("05-no-decl.md", doc05.replace(DECL, "--adapter-x"))
+        doc03_wide = spec_file("03-wide.md", doc03.replace(DECL, "--adapter <file\\|stub\\|other>"))
+
+        def spec_case(label, envs, expect, want_detail=()):
+            """expect：`"refuse"` 或取值域列表。`want_detail` 是要在展示项里出现的串。"""
+            saved = dict((k, os.environ.get(k)) for k in envs)
+            for k, v in envs.items():
+                os.environ[k] = v
+            try:
+                try:
+                    flag, vals, declared = check.load_adapter_spec()
+                    got, detail = list(vals), "%s=%s ｜ %s" % (
+                        flag, check._fmt_set(vals),
+                        " ｜ ".join("%s=%s" % (k, check._fmt_set(v) if v else "未列出")
+                                    for k, v in declared.items()))
+                except SystemExit as e:
+                    got, detail = "refuse", str(e)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            if expect == "refuse":
+                ok = got == "refuse"
+            else:
+                ok = (got == expect and all(w in detail for w in want_detail))
+            if ok:
+                print("  ok   %s ⇒ %s" % (label, str(detail)[:130]))
+            else:
+                print("  RED  %s ⇒ %s（期望 %s%s）" % (
+                    label, str(detail)[:160], expect,
+                    "" if not want_detail else " 且含 %s" % list(want_detail)))
+                fails += 1
+
+        spec_case("生产跑法（无受控覆盖）：取值域 = 文档声明", {}, ["file", "stub"],
+                  ("文档05={file,stub}", "文档03={file,stub}"))
+        spec_case("受控 05 只剩 file（03 未同步）⇒ 取值域跟受控规格走",
+                  {"ONTO_ACCEPTANCE_SPEC_05": only_file}, ["file"],
+                  ("文档05={file}", "文档03={file,stub}"))
+        spec_case("受控 05 多一个漂移值 ⇒ 取值域跟着变（不是写死 stub）",
+                  {"ONTO_ACCEPTANCE_SPEC_05": with_drift}, ["drift", "file"],
+                  ("文档05={drift,file}",))
+        spec_case("受控 05 里没有声明 ⇒ 回落到 03（不硬错、也不发明取值）",
+                  {"ONTO_ACCEPTANCE_SPEC_05": no_decl}, ["file", "stub"])
+        spec_case("两处受控规格互相矛盾 ⇒ 拒绝判人（漂移不是放宽）",
+                  {"ONTO_ACCEPTANCE_SPEC_05": only_file,
+                   "ONTO_ACCEPTANCE_SPEC_03": doc03_wide}, "refuse")
+        spec_case("受控 05 读不到 ⇒ 硬错（受控规格路径不成立）",
+                  {"ONTO_ACCEPTANCE_SPEC_05": os.path.join(tmp, "no-such-spec.md")}, "refuse")
 
     finally:
         import shutil
