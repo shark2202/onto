@@ -454,6 +454,28 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ㊱b AC-30 变红：MCP 的 format 枚举里删掉一个格式（能力面不同源）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_OWL=1 ONTO_STUB_OWL_FMT_DROP=owlxml \
+        python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "MCP owl_export 缺" <<<"${outp}"; then
+  echo "  ok   少一个格式 ⇒ FAIL=1 exit=1（detail 点名差集：MCP owl_export 缺 ['owlxml']）"
+else
+  echo "  RED  格式面不同源时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊱c AC-30 变红：CLI 不认文档里有的一个格式（另一侧不同源）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_OWL=1 ONTO_STUB_OWL_FMT_CLI_DROP=owlxml \
+        python3 "${acc}/check.py" --case AC-30 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && grep -q "CLI 不认 \['owlxml'\]" <<<"${outp}"; then
+  echo "  ok   CLI 缺一个格式 ⇒ FAIL=1（detail 点名：CLI 不认 ['owlxml']）"
+else
+  echo "  RED  CLI 侧格式缺失时判定不正确（exit=${rc}）"
+  sed -n '1,200p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo "== ㊲ 缺用例的 AC 必须现身（删一个 case 文件 ⇒ 覆盖率报缺口 + NOT-RUN，不折算 PASS）"
 mv "${acc}/cases/ac01.py" "${acc}/cases/.ac01.py.hidden"
 outp="$(ONTO_BIN="${stub}" python3 "${acc}/check.py" 2>&1)"; rc=$?  # 全量跑：覆盖率只在全量模式判定
@@ -477,7 +499,7 @@ fi
 
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK（41 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具 + P2 新判据在合规/不合规产物上分别绿/红），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK（43 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + P2 新判据在合规/不合规产物上分别绿/红），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"

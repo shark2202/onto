@@ -330,6 +330,82 @@ def mcp_toolset_from_spec():
     return sorted(set(existing) | set(owl))
 
 
+# ─────────── OWL 格式集合：从 03 §2.1 的 `owl import` / `owl export` 行**反解** ───────────
+#
+# 「双入口同源」不只是「诊断集合相同」：**能力面**（认哪些格式）也必须同源。
+# AC-30 原先只比 `owl_check` 的诊断三元组，于是 MCP 只支持一种格式时它照样绿 ——
+# 因为「MCP 少一个格式」在诊断集合里**看不出来**（不存在的格式根本没人调它）。
+#
+# 格式集合的唯一可机读声明是 03 §2.1 这两行的 `--format a/b/c`（04 §一 第 6 条：规格要解析
+# 不要抄写）。抄一份进判据的代价是双向的：规格加格式而判据没跟上 ⇒ 假红（判据在挡一条
+# 已经不存在的约束）；判据多一个实现没有的格式 ⇒ 假绿（规格承诺了，用户用不到）。
+FORMAT_ROWS = ("owl import", "owl export")
+
+
+def load_owl_format_spec():
+    """返回 `(属性名, 格式列表)`，两者都**解析自** 03 §2.1（缺一即硬错）。
+
+    `.owl`/`.ttl` 这类**扩展名**映射不参与本判据：格式集合是能力面，扩展名是路径识别，
+    两者混在一起会把「按扩展名猜格式」的缺口洗成「格式不支持」。
+    """
+    try:
+        text = open(SPEC_03, encoding="utf-8").read()
+    except OSError as e:
+        raise SystemExit("check: 读不到规格 %s: %s" % (SPEC_03, e))
+    parsed = {}
+    prop = None
+    for name in FORMAT_ROWS:
+        m = re.search(r"^\|\s*`%s`\s*\|([^\n]*)$" % re.escape(name), text, re.M)
+        if not m:
+            raise SystemExit("check: 03 §2.1 找不到 `%s` 行 —— 格式集合无从反解（不许猜）" % name)
+        row = m.group(1)
+        fm = re.search(r"`(--[a-z][a-z0-9-]*)\s+([^`]+)`", row)
+        if not fm:
+            raise SystemExit("check: 03 §2.1 `%s` 行没有 `--format a/b/c` 取值域：%s"
+                             % (name, _short(row, 120)))
+        this_prop = fm.group(1).lstrip("-")
+        vals = [v.strip() for v in fm.group(2).split("/") if v.strip()]
+        if not vals:
+            raise SystemExit("check: 03 §2.1 `%s` 行的 %s 取值域解析为空" % (name, fm.group(1)))
+        if prop is None:
+            prop = this_prop
+        elif this_prop != prop:
+            raise SystemExit("check: 03 §2.1 `%s` 与 `%s` 的参数名不同（%s vs %s）—— 规格自相矛盾"
+                             % (FORMAT_ROWS[0], name, prop, this_prop))
+        parsed[name] = vals
+    a, b = parsed[FORMAT_ROWS[0]], parsed[FORMAT_ROWS[1]]
+    if sorted(set(a)) != sorted(set(b)):
+        raise SystemExit("check: 03 §2.1 里 `owl import` 与 `owl export` 的格式集合不一致"
+                         "（%s vs %s）—— 规格自相矛盾，拒绝拿它判人" % (a, b))
+    return prop, sorted(set(a))
+
+
+def load_owl_formats_from_spec():
+    return load_owl_format_spec()[1]
+
+
+def load_owl_format_tools():
+    """03 §五 表里**参数含 `format`** 的 OWL 工具（反解，不写死 `owl_import`/`owl_export`）。
+
+    能力面同源要问的是「哪些工具声明了格式取值域」，不是「我记得有两个工具」。
+    """
+    prop = load_owl_format_spec()[0]
+    sec = _mcp_section()
+    k = sec.find("OWL 2")
+    if k < 0:
+        raise SystemExit("check: 03 §五 解析不到「OWL 2 …工具」段 —— 无从找出带 %s 的工具" % prop)
+    end = sec.find("**同源要求**", k)
+    block = sec[k:end if end > 0 else len(sec)]
+    tools = []
+    for name, params in re.findall(r"^\|\s*`([A-Za-z_][A-Za-z0-9_]*)`\s*\|([^|]*)\|", block, re.M):
+        if re.search(r"`%s`" % re.escape(prop), params):
+            tools.append(name)
+    if not tools:
+        raise SystemExit("check: 03 §五 里没有任何 OWL 工具带 `%s` 参数 —— "
+                         "「格式面同源」会变成空对空，拒绝继续" % prop)
+    return sorted(tools)
+
+
 def diag_codes(env):
     ds = env.get("diagnostics") if isinstance(env, dict) else None
     if not isinstance(ds, list):
@@ -1588,6 +1664,33 @@ def _sorted_triples(xs):
     return sorted(xs)   # 有序集合 = 排序后的列表（多重集也严：重复条数不同也红）
 
 
+def _schema_enums(schema_items):
+    """工具面的**机读参数面**：`inputSchema.properties.<prop>.enum` 的取值域。
+
+    为什么要单独抽出来：格式面（能力面）在 CLI 侧只能靠逐格式跑退出码取证，在 MCP 侧
+    只能靠 schema 里的枚举取证。不解析 schema 就等于**只测了诊断集合** —— 那正是
+    「MCP 只支持一种格式而 AC-30 绿着」的原因。
+
+    返回 `{tool: {prop: [取值…]}}`；工具名与属性名都排序，保证 R4 同输入同输出。
+    `enum` 里非字符串项丢弃（它们不可能是可选的格式名，但也不该让判据崩）。
+    """
+    out = {}
+    for t in schema_items or []:
+        if not isinstance(t, dict) or not isinstance(t.get("name"), str):
+            continue
+        props = ((t.get("inputSchema") or {}).get("properties") or {})
+        if not isinstance(props, dict):
+            continue
+        got = {}
+        for pname in sorted(props):
+            pv = props[pname]
+            if isinstance(pv, dict) and isinstance(pv.get("enum"), list):
+                got[pname] = [v for v in pv["enum"] if isinstance(v, str)]
+        if got:
+            out[t["name"]] = got
+    return dict(sorted(out.items()))
+
+
 def mcp_session(ctx, step):
     if not ctx.cmd_available("mcp"):
         # 子命令都没接：先在**起进程之前**判 NOT-RUN（起进程只会得到 BrokenPipe 噪声）。
@@ -1597,6 +1700,7 @@ def mcp_session(ctx, step):
     proc = subprocess.Popen(argv, cwd=REPO, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=subprocess.PIPE, text=True, bufsize=1)
     calls, errors, notes = [], [], []
+    fmt_calls = []
     model_id = None
     rid = 0
     deadline = time.time() + CMD_TIMEOUT
@@ -1716,6 +1820,40 @@ def mcp_session(ctx, step):
                                "message": _short(err.get("message"), 120)})
                 c["ok"] = False
             calls.append(c)
+        # 逐格式能力探针（AC-30 格式面）：schema 里的 `enum` 是**声明**，调一次才是**凭据**。
+        # 只读枚举，一个「声明四种、实现一种」的实现照样绿着 —— 那正是缺陷 #27 的形态。
+        fc = step["mcp"].get("format_calls")
+        if fc:
+            fprop, fdoc = load_owl_format_spec()
+            want = fdoc if (fc.get("formats") or "@spec").strip() == "@spec" else [
+                s.strip() for s in str(fc["formats"]).split(",") if s.strip()]
+            for f in list(want) + [str(x) for x in (fc.get("extra") or [])]:
+                fargs = {}
+                for key, val in (fc.get("args") or {}).items():
+                    fargs[key] = (ctx.expand(str(val).replace("{f}", f))
+                                  if isinstance(val, str) else val)
+                fargs[fprop] = f
+                resp = request({"method": "tools/call",
+                                "params": {"name": fc["tool"], "arguments": fargs}}, fc["tool"])
+                res, err = (resp or {}).get("result"), (resp or {}).get("error")
+                body = _mcp_body(res)
+                texts = [str((err or {}).get("message") or "")]
+                if isinstance(body, dict):
+                    for dg in (body.get("diagnostics") or []):
+                        if isinstance(dg, dict):
+                            texts.append(str(dg.get("message") or ""))
+                            texts.append(str(dg.get("hint") or ""))
+                # `ok` = 「这次调用真的成功了」：JSON-RPC 没有错、且信封没有 `ok: false`
+                # 或 error 级诊断。只看 `isError` 会把「信封里报错但协议正常」当成成功。
+                body_ok = not (isinstance(body, dict) and body.get("ok") is False)
+                fmt_calls.append({
+                    "format": f, "documented": f in fdoc,
+                    "ok": (isinstance(res, dict) and res.get("isError") is not True
+                           and body_ok),
+                    "error_code": (((err or {}).get("data") or {}).get("code")
+                                    or (err or {}).get("code")),
+                    "diag_codes": diag_codes(body) if isinstance(body, dict) else [],
+                    "note": _short(" ".join(t for t in texts if t), 300)})
         # 非法输入之后连接必须还活着（03 §5.6：不抛裸异常）
         resp = request({"method": "tools/list", "params": {}}, "alive")
         alive_after_errors = isinstance(((resp or {}).get("result") or {}).get("tools"), list)
@@ -1732,6 +1870,10 @@ def mcp_session(ctx, step):
     env = {"ok": not errors,
            "data": {"tool_names": tool_names, "tool_count": len(tool_names),
                     "schema_bytes": sbytes,
+                    # 机读参数面（`inputSchema.properties.*.enum`）：AC-30 的**格式面**
+                    # 只能从这里取证 —— `OWL_FORMATS` 是 Rust 常量，MCP 没有「列出支持格式」
+                    # 的接口，它认哪些格式只写在 schema 里。
+                    "schema_enums": _schema_enums(schema_items),
                     # token 估算口径（03 §5.6 待补写）：ceil(字节/3)。
                     # 对中文（3 字节/字≈1 token）是等值，对英文是**上界** ⇒ 偏严不偏松。
                     "schema_tokens": (sbytes + 2) // 3,
@@ -1740,7 +1882,7 @@ def mcp_session(ctx, step):
                     "calls_with_envelope": sum(1 for c in calls
                                                if c.get("has_ok") and c.get("has_diagnostics")),
                     "alive_after_errors": alive_after_errors,
-                    "notes": notes},
+                    "format_calls": fmt_calls, "notes": notes},
            "diagnostics": errors,
            "meta": {"tool": "onto", "harness": "acceptance-mcp-probe"}}
     return Rec(["mcp"], REPO, 0, json.dumps(env, ensure_ascii=False), "")
@@ -1892,6 +2034,137 @@ def chk_envelope_keys_equal(ctx, step, rec, cli_cap, mcp_index):
     return False, ("两端信封字段集不同：CLI %s / MCP %s（仅 CLI 有 %s；仅 MCP 有 %s）"
                    % (want, sorted(keys), sorted(set(want) - set(keys)),
                       sorted(set(keys) - set(want))))
+
+
+def _fmt_set(s):
+    s = sorted(set(x for x in s if isinstance(x, str)))
+    return "{%s}" % ",".join(s) if s else "∅"
+
+
+def chk_format_probe_rejects_unknown(ctx, step, rec):
+    """负探针：**文档里没有**的格式必须被拒，且拒绝报文要**列出可用格式**（03 §2.2 / R3）。
+
+    两件事都不能省：
+      · 只判「文档里的都认」⇒ 一个「--format 随便写都返回 0」的实现全绿；
+      · 只判「exit≠0」⇒ 用户只拿到「不支持」三个字，不知道能写什么（可用性，可判定）。
+    """
+    d = rec.envelope.get("data") if isinstance(rec.envelope, dict) else None
+    if not isinstance(d, dict):
+        return False, "格式探针没有产出可解析的观测记录：%s" % rec.parse_note
+    documented = [x for x in (d.get("documented") or []) if isinstance(x, str)]
+    bad = d.get("unknown_accepted") or []
+    if bad:
+        return False, "文档里没有的格式也被接受了：%s（反过来会把「集合不等」判绿）" % bad
+    extra = [r for r in (d.get("results") or [])
+             if isinstance(r, dict) and not r.get("documented")]
+    if not extra:
+        return False, "没有跑任何「文档里没有」的格式探针 —— 「都认」与「按规格认」分不开"
+    silent = [r.get("format") for r in extra
+              if not any(f in str(r.get("note") or "") for f in documented)]
+    if silent:
+        return False, ("拒绝时报文没有列出可用格式（03 §2.2 / R3）：%s —— 用户只拿到"
+                       "「不支持」，不知道能写什么" % silent)
+    return True, "负探针 %s 全部被拒，且报文列出可用格式 %s" % (
+        [r.get("format") for r in extra], documented)
+
+
+def chk_format_parity(ctx, step, rec, cli_cap, mcp_cap, mcp_call_cap):
+    """**能力面同源**：文档集合 == CLI 认的集合 == MCP 声明的集合（AC-30 的格式面）。
+
+    AC-30 原来只比 `owl_check` 的诊断三元组 —— 但「MCP 只支持一种格式」在诊断集合里
+    **看不出来**（不存在的格式根本没人调它），所以它绿着而缺陷在。同源不只是「诊断相同」。
+
+    三处来源全是**解析**的，判据里没有一个具体格式名（04 §一 第 6 条）：
+      · 文档集合 = 03 §2.1 `owl import`/`owl export` 行的 `--format a/b/c`；
+      · CLI 集合 = 逐格式跑 `onto owl export --format <f>` 的**退出码**（0=认）；
+      · MCP 集合 = `tools/list` 里带 `format` 参数的 OWL 工具的 `inputSchema…enum`。
+    任一不等 ⇒ 红，且 detail 必须列**差集**（只说「不相等」不给人改的入口）。
+
+    判据边界（自陈，见 `who-audits-the-auditor`）：CLI 侧是**探针**，它证明「文档里的每个
+    格式都认」+「一个非文档格式被拒」，**不是 CLI 接受域的穷举** —— 若实现多认一个文档
+    没有的格式，本判据看不见（MCP 侧则是集合相等，没有这个缺口）。
+    """
+    prop, doc = load_owl_format_spec()
+    doc = set(doc)
+    probe = ctx.captures.get(cli_cap)
+    if not isinstance(probe, dict):
+        raise NotRun("未观测到 CLI 格式探针结果（cap=%s；上游步骤 NOT-RUN 或探针未实现）"
+                     % cli_cap)
+    enums = ctx.captures.get(mcp_cap)
+    if not isinstance(enums, dict):
+        raise NotRun("未观测到 MCP schema 的枚举面（cap=%s；tools/list 没返回 inputSchema）"
+                     % mcp_cap)
+    cli = set(x for x in (probe.get("accepted") or []) if isinstance(x, str))
+    if not cli:
+        blob = "\n".join(str(r.get("note") or "") for r in (probe.get("results") or []) if isinstance(r, dict))
+        if UNSUPPORTED_PAT.search(blob):
+            # 一个文档格式都不认 + 报文是用法错误 ⇒ **命令面没接完**，不是「集合不等」。
+            raise NotRun("命令面没接完：onto owl … --format 对全部文档格式回用法错误")
+
+    problems, parts = [], ["文档(03 §2.1)=%s" % _fmt_set(doc), "CLI=%s" % _fmt_set(cli)]
+    miss_cli = sorted(doc - cli)
+    extra_cli = sorted(cli - doc)
+    if miss_cli:
+        problems.append("CLI 不认 %s" % miss_cli)
+    if extra_cli:
+        problems.append("CLI 多认 %s（规格里没有）" % extra_cli)
+
+    seen = {}
+    for tool in load_owl_format_tools():
+        vals = (enums.get(tool) or {}).get(prop)
+        if not isinstance(vals, list):
+            problems.append("MCP %s 没有 `%s` 枚举（机读面缺失，能力面无从判定）" % (tool, prop))
+            parts.append("MCP %s=缺失" % tool)
+            continue
+        got = set(v for v in vals if isinstance(v, str))
+        seen[tool] = got
+        parts.append("MCP %s=%s" % (tool, _fmt_set(got)))
+        miss = sorted(doc - got)
+        extra = sorted(got - doc)
+        if miss:
+            problems.append("MCP %s 缺 %s" % (tool, miss))
+        if extra:
+            problems.append("MCP %s 多 %s（规格里没有）" % (tool, extra))
+
+    # 两个 MCP 入口之间也必须一致：import/export 是同一套格式语义，分叉即两套契约。
+    names = sorted(seen)
+    for n in names[1:]:
+        if seen[n] != seen[names[0]]:
+            problems.append("MCP 入口之间不一致：%s=%s vs %s=%s" % (
+                names[0], _fmt_set(seen[names[0]]), n, _fmt_set(seen[n])))
+
+    # 声明 ≠ 凭据（`claim-coverage-level`）：enum 只证明「声明了」，不证明「真能导出」。
+    # 只读枚举，一个「声明四种、实现一种」的实现照样绿 —— 所以逐格式各调一次。
+    fcalls = ctx.captures.get(mcp_call_cap)
+    if not isinstance(fcalls, list):
+        raise NotRun("未观测到 MCP 逐格式能力探针（cap=%s；tools/call 没有记录）" % mcp_call_cap)
+    by_fmt = {}
+    for r in fcalls:
+        if isinstance(r, dict) and isinstance(r.get("format"), str):
+            by_fmt[r["format"]] = r
+    parts.append("MCP 调用=%s" % _fmt_set(by_fmt))
+    for f in sorted(doc):
+        r = by_fmt.get(f)
+        if r is None:
+            problems.append("MCP 没有对 %s 发起调用（能力面无凭据）" % f)
+        elif r.get("ok") is not True:
+            problems.append("MCP 导出 %s 失败（能力面无凭据，声明与实现不一致）：%s"
+                            % (f, _short(r.get("note") or r.get("error_code"), 120)))
+    for f in sorted(by_fmt):
+        if f in doc:
+            continue
+        r = by_fmt[f]
+        if r.get("ok") is True:
+            problems.append("MCP 接受了规格里没有的格式 %s" % f)
+            continue
+        if not r.get("error_code") and not r.get("diag_codes"):
+            problems.append("MCP 拒绝 %s 但没报码（R3：未知输入必须报码）" % f)
+        if not any(x in str(r.get("note") or "") for x in doc):
+            problems.append("MCP 拒绝 %s 但报文没列出可用项（R3）" % f)
+
+    ok = not problems
+    return ok, "%s ｜ %s" % (" ｜ ".join(parts), "；".join(problems) if problems
+                              else "三处相等且逐格式可导出（差集为空）")
 
 
 def chk_diag_subjects_nonempty(ctx, step, rec, src):
@@ -2800,6 +3073,8 @@ CHECKS = {
     "mcp_tools": chk_mcp_tools,
     # ── AC-30 双入口同源（brief #319）──
     "mcp_owl_toolset": chk_mcp_owl_toolset,
+    "format_probe_rejects_unknown": chk_format_probe_rejects_unknown,
+    "format_parity": chk_format_parity,
     "diag_triples_equal": chk_diag_triples_equal,
     "envelope_keys_equal": chk_envelope_keys_equal,
     "diag_subjects_nonempty": chk_diag_subjects_nonempty,
@@ -2935,6 +3210,9 @@ def execute_step(ctx, step, rerun=False):
     # 生成式样本（AC-14 基准规模）：由本检查器确定性生成到 --root 之内，不入仓库。
     if step.get("generate"):
         return _run_generate(ctx, step)
+    # 逐格式探针（AC-30 格式面）：一个步骤跑 N+1 条命令，用**退出码**取证「认不认」。
+    if step.get("probe_formats"):
+        return _probe_formats(ctx, step, rerun)
     # MCP 是 stdio 长连接：没有「一条命令一个退出码」，改成会话探针，汇总成合成信封。
     if step.get("mcp"):
         rec = mcp_session(ctx, step)
@@ -3015,6 +3293,44 @@ def _gen_layered_dsl(path, stations, devices, alarms, raises_total):
     return {"nodes": stations + devices + alarms,
             "edges": devices + raises_total,
             "bytes": os.path.getsize(path)}
+
+
+def _probe_formats(ctx, step, rerun):
+    """逐格式跑一次，用**退出码**取证（03 §2.3：0=成功，2=用法错误）。
+
+    判据里不许自己维护一份「支持的格式清单」：那是抄写规格（04 §一 第 6 条）。
+    `probe_formats.argv` 里的 `{f}` 每个格式替换一次；`extra` 是**文档里没有**的格式，
+    用来挡住「什么都认」—— 只判「文档里的都认」会被一个永远返回 0 的实现全绿。
+
+    合成信封里放的是**观测记录**（每个格式的退出码与报文），不是被测实现的新输出。
+    """
+    spec = step["probe_formats"]
+    prop, doc = load_owl_format_spec()
+    want = doc if (spec.get("formats") or "@spec").strip() == "@spec" else [
+        s.strip() for s in str(spec["formats"]).split(",") if s.strip()]
+    extra = [str(s).strip() for s in (spec.get("extra") or []) if str(s).strip()]
+    tpl = list(spec["argv"])
+    results = []
+    for f in list(want) + extra:
+        argv = ["--root", ctx.root_rel] + [ctx.expand(a.replace("{f}", f)) for a in tpl]
+        rec = run_cmd(ctx.binary, argv, os.path.join(REPO, step.get("cwd") or "."))
+        codes = diag_codes(rec.envelope or {})
+        if not rerun:
+            ctx.emitted_codes.extend(codes)
+        results.append({"format": f, "documented": f in doc, "exit": rec.exit,
+                        "diagnostic_codes": codes,
+                        "note": _short(((rec.stderr or "") + (rec.stdout or "")).strip(), 160)})
+    accepted = [r["format"] for r in results if r["documented"] and r["exit"] == 0]
+    unknown_accepted = [r["format"] for r in results if not r["documented"] and r["exit"] == 0]
+    env = {"ok": not unknown_accepted,
+           "data": {"format_prop": prop, "documented": list(doc), "accepted": accepted,
+                    "unknown_accepted": unknown_accepted, "results": results},
+           "diagnostics": [],
+           "meta": {"tool": "onto", "harness": "acceptance-format-probe"}}
+    out = Rec(["probe_formats"], REPO, 0, json.dumps(env, ensure_ascii=False), "")
+    if not rerun:
+        ctx.records.append(out)
+    return out
 
 
 SCALE_PRESETS = {

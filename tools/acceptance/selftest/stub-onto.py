@@ -252,11 +252,33 @@ def _spec_toolset():
 # 只在解析失败时当回落快照用（正常路径一律走 03 §五 反解）
 MCP_TOOLS = ["eval", "inspect", "tx", "query", "export"]
 OWL_TOOLS = ["owl_import", "owl_export", "owl_check", "owl_profile", "owl_render"]
+# 格式集合的回落快照（只在 03 §2.1 解析失败时用；正常路径一律反解）
+FORMAT_PROP = "format"
+FORMAT_TOOLS = ["owl_import", "owl_export"]
+OWL_FORMATS = ["functional", "rdfxml", "turtle", "owlxml"]
 # 自证开关：
 #   ONTO_STUB_NO_OWL=1          ⇒ 不挂 owl_* 工具面（AC-30 未上岗 ⇒ NOT-RUN）
 #   ONTO_STUB_MCP_SIX_TOOLS=1   ⇒ 多一个工具（AC-12 必须红）
 #   ONTO_STUB_MCP_DROP_TOOL=x   ⇒ 从反解出的工具面里**删掉** x（少一个也必须红）
+#   ONTO_STUB_OWL_FMT_DROP=x    ⇒ 从 MCP 的 `format` 枚举里删掉 x（AC-30 格式面必须红）
+#   ONTO_STUB_OWL_FMT_CLI_DROP=x ⇒ 只让 CLI 不认 x（测「CLI 集合不等」那一侧）
 #   ONTO_STUB_OWL=1             ⇒ 已作废（默认即按规格挂上，保留只为了让旧命令不报错）
+
+
+def _format_spec():
+    """`(属性名, 格式列表, 带该参数的工具名)` 均**从规格反解**（与 check.py 同一口径）。
+
+    替身里抄一份格式清单，就是让控制组靠一份过期抄写值绿着 —— 规格加一个格式
+    （如 @cli 加 owlxml）而替身没跟上时，控制组会报「CLI 不认 owlxml」而实现是对的。
+    """
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import check as _acc
+        prop, fmts = _acc.load_owl_format_spec()
+        return prop, list(fmts), list(_acc.load_owl_format_tools())
+    except SystemExit as e:
+        sys.stderr.write("stub: 规格格式集解析失败（%s），回落到内联快照\n" % e)
+        return FORMAT_PROP, list(OWL_FORMATS), list(FORMAT_TOOLS)
 
 
 
@@ -287,9 +309,13 @@ def _owl_diags(path, mcp=False):
               {"file": name, "line": 7, "column": 1}, i, "拆成不同 IRI")]
 
 
-def mcp_loop(fin, fout):
+def mcp_loop(fin, fout, root="."):
     """stdio MCP 替身：工具面**按 03 §五 反解**（不抄写）；
     ONTO_STUB_NO_OWL=1 ⇒ 摘掉 owl_*；ONTO_STUB_MCP_SIX_TOOLS=1 ⇒ 多一个（红）。"""
+    def under_root(path):
+        # 与 CLI 分支同口径：相对路径按 --root 解析（03 §1.1）。
+        return path if os.path.isabs(path) else os.path.join(root, path)
+
     existing, owl = _spec_toolset()
     names = list(existing) + ([] if os.environ.get("ONTO_STUB_NO_OWL") else list(owl))
     if os.environ.get("ONTO_STUB_MCP_SIX_TOOLS"):
@@ -299,9 +325,18 @@ def mcp_loop(fin, fout):
         names = [n for n in names if n != drop]   # 少一个也必须红（brief #344 的负例）
     if os.environ.get("ONTO_STUB_OWL_EXTRA_REASONING"):
         names.append("owl_reason")   # NG-01 变红：推理工具不得出现
-    tools = [{"name": n, "description": "stub %s" % n,
-              "inputSchema": {"type": "object", "properties": {"x": {"type": "string"}}}}
-             for n in names]
+    # 机读参数面：带 `format` 参数的工具必须给出 enum（AC-30 的格式面只能从这里取证）。
+    # 替身暴露的值同样**反解自规格**；`ONTO_STUB_OWL_FMT_DROP` 用来证明判据真的会红。
+    prop, spec_fmts, fmt_tools = _format_spec()
+    drop_fmt = (os.environ.get("ONTO_STUB_OWL_FMT_DROP") or "").strip()
+    enum = [f for f in spec_fmts if f != drop_fmt]
+    tools = []
+    for n in names:
+        schema = {"type": "object", "properties": {"x": {"type": "string"}}}
+        if n in fmt_tools:
+            schema["properties"] = {"path": {"type": "string"},
+                                    prop: {"type": "string", "enum": list(enum)}}
+        tools.append({"name": n, "description": "stub %s" % n, "inputSchema": schema})
     model_id = "sha256:" + "0" * 16
     for line in fin:
         line = line.strip()
@@ -340,6 +375,27 @@ def mcp_loop(fin, fout):
                 fout.write(json.dumps({"jsonrpc": "2.0", "id": mid,
                                        "error": {"code": -32602, "message": "bad action",
                                                  "data": {"code": "ONTO-MCP-001"}}}) + "\n")
+                fout.flush()
+                continue
+            if name in _format_spec()[2]:
+                # 能力面探针：schema 里的 enum 是**声明**，这里才是**凭据**。
+                # 按反解出的规格集合认；不认就报 ONTO-MCP-001 且**列出可用项**（R3）。
+                prop, fmts, _tools = _format_spec()
+                fmt = args.get(prop) or fmts[0]
+                if fmt not in fmts:
+                    res = env([d("ONTO-MCP-001", "未知 %s `%s`" % (prop, fmt), {},
+                                 None, "可用格式: %s" % " / ".join(fmts))],
+                              {prop: fmt})
+                else:
+                    if args.get("out"):
+                        dst = under_root(args["out"])
+                        dd = os.path.dirname(dst)
+                        if dd:
+                            os.makedirs(dd, exist_ok=True)
+                        with open(dst, "w", encoding="utf-8") as f:
+                            f.write("stub %s %s\n" % (prop, fmt))
+                    res = env([], {prop: fmt, "bytes": 1})
+                fout.write(json.dumps({"jsonrpc": "2.0", "id": mid, "result": res}) + "\n")
                 fout.flush()
                 continue
             if name == "owl_check":
@@ -469,10 +525,37 @@ def main(argv):
         print(json.dumps(env([], data), ensure_ascii=False) if json_mode else "rendered")
         return 0
     if verb == "mcp":
-        return mcp_loop(sys.stdin, sys.stdout)
+        return mcp_loop(sys.stdin, sys.stdout, root)
     if verb == "owl":
-        # 03 §2.1：`onto owl check --json <path>`（替身只实现 check 一个子命令）
         sub = argv[1] if len(argv) > 1 else ""
+        if sub in ("export", "import"):
+            # 03 §2.1：`--format` 的取值域就是「能力面」。替身按**反解出的规格集合**认，
+            # 不认就回 exit=2 且**列出可用值**（03 §2.2 / R3：不许静默回退到默认格式）。
+            prop, fmts, _tools = _format_spec()
+            if os.environ.get("ONTO_STUB_OWL_FMT_CLI_DROP"):
+                gone = os.environ["ONTO_STUB_OWL_FMT_CLI_DROP"].strip()
+                fmts = [f for f in fmts if f != gone]
+            fmt = None
+            for i, a in enumerate(argv):
+                if a == "--format" and i + 1 < len(argv):
+                    fmt = argv[i + 1]
+            if fmt is None:
+                fmt = fmts[0]
+            if fmt not in fmts:
+                print("onto: 未知 --format `%s`：%s（03 §2.2）" % (fmt, " | ".join(fmts)),
+                      file=sys.stderr)
+                return 2
+            if out:
+                dst = under_root(out)
+                d = os.path.dirname(dst)
+                if d:
+                    os.makedirs(d, exist_ok=True)
+                with open(dst, "w", encoding="utf-8") as f:
+                    f.write("stub %s %s\n" % (prop, fmt))
+            print(json.dumps(env([], {prop: fmt, "bytes": 1}), ensure_ascii=False)
+                  if json_mode else "exported")
+            return 0
+        # 03 §2.1：`onto owl check --json <path>`
         if sub != "check":
             print("error: unknown subcommand '%s'" % sub, file=sys.stderr)
             return 2

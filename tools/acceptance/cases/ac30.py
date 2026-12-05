@@ -34,6 +34,13 @@
 而 `tests/fixtures/**` 归 @fixtures（R1 不越界），且该样本此前并不存在（04 AC-26/30 无样本）。
 文件是**判据的取材**，不是产品产物；两段内容确定性写出，不带时间/随机/绝对路径。
 建议 @fixtures 后续把它挪进 `tests/fixtures/owl/` 并在 README 登记，届时改这两行 fixtures 即可。
+
+**格式面（S5-S7）为什么必须补**：同源不只是「诊断集合相同」，还有**能力面相同**。
+原判据只比 `owl_check` 的三元组，而「MCP 只支持一种格式」在诊断集合里**看不出来** ——
+不存在的格式根本没人调它，于是 AC-30 绿着而缺陷在（缺陷 #27 的 MCP 版）。
+三处取证全是**解析**的（04 §一 第 6 条）：格式集合从 03 §2.1 的 `owl import`/`owl export`
+行反解（用例里一个格式名都没写），CLI 侧靠逐格式的**退出码**，MCP 侧靠 `tools/list` 的
+`inputSchema…enum`。规格加一个格式而判据没跟上时会**自动跟上**，不需要改这里。
 """
 
 AC = "AC-30"
@@ -44,6 +51,14 @@ SPEC = ("04 §三 AC-30（诊断三元组有序集合相等 + 信封结构一致
 
 VIOLATIONS = "tools/acceptance/samples/owl/ac30-violations.ofn"
 CLEAN = "tools/acceptance/samples/owl/ac30-clean.ofn"
+
+# 03 §2.1 的 `owl import` / `owl export` 两行是格式集合的**唯一可机读声明**。
+# 下面的探针把 `{f}` 逐个替换成**反解出来的**格式（`load_owl_format_spec()`）——
+# 用例里不写任何一个格式名，否则规格加格式而判据过期时它会假红（@cli 加 owlxml 就是这种）。
+FORMAT_PROBE_TPL = ["owl", "export", "--json", "--format", "{f}",
+                    "{rel}/ac30-clean.ofn", "--out", "{work}/format-{f}"]
+# 负探针值：**故意不是规格值**（它是一个不可能存在的格式名，不是从规格抄来的清单里的东西）。
+UNDOCUMENTED_FORMAT = "no-such-format"
 
 # `@spec` = 期望集合与禁用集合都从 03 §五 反解（brief #344）。写死清单的代价已经实测：
 # §五 从「OWL 五工具」改成七工具后，写死五个的这条会报「多出 owl_edit/owl_diff」——假红，
@@ -115,6 +130,55 @@ STEPS = [
         "checks": [
             ("mcp_envelopes", 1),
             ("diag_triples_equal", "cli_clean", 0),
+        ],
+    },
+    # ── 能力面同源（格式面）：AC-30 原先只测诊断集合，所以「MCP 只支持一种格式」时它绿着 ──
+    {
+        "id": "AC-30/S5 CLI 逐格式取证：文档里的每个格式都必须认",
+        "spec": "04 AC-30 的**能力面**同源：03 §2.1 `owl export` 行列出的每个格式，"
+                "`onto owl export --format <f>` 必须 exit=0（03 §2.3）；文档里没有的格式必须被拒"
+                "（exit=2）且报文列出可用格式（R3）",
+        "needs_cmd": "owl",
+        "fixtures": [CLEAN],
+        "probe_formats": {
+            "formats": "@spec",                 # = 03 §2.1 反解，不写死
+            "extra": [UNDOCUMENTED_FORMAT],     # 负探针：规格里没有的格式
+            "argv": FORMAT_PROBE_TPL,
+        },
+        "capture_json": {"cli_formats": ["data"]},
+        "checks": [
+            ("format_probe_rejects_unknown",),
+            ("all_codes_known",),
+        ],
+    },
+    {
+        "id": "AC-30/S6 MCP 工具面的 format 枚举（机读面）",
+        "spec": "03 §五：表里带 `format` 参数的 OWL 工具，其 `inputSchema…enum` 就是 MCP 认的"
+                "格式集合 —— `OWL_FORMATS` 是 Rust 常量，MCP 没有别的可观测面（不解析 schema"
+                "就等于只测了诊断集合）",
+        "needs_cmd": "mcp",
+        "mcp": {"require_tools": ["owl_export"], "calls": [],
+                # 声明（`enum`）与凭据（真调一次）两样都要：只读 schema 会被
+                # 「声明四种、实现一种」的实现骗过（缺陷 #27 的形态）。
+                "format_calls": {"tool": "owl_export", "formats": "@spec",
+                                 "extra": [UNDOCUMENTED_FORMAT],
+                                 "args": {"path": "{rel}/ac30-clean.ofn",
+                                          "out": "{work}/mcp-format-{f}"}}},
+        "exit": "eq:0",
+        "capture_json": {"mcp_enums": ["data.schema_enums"],
+                         "mcp_tool_names": ["data.tool_names"],
+                         "mcp_fmt_calls": ["data.format_calls"]},
+        "checks": [
+            ("mcp_envelopes", 0),
+            ("mcp_alive",),
+        ],
+    },
+    {
+        "id": "AC-30/S7 三处相等：文档 == CLI 认的 == MCP 声明的",
+        "spec": "04 §一 第 6 条（规格要解析不要抄写）+ AC-30 的精神：**同源不只是诊断集合，"
+                "还包括能力面**。任一不等必须红，detail 列差集",
+        "checks": [
+            ("format_parity", "cli_formats", "mcp_enums", "mcp_fmt_calls"),
         ],
     },
 ]
