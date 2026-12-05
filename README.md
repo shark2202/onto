@@ -97,6 +97,8 @@ bash tools/acceptance/run.sh --case AC-01  # 单条
 
 依赖现状：11 个传递依赖全部为宽松许可（MIT / Apache-2.0 / Unlicense / Unicode-3.0），**0 个 copyleft**；该结论由打包脚本的许可证门禁执行，不是靠人工阅读：[LICENSE-AUDIT.md](LICENSE-AUDIT.md)。
 
+> **第一次用？看 [docs/quickstart.html](docs/quickstart.html)**（5 分钟：安装 → init → 校验 → 故意报错 → 出图 → 零 JS 实时 → MCP），所有输出为真机实测。
+
 ## 十、安装、构建与打包
 
 三种装法并列。**要不要 Rust 工具链**是它们的分界线：

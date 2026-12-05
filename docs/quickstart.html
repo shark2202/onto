@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>onto 快速上手 · 5 分钟</title>
+<style>
+  :root{--bg:#0f1216;--panel:#161b22;--panel2:#1c222b;--line:#2a323d;--fg:#dfe6ef;--dim:#93a1b1;
+        --acc:#5cc8ff;--ok:#4ade80;--warn:#fbbf24;--bad:#f87171;
+        --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.75 -apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+  .wrap{max-width:900px;margin:0 auto;padding:44px 26px 90px}
+  header{border-bottom:1px solid var(--line);padding-bottom:20px;margin-bottom:28px}
+  h1{font-size:25px;margin:0 0 8px} h1 small{display:block;font-size:13px;font-weight:400;color:var(--dim);margin-top:8px}
+  h2{font-size:19px;margin:38px 0 12px;padding-left:11px;border-left:3px solid var(--acc)}
+  h3{font-size:15px;margin:20px 0 8px;color:var(--acc)}
+  p,li{margin:9px 0} ul,ol{padding-left:22px}
+  code{font-family:var(--mono);font-size:.9em;background:var(--panel2);padding:1px 5px;border-radius:4px;color:#a5e3ff}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:13px 15px;overflow:auto;
+      font-family:var(--mono);font-size:12.5px;line-height:1.65;color:#cfe3f2;margin:12px 0}
+  pre b{color:var(--ok);font-weight:600} pre i{color:var(--bad);font-style:normal} pre u{color:var(--warn);text-decoration:none}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:7px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--dim)}
+  .tip{border-left:3px solid var(--ok);background:#0d1a12;padding:11px 15px;border-radius:0 8px 8px 0;margin:13px 0}
+  .warn{border-left:3px solid var(--warn);background:#1d1a0c;padding:11px 15px;border-radius:0 8px 8px 0;margin:13px 0}
+  .step{display:inline-block;font-family:var(--mono);font-size:12px;color:var(--acc);border:1px solid var(--line);
+        border-radius:99px;padding:1px 9px;margin-right:8px}
+  footer{margin-top:52px;padding-top:16px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>onto 快速上手 · 5 分钟
+    <small>本页所有终端输出都是<strong>真实跑出来的</strong>，不是示意。照着敲即可。零 JS、零配置文件。</small>
+  </h1>
+</header>
+
+<h2><span class="step">0</span>装</h2>
+
+<pre><b>$</b> curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install.sh | sh
+install: 已安装 onto 0.1.0 (model_format 0.1)
+install:   ~/.local/bin/onto
+install:   ~/.local/bin/onto-mcp   （两个二进制同目录，缺一个 MCP 模式就报 ONTO-IO-001）
+
+<b>$</b> onto --version
+onto 0.1.0 (model_format 0.1)</pre>
+
+<div class="warn">
+  <strong>为什么要两个二进制？</strong> <code>onto mcp</code> 是个代理，它去同目录找 <code>onto-mcp</code> 服务端。
+  只拷一个，CLI 能用但 MCP 会报 <code>ONTO-IO-001</code>。安装脚本会一起装。
+</div>
+
+<p>没有网络或想自己编译：<code>cargo install --path crates/onto-cli</code>（需 Rust 工具链）。</p>
+
+<h2><span class="step">1</span>造一个项目</h2>
+
+<pre><b>$</b> mkdir my-onto &amp;&amp; cd my-onto
+<b>$</b> onto init
+checks: [{"check":"validate","counts":{"entities":3,"types":3,"relations":1,"properties":8,"assertions":0},"file":"model.onto","ok":true}]
+dir: "."   files: ["model.onto","README.md"]   template: "minimal"</pre>
+
+<p>两个文件：</p>
+<table>
+  <thead><tr><th>文件</th><th>是什么</th></tr></thead>
+  <tbody>
+    <tr><td><code>model.onto</code></td><td><strong>唯一必需的</strong>纯文本模型（734 字节），进 git</td></tr>
+    <tr><td><code>README.md</code></td><td>下一步该敲什么（自动生成，可直接删）</td></tr>
+  </tbody>
+</table>
+
+<pre><b>$</b> cat model.onto
+// onto 起步模型（由 `onto init` 生成，模板 minimal）
+namespace demo
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device { … }
+type Alarm  { … }
+
+relation located_at: Device -&gt; Station   // 一条关系
+constraint station_required { … }        // 一条约束</pre>
+
+<div class="tip">
+  <strong>注意 <code>onto init</code> 最后那行 <code>checks: … "ok":true</code></strong> ——
+  它不是"生成成功"，而是<strong>生成后真的把文件读回来跑了一次 validate</strong>。
+  如果模板坏了，它会删掉已生成的文件并返回非 0，不留半成品。
+</div>
+
+<h2><span class="step">2</span>校验（你以后最常敲的一条）</h2>
+
+<pre><b>$</b> onto validate --json model.onto
+{"ok":true,"data":{"counts":{"entities":3,"types":3,"relations":1,"properties":8,"assertions":0}}}
+
+<b>$</b> echo $?
+0</pre>
+
+<p>退出码就是结论：<code>0</code> 通过 · <code>1</code> 有 error 级诊断 · <code>3</code> 内部错误 · <code>4</code> 冲突 · <code>5</code> 安全/IO。可以无条件塞进 CI。</p>
+
+<h2><span class="step">3</span>故意写错，看它怎么报</h2>
+
+<p>把 <code>Alarm</code> 加一个必填属性，但实体没给值：</p>
+
+<pre><b>$</b> onto validate broken.onto
+<i>error ONTO-TYPE-001: 实体 demo:Alarm/AL-001 缺少 demo:Alarm 的必填属性 code [demo:Alarm/AL-001]</i>
+  hint: 补上属性 code: string</pre>
+
+<p>三样东西一次给全，这是本项目的设计目标：</p>
+<table>
+  <thead><tr><th>给什么</th><th>例子</th><th>为什么</th></tr></thead>
+  <tbody>
+    <tr><td><strong>机器可判的码</strong></td><td><code>ONTO-TYPE-001</code></td><td>脚本能按码分支，不用解析自然语言</td></tr>
+    <tr><td><strong>指到具体位置</strong></td><td><code>[demo:Alarm/AL-001]</code></td><td>大型模型里 <code>error: 校验失败</code> 等于没说</td></tr>
+    <tr><td><strong>怎么改</strong></td><td><code>hint: 补上属性 code: string</code></td><td>新手不需要翻文档</td></tr>
+  </tbody>
+</table>
+
+<p>不知道某个码是什么意思？全部码表一条命令：</p>
+<pre><b>$</b> onto spec --json | jq '.codes["ONTO-TYPE-001"]'</pre>
+
+<h2><span class="step">4</span>出图</h2>
+
+<pre><b>$</b> onto render --view schema model.onto --out schema.svg
+<b>$</b> open schema.svg        # 或双击
+
+# 五个视图任选：schema / instance / evidence / state / impact
+<b>$</b> for v in schema instance evidence state impact; do
+      onto render --view $v model.onto --out $v.svg; done</pre>
+
+<div class="tip">
+  <strong>渲染是确定性的</strong>：同一份模型画两次，SVG 的 SHA-256 完全相同。
+  所以图可以进 git、可以做 diff、可以断言"这张图属于这个模型版本"。
+</div>
+
+<h2><span class="step">5</span>让它跟着 agent 的改动自动变（零 JS）</h2>
+
+<pre><b>$</b> onto watch --emit docs/onto --views schema,instance model.onto
+emit: "docs/onto"          ← 之后模型一变，这里就重写（原子替换）</pre>
+
+<p>然后任何支持 Markdown 的地方直接引用：</p>
+
+<pre>![本体结构](docs/onto/schema.svg)</pre>
+
+<ul>
+  <li><strong>VS Code / Obsidian</strong>：预览监听文件 → agent 改模型，图自动变。<strong>不用 JS、不用插件。</strong></li>
+  <li><strong>纯 HTML</strong>：加 <code>&lt;meta http-equiv="refresh" content="2"&gt;</code>，靠浏览器内置重载。</li>
+  <li><strong>GitHub 上不会实时</strong>（静态托管），但显示的是最后一次提交的快照。</li>
+</ul>
+
+<div class="warn">
+  <strong>关键设计：模型没变时，<code>watch</code> 一个字节都不写。</strong>
+  不是"写同样内容"——是<strong>不打开文件</strong>。否则编辑器会白刷新、<code>git status</code> 会脏。
+  这条有专门的判据（<code>AC-35/S3</code>，用纳秒级 mtime 判）。
+</div>
+
+<h2><span class="step">6</span>给 agent 用（同一个模型，两条入口）</h2>
+
+<pre><b>$</b> onto mcp        # stdio MCP 服务；agent 侧配置即可，无需端口</pre>
+
+<table>
+  <thead><tr><th>能力</th><th>MCP 工具</th></tr></thead>
+  <tbody>
+    <tr><td>读</td><td><code>eval</code> / <code>inspect</code> / <code>query</code></td></tr>
+    <tr><td>写（幂等，可回滚）</td><td><code>tx</code>（begin/write/commit/rollback）、<code>owl_edit</code></td></tr>
+    <tr><td>OWL 2</td><td><code>owl_import</code> / <code>owl_export</code> / <code>owl_check</code> / <code>owl_profile</code> / <code>owl_render</code> / <code>owl_diff</code></td></tr>
+  </tbody>
+</table>
+
+<p>共 <strong>12 个工具</strong>。CLI 与 MCP **同源**：同一本体经两端得到**同一诊断集合**（<code>AC-30</code> 判）。</p>
+
+<h2>下一步读什么</h2>
+<table>
+  <thead><tr><th>想知道</th><th>看</th></tr></thead>
+  <tbody>
+    <tr><td>模型语法（类型/关系/约束/证据）</td><td><code>02-设计.md</code> §6</td></tr>
+    <tr><td>全部命令与参数</td><td><code>03-接口与命令.md</code></td></tr>
+    <tr><td>它凭什么说自己对（35 条 AC）</td><td><code>04-验收与测试.md</code></td></tr>
+    <tr><td>能不能替代 Protégé</td><td><code>07-与Protégé对比.html</code></td></tr>
+    <tr><td>不做什么（推理/GUI/SPARQL）</td><td><code>README.md</code> §三 范围</td></tr>
+  </tbody>
+</table>
+
+<footer>
+  onto · MIT · <code>github.com/shark2202/onto</code> · 本页所有输出均为真机实测
+</footer>
+
+</div>
+</body>
+</html>
