@@ -55,7 +55,9 @@
 //!
 //! RDF 图里 `owl:someValuesFrom` / `owl:minCardinality` 是**同一个谓词**，读回时靠**声明**消歧：
 //! `rdf:type owl:DatatypeProperty` 的 IRI 走数据侧（`DataSomeValuesFrom` / `DataMinCardinality` /
-//! `DataPropertyDomain` / `DataPropertyRange` / `FunctionalDataProperty`），其余走对象侧。
+//! `DataPropertyDomain` / `DataPropertyRange` / `FunctionalDataProperty`），其余走对象侧；
+//! **两种都声明（punning）时对象侧优先**（`ObjectPropertyDomain` 不能被静默成
+//! `DataPropertyDomain`，缺陷 #33）；`rdfs:range` 的宾语像数据范围时永远走数据侧。
 //! 没有声明时按"填充物像不像数据范围"判断（`rdfs:Datatype` / `xsd:` / 已声明的 `Datatype`）。
 //! **这条消歧规则是明文写下来的**，因为它是"图 → 结构"这一步唯一的启发式。
 //!
@@ -110,9 +112,11 @@
 //! 解析（只支持绝对 IRI）。
 //!
 //! 三个"消歧靠声明、不靠猜"的判据（RDF 层本身不区分，读回时必须表态）：
-//! `owl:equivalentProperty` / `owl:propertyDisjointWith` 的**两端都已声明成
-//! `owl:DatatypeProperty`** 才是数据侧，否则走对象侧；`owl:equivalentClass` 的**主语已声明成
-//! `rdfs:Datatype`** 才是 `DatatypeDefinition`；`owl:hasKey` 的 rdf:List 按声明拆成对象/数据两段。
+//! `owl:equivalentProperty` / `owl:propertyDisjointWith` / `owl:AllDisjointProperties` 的公理种类
+//! 由端点的声明决定（口径与 **OWL API 4.5.29** 逐条实测对齐，见 [`Reader::property_sides`]）；
+//! `owl:equivalentClass` 的**主语已声明成 `rdfs:Datatype`** 才是 `DatatypeDefinition`；
+//! `owl:hasKey` 的 rdf:List 按声明拆成对象/数据两段（已声明 `owl:ObjectProperty` 的进对象侧，
+//! 其余进数据侧 —— 与 OWL API 一致，unclaimed 成员它归数据侧并补 `DataProperty` 声明）。
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -2148,6 +2152,44 @@ impl<'a> Reader<'a> {
         self.data_properties.contains(iri)
     }
 
+    fn is_object_property(&self, iri: &str) -> bool {
+        self.object_properties.contains(iri)
+    }
+
+    /// 属性公理的**种类判定**（缺陷 #33 的判据就落在这里）。
+    ///
+    /// `owl:equivalentProperty` / `owl:propertyDisjointWith` / `owl:AllDisjointProperties`
+    /// 让对象侧与数据侧**共用同一批谓词**（OWL 2 RDF 映射表 11/12），RDF 图本身不区分两种
+    /// 公理；唯一可用的依据是端点的 `rdf:type owl:ObjectProperty` / `owl:DatatypeProperty`
+    /// 声明。口径与 **OWL API 4.5.29**（Protégé 5.5 内置版本，即 `robot.jar` 里那份）
+    /// 逐条实测对齐：
+    ///
+    /// | 端点的声明 | 结论 | OWL API 实测（`robot convert`） |
+    /// |---|---|---|
+    /// | **每个**端点都已声明 `owl:ObjectProperty`（空白节点 = 对象属性表达式） | 对象侧成立 | `DisjointObjectProperties` |
+    /// | **每个**端点都已声明 `owl:DatatypeProperty` | 数据侧成立 | `DisjointDataProperties` |
+    /// | 有一端两种都声明（punning） | 它两个种类都算 ⇒ 两侧可能**同时**成立（两条公理都出） | 两条都出 |
+    /// | 某一侧存在没声明的端点 | 该侧**不成立** | `could not be parsed`（该三元组被丢） |
+    ///
+    /// 两侧都不成立的调用方**必须报诊断并丢弃那条三元组**（R2），
+    /// 绝不能退化成"默认对象侧"：那会写出「对象属性与数据属性互斥」这种 OWL 2 里不存在的
+    /// 公理（对象属性与数据属性的类型互斥），OWL API 会静默丢掉整条三元组。
+    fn property_sides(&self, terms: &[&Term]) -> (bool, bool) {
+        let mut object_side = true;
+        let mut data_side = true;
+        for term in terms {
+            match term.as_iri() {
+                Some(iri) => {
+                    object_side &= self.is_object_property(iri);
+                    data_side &= self.is_data_property(iri);
+                }
+                // 空白节点只可能是**对象属性表达式**（`ObjectInverseOf`），数据侧永远不成立。
+                None => data_side = false,
+            }
+        }
+        (object_side, data_side)
+    }
+
     /// 是不是**已声明**的数据类型（`rdfs:Datatype`）。
     ///
     /// 用来区分 `DT owl:equivalentClass T(DR)`（= `DatatypeDefinition`）与
@@ -3128,8 +3170,7 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
     // 4.9 owl:equivalentProperty（星形）
     //
     // `EquivalentObjectProperties` 与 `EquivalentDataProperties` 在 RDF 里是**同一个谓词**
-    // （OWL 2 RDF 映射表 11/12），只能靠声明区分。判据：**所有**端点都是已声明的
-    // `owl:DatatypeProperty` 才是数据侧；否则走对象侧（不猜，也不凭空造 punning）。
+    // （OWL 2 RDF 映射表 11/12），只能靠声明区分 —— 口径见 [`Reader::property_sides`]。
     for subject in &subjects {
         let objects: Vec<Term> = reader.objects(subject, OWL_EQUIVALENT_PROPERTY).to_vec();
         if objects.is_empty()
@@ -3142,11 +3183,25 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
             continue;
         }
         let endpoints: Vec<&Term> = std::iter::once(subject).chain(objects.iter()).collect();
-        let data_side = endpoints.iter().all(|term| match term.as_iri() {
-            Some(iri) => reader.is_data_property(iri),
-            None => false,
-        });
+        let (object_side, data_side) = reader.property_sides(&endpoints);
         let before = reader.consumed.clone();
+        if !object_side && !data_side {
+            // 端点的声明不足以定种类 ⇒ 这条三元组读不成公理（OWL API 4.5.29 同样丢弃）。
+            // R2：丢弃必报诊断，不允许"默认对象侧"造出混种类的公理。
+            reader.fail(format!(
+                "owl:equivalentProperty 读不成公理：{} 与 {} 没有一致的种类声明（RDF 图不区分对象/数据属性；两端必须都已声明 owl:ObjectProperty，或都已声明 owl:DatatypeProperty）",
+                subject.key(),
+                objects
+                    .iter()
+                    .map(Term::key)
+                    .collect::<Vec<_>>()
+                    .join("、")
+            ));
+            for object in &objects {
+                reader.take(subject, OWL_EQUIVALENT_PROPERTY, object);
+            }
+            continue;
+        }
         if data_side {
             let mut properties: Vec<Iri> = endpoints
                 .iter()
@@ -3159,11 +3214,13 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
             properties.dedup();
             finish(
                 &mut reader,
-                before,
+                before.clone(),
                 &mut records,
                 AxiomKind::EquivalentDataProperties(properties),
             );
-            continue;
+            if !object_side {
+                continue;
+            }
         }
         let mut members: Vec<PropertyExpression> = Vec::new();
         if let Some(first) = reader.property_expression(subject) {
@@ -3236,14 +3293,26 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
             }
             let before = reader.consumed.clone();
             // `DisjointObjectProperties` 与 `DisjointDataProperties` 共用
-            // `owl:propertyDisjointWith`（OWL 2 RDF 映射表 11/12）：**全组都是已声明的
-            // 数据属性**才是数据侧，否则对象侧（与 4.9 同一口径）。
-            let data_side = all.iter().all(|term| match term.as_iri() {
-                Some(iri) => reader.is_data_property(iri),
-                None => false,
-            });
+            // `owl:propertyDisjointWith`（OWL 2 RDF 映射表 11/12）：种类由声明决定
+            // （[`Reader::property_sides`]，与 4.9 同一口径）。
+            let refs: Vec<&Term> = all.iter().collect();
+            let (object_side, data_side) = reader.property_sides(&refs);
+            if !object_side && !data_side {
+                // 两端都不成立 ⇒ 不造公理（R2：丢弃必报诊断）。
+                reader.fail(format!(
+                    "owl:propertyDisjointWith 读不成公理：{} 没有一致的种类声明（RDF 图不区分对象/数据属性；两端必须都已声明 owl:ObjectProperty，或都已声明 owl:DatatypeProperty）",
+                    all.iter().map(Term::key).collect::<Vec<_>>().join("、")
+                ));
+                for (i, a) in all.iter().enumerate() {
+                    for b in all.iter().skip(i + 1) {
+                        reader.take(a, OWL_PROPERTY_DISJOINT_WITH, b);
+                        reader.take(b, OWL_PROPERTY_DISJOINT_WITH, a);
+                    }
+                }
+                continue;
+            }
             let mut members: Vec<PropertyExpression> = Vec::new();
-            if !data_side {
+            if object_side {
                 if let Some(first) = reader.property_expression(&all[0]) {
                     members.push(first);
                 }
@@ -3274,11 +3343,13 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                 }
                 finish(
                     &mut reader,
-                    before,
+                    before.clone(),
                     &mut records,
                     AxiomKind::DisjointDataProperties(irises),
                 );
-                continue;
+                if !object_side {
+                    continue;
+                }
             }
             members.sort_by_key(PropertyExpression::key);
             finish(
@@ -3297,12 +3368,19 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                 continue;
             }
             let before = reader.consumed.clone();
+            // 同上：种类由两端的声明决定（[`Reader::property_sides`]）。
+            let (object_side, data_side) = reader.property_sides(&[&left, &right]);
+            if !object_side && !data_side {
+                reader.take(&left, OWL_PROPERTY_DISJOINT_WITH, &right);
+                reader.take(&right, OWL_PROPERTY_DISJOINT_WITH, &left);
+                reader.fail(format!(
+                    "owl:propertyDisjointWith 读不成公理：{} 与 {} 没有一致的种类声明（RDF 图不区分对象/数据属性；两端必须都已声明 owl:ObjectProperty，或都已声明 owl:DatatypeProperty）",
+                    left.key(),
+                    right.key()
+                ));
+                continue;
+            }
             reader.take(&left, OWL_PROPERTY_DISJOINT_WITH, &right);
-            // 同上：两端都是已声明数据属性 ⇒ `DisjointDataProperties`。
-            let data_side = [&left, &right].iter().all(|term| match term.as_iri() {
-                Some(iri) => reader.is_data_property(iri),
-                None => false,
-            });
             if data_side {
                 let (Some(a), Some(b)) = (left.as_iri(), right.as_iri()) else {
                     reader.fail("owl:propertyDisjointWith 的数据侧两端都必须是命名数据属性");
@@ -3316,11 +3394,13 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                 }
                 finish(
                     &mut reader,
-                    before,
+                    before.clone(),
                     &mut records,
                     AxiomKind::DisjointDataProperties(irises),
                 );
-                continue;
+                if !object_side {
+                    continue;
+                }
             }
             let (Some(a), Some(b)) = (
                 reader.property_expression(&left),
@@ -3364,11 +3444,16 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
         reader.take(subject, OWL_MEMBERS, &list);
         reader.take_all(subject);
         let members: Vec<Term> = entries;
-        let data_side = !members.is_empty()
-            && members.iter().all(|term| match term.as_iri() {
-                Some(iri) => reader.is_data_property(iri),
-                None => false,
-            });
+        // 同上：种类由 `owl:members` 成员的声明决定（[`Reader::property_sides`]）。
+        let refs: Vec<&Term> = members.iter().collect();
+        let (object_side, data_side) = reader.property_sides(&refs);
+        if members.is_empty() || (!object_side && !data_side) {
+            reader.fail(format!(
+                "owl:AllDisjointProperties {} 读不成公理：owl:members 为空或成员的种类声明不一致（RDF 图不区分对象/数据属性；成员必须都已声明 owl:ObjectProperty，或都已声明 owl:DatatypeProperty）",
+                subject.key()
+            ));
+            continue;
+        }
         if data_side {
             let mut irises: Vec<Iri> = members
                 .iter()
@@ -3385,11 +3470,15 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
             }
             finish(
                 &mut reader,
-                before,
+                before.clone(),
                 &mut records,
                 AxiomKind::DisjointDataProperties(irises),
             );
-        } else {
+            if !object_side {
+                continue;
+            }
+        }
+        {
             let mut properties: Vec<PropertyExpression> = Vec::new();
             for term in &members {
                 if let Some(item) = reader.property_expression(term) {
@@ -3415,8 +3504,15 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
 
     // 4.10c 键公理：`CE owl:hasKey ( ope… dpe… )`（OWL 2 RDF 映射表 13）
     //
-    // 两个语法位置在 RDF 里是**同一个** rdf:List：按**声明**分到对象侧/数据侧
-    // （已声明 `owl:DatatypeProperty` 的进数据侧，其余进对象侧 —— 不猜）。
+    // 两个语法位置在 RDF 里是**同一个** rdf:List，只能按**声明**拆回两段。口径与
+    // OWL API 4.5.29 实测一致（缺陷 #34 的回归依据见
+    // `tests::has_key_partition_matches_owl_api`）：
+    //
+    // | 成员的声明 | 归到哪侧 |
+    // |---|---|
+    // | `owl:ObjectProperty`（含同时声明成数据属性的 punning 成员） | 对象侧 |
+    // | 已声明 `owl:DatatypeProperty` **或未声明** | 数据侧（OWL API 也会补 `DataProperty` 声明）|
+    // | 空白节点（`ObjectInverseOf`） | 对象侧（数据侧不可能有属性表达式） |
     for subject in &subjects {
         let lists: Vec<Term> = reader.objects(subject, OWL_HAS_KEY).to_vec();
         for list in lists {
@@ -3434,10 +3530,13 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
             let mut data_properties: Vec<DataPropertyExpression> = Vec::new();
             for term in &entries {
                 match term.as_iri() {
-                    Some(iri) if reader.is_data_property(iri) => {
-                        data_properties.push(iri.to_string());
+                    Some(iri) if reader.is_object_property(iri) => {
+                        if let Some(item) = reader.property_expression(term) {
+                            object_properties.push(item);
+                        }
                     }
-                    _ => {
+                    Some(iri) => data_properties.push(iri.to_string()),
+                    None => {
                         if let Some(item) = reader.property_expression(term) {
                             object_properties.push(item);
                         }
@@ -3575,6 +3674,18 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
     }
 
     // 4.12 rdfs:domain / rdfs:range
+    //
+    // 一侧是对象属性、一侧是数据属性时，`rdfs:domain` / `rdfs:range` 是**同一个谓词**，
+    // 只能说声明定种类。口径与 OWL API 4.5.29 实测对齐（缺陷 #33 里
+    // 「`ObjectPropertyDomain` 被我们读成 `DataPropertyDomain`」那一行就是这里）：
+    //
+    // | 主语的声明 | domain | range |
+    // |---|---|---|
+    // | 已声明 `owl:ObjectProperty`（含 punning）| `ObjectPropertyDomain` | 宾语像数据范围 ⇒ `DataPropertyRange`，否则 `ObjectPropertyRange` |
+    // | 仅声明 `owl:DatatypeProperty` | `DataPropertyDomain` | `DataPropertyRange` |
+    //
+    // 即：**对象声明优先**（punning 的属性按对象属性读 domain），这一条与 OWL API 一致；
+    // 反过来（数据优先）会让 `ObjectPropertyDomain(hasSerialNumber, Wheel)` 静默消失。
     for subject in &subjects {
         for predicate in [RDFS_DOMAIN, RDFS_RANGE] {
             let objects: Vec<Term> = reader.objects(subject, predicate).to_vec();
@@ -3587,7 +3698,16 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                 }
                 let before = reader.consumed.clone();
                 reader.take(subject, predicate, &object);
-                let data_side = reader.subject_is_data_property(subject);
+                let declared_object = match subject.as_iri() {
+                    Some(iri) => reader.is_object_property(iri),
+                    None => false,
+                };
+                let declared_data = reader.subject_is_data_property(subject);
+                // `rdfs:range` 的宾语「像数据范围」（xsd: / `rdfs:Datatype` / `owl:onDatatype`）
+                // 时永远走数据侧：类范围不可能是这些形态，所以这条启发式不会与对象属性冲突
+                // （OWL API 对「对象属性 + 数据范围」也这样读）。
+                let data_range_object = predicate == RDFS_RANGE && reader.looks_like_data_range(&object);
+                let data_side = data_range_object || (!declared_object && declared_data);
                 if data_side {
                     let Some(property) = subject.as_iri().map(str::to_string) else {
                         reader.fail("rdfs:domain/range 的数据侧主语必须是命名数据属性");
@@ -3620,40 +3740,14 @@ pub fn from_graph(graph: &Graph, file: &str) -> Result<Ontology, Vec<Diagnostic>
                         AxiomKind::ObjectPropertyDomain(property, class),
                     );
                 } else {
-                    // `rdfs:range` 的宾语"像数据范围"（xsd:/rdfs:Datatype/owl:onDatatype）时走数据侧：
-                    // 类范围不可能是这些形态，故这条启发式不会与对象属性冲突。
-                    if reader.looks_like_data_range(&object) {
-                        let Some(property) = subject.as_iri().map(str::to_string) else {
-                            reader.fail("rdfs:range 的数据侧主语必须是命名数据属性");
-                            continue;
-                        };
-                        let Some(range) = reader.data_range(&object) else { continue };
-                        finish(
-                            &mut reader,
-                            before,
-                            &mut records,
-                            AxiomKind::DataPropertyRange(property, range),
-                        );
-                        continue;
-                    }
                     let Some(property) = reader.property_expression(subject) else { continue };
-                    if reader.is_data_property(property.iri()) {
-                        let Some(range) = reader.data_range(&object) else { continue };
-                        finish(
-                            &mut reader,
-                            before,
-                            &mut records,
-                            AxiomKind::DataPropertyRange(property.iri().to_string(), range),
-                        );
-                    } else {
-                        let Some(class) = reader.class_expression(&object) else { continue };
-                        finish(
-                            &mut reader,
-                            before,
-                            &mut records,
-                            AxiomKind::ObjectPropertyRange(property, class),
-                        );
-                    }
+                    let Some(class) = reader.class_expression(&object) else { continue };
+                    finish(
+                        &mut reader,
+                        before,
+                        &mut records,
+                        AxiomKind::ObjectPropertyRange(property, class),
+                    );
                 }
             }
         }

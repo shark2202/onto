@@ -2925,4 +2925,355 @@ print("OK", len(graphs[0]), len(graphs[1]), notes,
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    // ══ 缺陷 #33 / #34：ROBOT（OWL API 4.5.29）语义 diff 抓到的两处 ══════════
+    //
+    // 裁判命令（Protégé 5.5 自带的 JRE + ROBOT 1.9.11；ROBOT 内置的 OWL API 4.5.29
+    // 与 Protégé 5.5 完全同一份，所以它是「Protégé 视角」的忠实代理）：
+    //   J="/Applications/Protégé.app/Contents/jre/bin/java"
+    //   "$J" -jar tools/acceptance/judge/robot.jar diff --left <样本> --right <产物>
+    // 两处差异的根因都在「RDF 图 → 结构模型」这一步，所以判据落在本模块。
+
+    /// 读一段 RDF/XML（失败时把诊断摊开，便于定位）。
+    fn read_ok(text: &str, file: &str) -> Ontology {
+        match read_rdfxml(text, file) {
+            Ok(onto) => onto,
+            Err(diags) => panic!(
+                "{file} 必须可读：{:?}",
+                diags.iter().map(|d| d.message.clone()).collect::<Vec<_>>()
+            ),
+        }
+    }
+
+    /// 模型里的公理 tag 集合（数枚举变体，不 grep 关键字）。
+    fn axiom_tags(onto: &Ontology) -> Vec<&'static str> {
+        let mut tags: Vec<&'static str> = onto.axioms.iter().map(|a| a.kind.tag()).collect();
+        tags.sort_unstable();
+        tags.dedup();
+        tags
+    }
+
+    /// 一条属性种类公理 ⇒ `(侧, 操作数 IRI)`。
+    fn property_axiom(kind: &AxiomKind) -> Option<(&'static str, Vec<&str>)> {
+        match kind {
+            AxiomKind::DisjointDataProperties(items)
+            | AxiomKind::EquivalentDataProperties(items) => {
+                Some(("Data", items.iter().map(String::as_str).collect()))
+            }
+            AxiomKind::DisjointObjectProperties(items)
+            | AxiomKind::EquivalentObjectProperties(items) => {
+                Some(("Object", items.iter().map(|item| item.iri()).collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// 缺陷 #33 的不变式：每条属性种类公理的操作数都必须**已声明成该种类**。
+    ///
+    /// 「对象属性与数据属性互斥/等价」在 OWL 2 里不存在（两种实体类型的解释域不相交），
+    /// OWL API 会把那条三元组当 `could not be parsed` 丢掉 —— 写出它就是写出坏文件。
+    fn mixed_kind_violations(onto: &Ontology) -> Vec<String> {
+        use std::collections::BTreeSet;
+        let mut object_properties: BTreeSet<&str> = BTreeSet::new();
+        let mut data_properties: BTreeSet<&str> = BTreeSet::new();
+        for axiom in &onto.axioms {
+            let AxiomKind::Declaration(entity) = &axiom.kind else {
+                continue;
+            };
+            match entity {
+                Entity::ObjectProperty(iri) => {
+                    object_properties.insert(iri.as_str());
+                }
+                Entity::DataProperty(iri) => {
+                    data_properties.insert(iri.as_str());
+                }
+                _ => {}
+            }
+        }
+        let mut violations: Vec<String> = Vec::new();
+        for axiom in &onto.axioms {
+            let Some((side, members)) = property_axiom(&axiom.kind) else {
+                continue;
+            };
+            let declared = if side == "Data" {
+                &data_properties
+            } else {
+                &object_properties
+            };
+            for member in members {
+                if !declared.contains(member) {
+                    violations.push(format!(
+                        "{} 的操作数 {member} 没有 {side}Property 声明（混种类的属性公理在 OWL 2 里不存在）",
+                        axiom.kind.tag()
+                    ));
+                }
+            }
+        }
+        violations
+    }
+
+    /// 最小图：一条 `owl:propertyDisjointWith` / `owl:equivalentProperty` 边 + 调用方给的声明。
+    fn property_edge_graph(predicate: &str, declarations: &str) -> String {
+        format!(
+            r#"<?xml version="1.0"?>
+<rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+         xmlns:owl="http://www.w3.org/2002/07/owl#"
+         xmlns:rdfs="http://www.w3.org/2000/01/rdf-schema#">
+  <owl:Ontology rdf:about="urn:test:ontology"/>
+  <rdf:Description rdf:about="urn:test:a">
+    <owl:{predicate} rdf:resource="urn:test:b"/>
+  </rdf:Description>
+{declarations}
+</rdf:RDF>
+"#
+        )
+    }
+
+    const DECL_OBJECT_A: &str = r#"  <owl:ObjectProperty rdf:about="urn:test:a"/>"#;
+    const DECL_OBJECT_B: &str = r#"  <owl:ObjectProperty rdf:about="urn:test:b"/>"#;
+    const DECL_DATA_A: &str = r#"  <owl:DatatypeProperty rdf:about="urn:test:a"/>"#;
+    const DECL_DATA_B: &str = r#"  <owl:DatatypeProperty rdf:about="urn:test:b"/>"#;
+
+    /// 缺陷 #33：`owl:propertyDisjointWith` 的公理种类**跟随声明**。
+    ///
+    /// OWL 2 RDF 映射表 11/12 让对象侧与数据侧共用一个谓词，图本身不区分；口径与
+    /// OWL API 4.5.29 逐条实测对齐（见 `turtle::Reader::property_sides` 的表）：
+    /// 两端都已声明 Data ⇒ 数据侧；两端都已声明 Object ⇒ 对象侧；一端 punning ⇒ 两侧都出；
+    /// 任一端没声明 ⇒ **读不成公理**（OWL API 同样丢弃并报 `could not be parsed`）。
+    #[test]
+    fn property_disjoint_with_kind_follows_declarations() {
+        // (a) 一端已声明数据属性、另一端**没声明**：老行为会造出
+        //     `DisjointObjectProperties(:a :b)`（数据属性与对象属性互斥）—— OWL 2 里没有这种公理。
+        let undeclared = property_edge_graph("propertyDisjointWith", DECL_DATA_A);
+        let error = read_rdfxml(&undeclared, "undeclared-side.owl")
+            .expect_err("任一端没有声明时读不成公理，必须报诊断而不是默认走对象侧");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+        assert!(
+            error[0].message.contains("种类声明"),
+            "诊断必须点名种类：{}",
+            error[0].message
+        );
+
+        // (b) 两端都已声明数据属性 ⇒ `DisjointDataProperties`，且**不得**同时出对象侧公理。
+        let data_both = property_edge_graph(
+            "propertyDisjointWith",
+            &format!("{DECL_DATA_A}\n{DECL_DATA_B}"),
+        );
+        let onto = read_ok(&data_both, "data-both.owl");
+        let sides: Vec<(&str, Vec<&str>)> = onto
+            .axioms
+            .iter()
+            .filter_map(|a| property_axiom(&a.kind))
+            .collect();
+        assert_eq!(sides, vec![("Data", vec!["urn:test:a", "urn:test:b"])]);
+        assert_eq!(mixed_kind_violations(&onto), Vec::<String>::new());
+
+        // (c) 两端都已声明对象属性 ⇒ `DisjointObjectProperties`。
+        let object_both = property_edge_graph(
+            "propertyDisjointWith",
+            &format!("{DECL_OBJECT_A}\n{DECL_OBJECT_B}"),
+        );
+        let onto = read_ok(&object_both, "object-both.owl");
+        let sides: Vec<(&str, Vec<&str>)> = onto
+            .axioms
+            .iter()
+            .filter_map(|a| property_axiom(&a.kind))
+            .collect();
+        assert_eq!(sides, vec![("Object", vec!["urn:test:a", "urn:test:b"])]);
+
+        // (d) 一端 punning（两种都声明）+ 另一端只有数据属性声明 ⇒ 只有数据侧（OWL API 实测）。
+        let punned_data = property_edge_graph(
+            "propertyDisjointWith",
+            &format!("{DECL_OBJECT_A}\n{DECL_DATA_A}\n{DECL_DATA_B}"),
+        );
+        let onto = read_ok(&punned_data, "punned-data.owl");
+        let sides: Vec<(&str, Vec<&str>)> = onto
+            .axioms
+            .iter()
+            .filter_map(|a| property_axiom(&a.kind))
+            .collect();
+        assert_eq!(sides, vec![("Data", vec!["urn:test:a", "urn:test:b"])]);
+
+        // (e) **两端都 punning** ⇒ 两侧公理**都**要出（OWL API 实测也是两条）。
+        //     老行为只出对象侧，于是数据侧那条公理静默消失。
+        let punned_both = property_edge_graph(
+            "propertyDisjointWith",
+            &format!("{DECL_OBJECT_A}\n{DECL_DATA_A}\n{DECL_OBJECT_B}\n{DECL_DATA_B}"),
+        );
+        let onto = read_ok(&punned_both, "punned-both.owl");
+        let mut sides: Vec<(&str, Vec<&str>)> = onto
+            .axioms
+            .iter()
+            .filter_map(|a| property_axiom(&a.kind))
+            .collect();
+        sides.sort();
+        assert_eq!(
+            sides,
+            vec![
+                ("Data", vec!["urn:test:a", "urn:test:b"]),
+                ("Object", vec!["urn:test:a", "urn:test:b"]),
+            ],
+            "两端 punning 时两种公理都存在（不能只出对象侧）"
+        );
+        assert_eq!(mixed_kind_violations(&onto), Vec::<String>::new());
+    }
+
+    /// 缺陷 #33 的同一口径也适用于 `owl:equivalentProperty`（同一个谓词共用的另一侧）。
+    #[test]
+    fn equivalent_property_kind_follows_declarations() {
+        let undeclared = property_edge_graph("equivalentProperty", DECL_DATA_A);
+        let error = read_rdfxml(&undeclared, "equiv-undeclared.owl")
+            .expect_err("owl:equivalentProperty 两端种类无法确定时必须报诊断");
+        assert_eq!(error[0].code, codes::REF_001, "诊断码：{:?}", error);
+
+        let data_both = property_edge_graph(
+            "equivalentProperty",
+            &format!("{DECL_DATA_A}\n{DECL_DATA_B}"),
+        );
+        let onto = read_ok(&data_both, "equiv-data.owl");
+        let sides: Vec<(&str, Vec<&str>)> = onto
+            .axioms
+            .iter()
+            .filter_map(|a| property_axiom(&a.kind))
+            .collect();
+        assert_eq!(sides, vec![("Data", vec!["urn:test:a", "urn:test:b"])]);
+
+        let object_both = property_edge_graph(
+            "equivalentProperty",
+            &format!("{DECL_OBJECT_A}\n{DECL_OBJECT_B}"),
+        );
+        let onto = read_ok(&object_both, "equiv-object.owl");
+        let sides: Vec<(&str, Vec<&str>)> = onto
+            .axioms
+            .iter()
+            .filter_map(|a| property_axiom(&a.kind))
+            .collect();
+        assert_eq!(sides, vec![("Object", vec!["urn:test:a", "urn:test:b"])]);
+    }
+
+    /// 缺陷 #33 的**终局判据（不变式）**：四份 Protégé 样本读出来后、写出去再读回来后，
+    /// 都不许出现混种类的属性公理。
+    #[test]
+    fn no_mixed_kind_property_axiom_in_fixtures() {
+        for name in ["basic.owl", "annotations.owl", "collections.owl", "advanced.owl"] {
+            let onto = read_ok(&protege_fixture(name), name);
+            assert_eq!(
+                mixed_kind_violations(&onto),
+                Vec::<String>::new(),
+                "{name} 读出来就带了混种类的属性公理"
+            );
+            let written = write_rdfxml_string(&onto).expect("可写出");
+            let back = read_ok(&written, "written.owl");
+            assert_eq!(
+                mixed_kind_violations(&back),
+                Vec::<String>::new(),
+                "{name} 的产物里出现了混种类的属性公理（写出侧也不许造）"
+            );
+        }
+    }
+
+    /// 缺陷 #33 的**另一行证据**：punning 的属性（`hasSerialNumber` 同时声明成 Object 与 Data
+    /// 属性）的 `rdfs:domain` 必须读成 **`ObjectPropertyDomain`**（对象侧优先）。
+    ///
+    /// OWL API 4.5.29 实测（`robot convert advanced.owl`）：
+    /// `ObjectPropertyDomain(:hasSerialNumber :Wheel)` + `DataPropertyRange(:hasSerialNumber xsd:string)`。
+    /// 老行为把 domain 读成 `DataPropertyDomain` —— 那就是 brief 里 `- ObjectPropertyDomain / +
+    /// DataPropertyDomain` 那一行的来源。
+    #[test]
+    fn punned_property_domain_prefers_object_side() {
+        let ns = "http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#";
+        let punned = format!("{ns}hasSerialNumber");
+        let onto = read_ok(&protege_fixture("advanced.owl"), "advanced.owl");
+        let mut domains: Vec<&'static str> = Vec::new();
+        let mut ranges: Vec<&'static str> = Vec::new();
+        for axiom in &onto.axioms {
+            match &axiom.kind {
+                AxiomKind::ObjectPropertyDomain(property, _) if property.iri() == punned => {
+                    domains.push("Object")
+                }
+                AxiomKind::DataPropertyDomain(property, _) if *property == punned => domains.push("Data"),
+                AxiomKind::ObjectPropertyRange(property, _) if property.iri() == punned => {
+                    ranges.push("Object")
+                }
+                AxiomKind::DataPropertyRange(property, _) if *property == punned => ranges.push("Data"),
+                _ => {}
+            }
+        }
+        assert_eq!(
+            domains,
+            vec!["Object"],
+            "punning 的属性 domain 必须读成 ObjectPropertyDomain（对象侧优先，OWL API 同）"
+        );
+        assert_eq!(
+            ranges,
+            vec!["Data"],
+            "xsd:string 范围必须读成 DataPropertyRange（OWL API 同）"
+        );
+    }
+
+    /// 缺陷 #34 的回归判据（brief 原文）：读入**不含** `owl:hasKey` 的样本，产物不得含 `HasKey`。
+    #[test]
+    fn has_key_is_never_invented() {
+        for name in ["basic.owl", "annotations.owl", "collections.owl"] {
+            let onto = read_ok(&protege_fixture(name), name);
+            assert!(
+                !axiom_tags(&onto).contains(&"HasKey"),
+                "{name} 里没有 owl:hasKey，模型却读出了 HasKey：{:?}",
+                axiom_tags(&onto)
+            );
+            let written = write_rdfxml_string(&onto).expect("可写出");
+            assert!(
+                !written.contains("hasKey"),
+                "{name} 的产物里凭空多了 owl:hasKey"
+            );
+            let back = read_ok(&written, "written.owl");
+            assert!(
+                !axiom_tags(&back).contains(&"HasKey"),
+                "{name} 的产物再读一遍又长出了 HasKey"
+            );
+        }
+        // 反向守卫：上面三条会因「永远读不出 HasKey」而假绿，所以必须有一条**有** hasKey 的样本。
+        let advanced = read_ok(&protege_fixture("advanced.owl"), "advanced.owl");
+        assert!(
+            axiom_tags(&advanced).contains(&"HasKey"),
+            "advanced.owl 带 owl:hasKey，模型必须读出来（否则上三条是假绿）"
+        );
+    }
+
+    /// 缺陷 #34 的**真因**：`HasKey` 的两个操作数列表在 RDF 里是**同一个** rdf:List，
+    /// 只能按声明拆回两侧。已声明 `owl:ObjectProperty` 的成员（含 punning）必须回**对象侧**。
+    ///
+    /// 与 OWL API 4.5.29 实测一致：`robot convert advanced.owl` ⇒
+    /// `HasKey(:Wheel (:hasSerialNumber) (:hasBatchCode))`。老行为把 punning 的
+    /// `hasSerialNumber` 归到数据侧，于是导出成 `HasKey(:Wheel () (:hasBatchCode :hasSerialNumber))`
+    /// —— 这正是 brief 里那条「凭空多出」的差异行。
+    #[test]
+    fn has_key_partition_follows_declarations() {
+        let ns = "http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#";
+        let onto = read_ok(&protege_fixture("advanced.owl"), "advanced.owl");
+        let keys: Vec<&AxiomKind> = onto
+            .axioms
+            .iter()
+            .map(|axiom| &axiom.kind)
+            .filter(|kind| kind.tag() == "HasKey")
+            .collect();
+        assert_eq!(keys.len(), 1, "advanced.owl 只有一条 owl:hasKey");
+        let AxiomKind::HasKey(class, object_properties, data_properties) = keys[0] else {
+            unreachable!("已按 tag 过滤")
+        };
+        assert_eq!(class, &ClassExpression::Atomic(format!("{ns}Wheel")));
+        assert_eq!(
+            object_properties
+                .iter()
+                .map(PropertyExpression::iri)
+                .collect::<Vec<_>>(),
+            vec![format!("{ns}hasSerialNumber")],
+            "punning 的 hasSerialNumber 归对象侧（OWL API 同）"
+        );
+        assert_eq!(
+            data_properties,
+            &vec![format!("{ns}hasBatchCode")],
+            "数据侧只该有纯数据属性"
+        );
+    }
 }
