@@ -127,6 +127,7 @@ ENV_ONE_ADDED = {"ok": True, "data": {"added": ["SubClassOf(<urn:onto:t:A> <urn:
 
 
 def main():
+    global fails
     tmp = tempfile.mkdtemp(prefix="onto-p2checks.")
     try:
         good = write(tmp, "good.jsonld", GOOD_JSONLD)
@@ -413,6 +414,108 @@ def main():
             "L3 语义（推理）|L4 GUI", ctx=ctx_nowhy)
         run("理由只有空白（空对空不算理由）", check.chk_not_promised, False,
             "L3 语义（推理）|L4 GUI", ctx=ctx_blankwhy)
+
+        print("== AC-30 格式面（能力面同源）：文档 == CLI == MCP 三处相等，任一不等必红并列差集")
+        prop, doc = check.load_owl_format_spec()
+        fmt_tools = check.load_owl_format_tools()
+        if len(fmt_tools) < 2:
+            print("  RED  03 §五 只解出带 `%s` 的工具 %s：入口间一致性无从判定" % (prop, fmt_tools))
+            fails += 1
+        one = doc[0]
+
+        def cli_probe(accepted):
+            """模拟 `probe_formats` 的观测记录（与 _probe_formats 同形）。"""
+            rows = []
+            for f in list(doc) + ["no-such-format"]:
+                ok = f in accepted
+                rows.append({"format": f, "documented": f in doc, "exit": 0 if ok else 2,
+                             "note": "" if ok else "未知 --format：%s" % " | ".join(doc)})
+            return {"format_prop": prop, "documented": list(doc), "accepted": list(accepted),
+                    "unknown_accepted": [r["format"] for r in rows
+                                         if not r["documented"] and r["exit"] == 0],
+                    "results": rows}
+
+        def mcp_enums(export, imp=None):
+            imp = list(export) if imp is None else imp
+            out = {}
+            for t in fmt_tools:
+                out[t] = {prop: list(export if t == fmt_tools[0] else imp)}
+            return out
+
+        def fmt_calls(failing=(), unknown_ok=False, unknown_code="ONTO-MCP-001",
+                      unknown_lists=True):
+            """模拟 `format_calls` 的观测记录（与 mcp_session 同形）。
+
+            `failing` = 声明了却导不出的格式（声明≠凭据的那一类）。
+            """
+            rows = []
+            for f in doc:
+                rows.append({"format": f, "documented": True, "ok": f not in failing,
+                             "error_code": None, "diag_codes": [],
+                             "note": "" if f not in failing else "导出失败：不支持该格式"})
+            rows.append({"format": "no-such-format", "documented": False,
+                         "ok": unknown_ok,
+                         "error_code": None if not unknown_code else unknown_code,
+                         "diag_codes": [unknown_code] if unknown_code else [],
+                         "note": ("可用格式: " + " / ".join(doc)) if unknown_lists else "不支持"})
+            return rows
+
+        def parity_ctx(accepted, enums, calls=None):
+            c = FakeCtx()
+            c.captures = {"cli_fmts": cli_probe(accepted), "mcp_enums": enums,
+                          "mcp_calls": fmt_calls() if calls is None else calls}
+            return c
+
+        run("三处相等（含逐格式真导出）", check.chk_format_parity, True,
+            "cli_fmts", "mcp_enums", "mcp_calls", ctx=parity_ctx(doc, mcp_enums(doc)))
+        run("从 MCP 集合里删一个格式（brief #422 的负例）", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums([f for f in doc if f != one])))
+        run("MCP 两个入口之间分叉", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums(doc, [f for f in doc if f != one])))
+        run("MCP 的 format 枚举整个不存在（机读面缺失）", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls", ctx=parity_ctx(doc, {}))
+        run("CLI 不认文档里有的一个格式", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx([f for f in doc if f != one], mcp_enums(doc)))
+        run("MCP 多一个规格里没有的格式", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums(list(doc) + ["nonsense"])))
+        run("MCP 声明了却导不出（声明≠凭据）", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums(doc), fmt_calls(failing=(one,))))
+        run("MCP 接受了规格里没有的格式", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums(doc), fmt_calls(unknown_ok=True)))
+        run("MCP 拒绝未知格式但不报码（R3）", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums(doc), fmt_calls(unknown_code=None)))
+        run("MCP 拒绝未知格式但报文不列可用项（R3）", check.chk_format_parity, False,
+            "cli_fmts", "mcp_enums", "mcp_calls",
+            ctx=parity_ctx(doc, mcp_enums(doc), fmt_calls(unknown_lists=False)))
+
+        print("== AC-30 负探针：文档里没有的格式必须被拒且报文列出可用项")
+        def probe_of(unknown_accepted, silent=False):
+            rows = [{"format": f, "documented": True, "exit": 0, "note": ""} for f in doc]
+            rows.append({"format": "no-such-format", "documented": False,
+                         "exit": 0 if unknown_accepted else 2,
+                         "note": "" if silent else "未知 --format：%s" % " | ".join(doc)})
+            return {"documented": list(doc), "unknown_accepted":
+                    ["no-such-format"] if unknown_accepted else [], "results": rows}
+
+        run("负探针被拒且列出可用项", check.chk_format_probe_rejects_unknown, True,
+            envelope={"ok": True, "data": probe_of(False), "diagnostics": []})
+        run("负探针竟然被接受（「什么都认」）", check.chk_format_probe_rejects_unknown, False,
+            envelope={"ok": True, "data": probe_of(True), "diagnostics": []})
+        run("被拒了但报文不列可用项（用户不知道能写什么）",
+            check.chk_format_probe_rejects_unknown, False,
+            envelope={"ok": True, "data": probe_of(False, silent=True), "diagnostics": []})
+        run("根本没跑负探针（「都认」与「按规格认」分不开）",
+            check.chk_format_probe_rejects_unknown, False,
+            envelope={"ok": True, "data": {"documented": list(doc),
+                                           "unknown_accepted": [], "results": []},
+                      "diagnostics": []})
 
     finally:
         import shutil
