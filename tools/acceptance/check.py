@@ -43,12 +43,17 @@ WORK_BASE_REL = os.path.join("target", "acceptance")
 SPEC_03 = (os.environ.get("ONTO_ACCEPTANCE_SPEC_03")
            or os.path.join(REPO, "03-接口与命令.md"))
 SPEC_04 = os.path.join(REPO, "04-验收与测试.md")
+# 05（追踪矩阵与路线图）里的裁决行也是规格面：适配器入口的形状（Q-22）在 03 与 05 两处
+# 都可能被声明，取值的**唯一**来源是文档，不是判据里的一次抄写。
+SPEC_05 = (os.environ.get("ONTO_ACCEPTANCE_SPEC_05")
+           or os.path.join(REPO, "05-追踪矩阵与路线图.md"))
 CMD_TIMEOUT = 60
 
 PASS, FAIL, NOTRUN = "PASS", "FAIL", "NOT-RUN"
 
 # 分组口径（brief #266 DONE 第 2 条）：总数变绿不能掩盖单条失守，所以报告里必须按组拆分三态。
-# 「新增」= 约束谓词三条（04 §三 AC-19/20/21）；P2 的 AC-18 目前没有用例，代之以 #271 的覆盖率自检。
+# 「新增」= 约束谓词三条（04 §三 AC-19/20/21）。P2 的 AC-18 自 brief #437 起 S2 可判
+# （`--adapter <file|stub>` 两条载入路径的产物字节与诊断三元组比对），不再是「没有用例」。
 P0_SET = {"AC-01", "AC-02", "AC-03", "AC-04", "AC-05", "AC-07", "AC-11", "AC-15"}
 P1_SET = {"AC-06", "AC-08", "AC-09", "AC-10", "AC-12", "AC-13", "AC-14", "AC-16", "AC-17"}
 NEW_SET = {"AC-19", "AC-20", "AC-21"}
@@ -404,6 +409,56 @@ def load_owl_format_tools():
         raise SystemExit("check: 03 §五 里没有任何 OWL 工具带 `%s` 参数 —— "
                          "「格式面同源」会变成空对空，拒绝继续" % prop)
     return sorted(tools)
+
+
+# ────────────── 适配器入口（03 §1.1 全局参数 / 05 Q-22 裁决）──────────────
+#
+# AC-18 要的不是「适配器存在」，而是「第二条载入路径（stub 适配器）换掉存储实现之后，
+# **模型语义不变**」—— 可观测形态是：同一条 `export --format jsonld` 的产物逐字节相同、
+# 诊断集合（码/severity/subject）相同。
+#
+# 取值的唯一来源是**规格**：05 Q-22 的裁决行写着 `--adapter <file|stub>`，03 §1.1/§2.1
+# 若同步了就也在那儿。判据里抄一份 `("file", "stub")` 的代价是双向的：规格加一个适配器而
+# 判据没跟上 ⇒ 假红；判据多一个规格里没有的 ⇒ 假绿（答应了一条用户用不到的能力）。
+ADAPTER_FLAG = "--adapter"
+_ADAPTER_DECL_RE = re.compile(r"--adapter\s*<\s*([^>]+?)\s*>")
+
+
+def load_adapter_spec():
+    """返回 `(flag, [取值…], {出处: [取值…]})`，取值域**解析自**规格文档。
+
+    规则（缺一不可审）：
+      · 03 与 05 里出现**任何** `--adapter <a|b>` 声明都算数（markdown 的 `\\|` 转义照收）；
+      · 两处（或多处）声明必须**一致**，不一致 = 规格自相矛盾 ⇒ 拒绝拿它判人；
+      · 一处声明都没有 ⇒ 硬错（不能拿空集当「全部接受」，也不能凭空发明取值）。
+    """
+    decls = {}
+    for label, path in (("03", SPEC_03), ("05", SPEC_05)):
+        try:
+            text = open(path, encoding="utf-8").read()
+        except OSError as e:
+            if label == "03":
+                raise SystemExit("check: 读不到规格 %s: %s" % (path, e))
+            continue
+        found = set()
+        for m in _ADAPTER_DECL_RE.finditer(text):
+            vals = tuple(sorted({v.strip() for v in re.split(r"\\?\|", m.group(1)) if v.strip()}))
+            if vals:
+                found.add(vals)
+        if found:
+            decls[label] = found
+    if not decls:
+        raise SystemExit(
+            "check: 03/05 里都找不到 `--adapter <…>` 取值域 —— 适配器入口无从反解（不许猜）")
+    merged = set()
+    for found in decls.values():
+        merged |= found
+    if len(merged) > 1:
+        raise SystemExit(
+            "check: 规格里 `--adapter` 的取值域声明不一致（%s）—— 规格自相矛盾，拒绝继续"
+            % "; ".join("%s: %s" % (k, sorted(v)) for k, v in sorted(decls.items())))
+    values = sorted(next(iter(merged)))
+    return ADAPTER_FLAG, values, dict((k, sorted(next(iter(v)))) for k, v in sorted(decls.items()))
 
 
 def diag_codes(env):
@@ -2189,6 +2244,136 @@ def chk_diag_subjects_nonempty(ctx, step, rec, src):
     return True, "%d 条诊断的 subject 全部非空（首条=%s）" % (len(triples), _short(triples[0], 160))
 
 
+# ────────────── AC-18 适配器契约：第二条载入路径不得改语义（brief #437）──────────────
+#
+# 判据面（04 §三 AC-18）：两条载入路径（内置 file / stub）加载**同一模型**后导出 JSON-LD，
+#   ① 产物**逐字节**相同；② 诊断集合（码/severity/subject 有序三元组）相同。
+# 两者任一不等 = 适配器改了内核语义 ⇒ FAIL。
+#
+# 观测方式：`probe_adapters` 用规格反解的取值域逐个跑**同一条** `export --format jsonld`
+# （默认一个人跑 = 05 §Q-22 的「默认 file」），每个取值一条真进程、一份真产物、一份真信封。
+DEFAULT_ADAPTER_LABEL = "(默认)"
+
+
+def _adapter_probe(ctx, cap):
+    probe = ctx.captures.get(cap)
+    if not isinstance(probe, dict):
+        raise NotRun("未观测到适配器探针结果（cap=%s；上游步骤 NOT-RUN 或探针未实现）" % cap)
+    return probe
+
+
+def _adapter_runs(probe):
+    return [r for r in (probe.get("results") or [])
+            if isinstance(r, dict) and isinstance(r.get("adapter"), str)]
+
+
+def chk_adapter_surface(ctx, step, rec, cap):
+    """**入口面**：规格声明的每个适配器都认，规格外的一个被拒且报文列出可用值（R3）。
+
+    为什么必需：一条被**静默忽略**的 `--adapter` 也会让产物逐字节相同（它什么都没做），
+    只比字节就把「参数根本没接线」洗成「适配器语义一致」。所以入口面要单独一条：
+      · 文档里的每个取值 ⇒ exit=0；
+      · 文档里没有的取值 ⇒ **用法错**（03 §2.3 exit=2）+ 报文点名 `--adapter` + **列出全部可用值**。
+
+    判据边界（自陈）：本判据证明「flag 被解析且值域被校验」，**不**证明 stub 路径内部真的走了
+    内存 Storage —— 那要观测实现内部（从实现写判据），而「字节存取路径换了、字节不变」
+    本来就是它的外部语义。
+    """
+    flag, values, declared_in = load_adapter_spec()
+    probe = _adapter_probe(ctx, cap)
+    runs = _adapter_runs(probe)
+    by = dict((r["adapter"], r) for r in runs)
+    doc = list(values)
+    unknown = probe.get("unknown")
+
+    accepted = [v for v in doc if (by.get(v) or {}).get("exit") == 0]
+    if not accepted:
+        blob = "\n".join(str(r.get("message") or "") for r in runs)
+        if UNSUPPORTED_PAT.search(blob) or (UNIMPLEMENTED_OPT_PAT.search(blob) and flag in blob):
+            raise NotRun("命令面没接完：%s 对全部规格取值回用法错误" % flag)
+
+    problems = []
+    for v in doc:
+        r = by.get(v)
+        if r is None:
+            problems.append("探针没跑到规格取值 %s（不可判定不算通过）" % v)
+        elif r.get("exit") != 0:
+            problems.append("CLI 不认 %s（exit=%s）：%s"
+                            % (v, r.get("exit"), _short(r.get("message") or "", 120)))
+    if unknown:
+        r = by.get(unknown)
+        if r is None:
+            problems.append("探针没跑到规格外的取值 %s" % unknown)
+        else:
+            if r.get("exit") == 0:
+                problems.append("接受了规格里没有的适配器 %s（取值域不受规格约束）" % unknown)
+            if r.get("exit") != 2:
+                problems.append("拒绝 %s 的退出码是 %s，不是用法错 2（03 §2.3）"
+                                % (unknown, r.get("exit")))
+            if r.get("envelope") is not None:
+                problems.append("拒绝 %s 时仍输出了可解析信封（把用法错当成正常退出）" % unknown)
+            msg = str(r.get("message") or "")
+            if flag not in msg:
+                problems.append("拒绝 %s 的报文没点名 %s" % (unknown, flag))
+            missing = [v for v in doc if not _id_token_hit(msg, v)]
+            if missing:
+                problems.append("拒绝 %s 的报文没列出可用值 %s（R3）" % (unknown, missing))
+    where = " ｜ ".join("文档%s=%s" % (k, (_fmt_set(declared_in[k]) if declared_in.get(k)
+                                        else "未列出")) for k in ("03", "05"))
+    ok = not problems
+    return ok, ("%s=%s ｜ 入口面: %s ｜ CLI 认 %s / 拒 %s ｜ %s" % (
+        flag, _fmt_set(doc), where, _fmt_set(accepted), unknown or "（未探）",
+        "；".join(problems) if problems else "规格取值全认、规格外必拒且列出可用值"))
+
+
+def chk_adapter_identity(ctx, step, rec, cap):
+    """04 AC-18 的核心：**产物逐字节相同 + 诊断三元组相同**（适配器不改内核语义）。
+
+    基准件是 S1（内置适配器、不加 --adapter）的产物文件；另有默认运行（不加 flag）在同一探针里
+    再跑一次，用诊断三元组做交叉核对 ---- S1 的错误集与默认运行同源（R4 确定性）。
+    两条路径只要有一条少报/多报一条诊断，集合就不等了 ---- 这正是「适配器改了语义」的征候。
+    """
+    probe = _adapter_probe(ctx, cap)
+    runs = [r for r in _adapter_runs(probe) if r.get("documented")]
+    base = probe.get("baseline") if isinstance(probe.get("baseline"), dict) else {}
+    if not base.get("sha"):
+        return False, "S1 的基准件不存在或为空：%s" % (base.get("path") or "（未声明）")
+
+    labels = [r["adapter"] for r in runs]
+    if DEFAULT_ADAPTER_LABEL not in labels:
+        return False, "探针里没有默认运行（不加 %s）—— 基准侧不可判定" % load_adapter_spec()[0]
+
+    problems = []
+    for r in runs:
+        name = r["adapter"]
+        if r.get("exit") != 0:
+            problems.append("%s 导出失败 exit=%s（产物无从比对）" % (name, r.get("exit")))
+            continue
+        if not r.get("sha"):
+            problems.append("%s 没有产物（--out 未落地）" % name)
+            continue
+        if r["sha"] != base["sha"]:
+            problems.append("%s 产物与 S1 不同：sha=%s… bytes=%s（S1 %s… bytes=%s）" % (
+                name, str(r["sha"])[:16], r.get("bytes"), str(base["sha"])[:16], base.get("bytes")))
+
+    triples = dict((r["adapter"], _sorted_triples(r.get("triples") or [])) for r in runs)
+    ref_name = DEFAULT_ADAPTER_LABEL
+    for name in sorted(triples):
+        if triples[name] != triples[ref_name]:
+            only_me = [t for t in triples[name] if t not in triples[ref_name]]
+            only_ref = [t for t in triples[ref_name] if t not in triples[name]]
+            problems.append("诊断集合不同：%s %d 条 / %s %d 条；仅 %s 有 %s；仅 %s 有 %s" % (
+                name, len(triples[name]), ref_name, len(triples[ref_name]),
+                name, _short(only_me, 200), ref_name, _short(only_ref, 200)))
+
+    parts = "%s=%s(%s 条诊断)" % (ref_name, str(base["sha"])[:16], len(triples[ref_name]))
+    for r in runs:
+        if r["adapter"] != ref_name:
+            parts += " ｜ %s=%s" % (r["adapter"], str(r.get("sha") or "无产物")[:16])
+    return (not problems), "%s ｜ %s" % (parts, "；".join(problems) if problems
+                                         else "两条载入路径的产物逐字节相同、诊断三元组相同")
+
+
 # ────────────── P2（标准互操作与 OWL 2）判据 —— brief #354 ──────────────
 #
 # 04 §一 第 6 条：「判据不得用正则解析结构化产物 —— JSON 用 JSON 解析器、RDF 用 RDF 处理器、
@@ -3143,6 +3328,9 @@ CHECKS = {
     "mcp_owl_toolset": chk_mcp_owl_toolset,
     "format_probe_rejects_unknown": chk_format_probe_rejects_unknown,
     "format_parity": chk_format_parity,
+    # ── AC-18 适配器契约（brief #437）──
+    "adapter_surface": chk_adapter_surface,
+    "adapter_identity": chk_adapter_identity,
     "diag_triples_equal": chk_diag_triples_equal,
     "envelope_keys_equal": chk_envelope_keys_equal,
     "diag_subjects_nonempty": chk_diag_subjects_nonempty,
@@ -3282,6 +3470,10 @@ def execute_step(ctx, step, rerun=False):
     # 逐格式探针（AC-30 格式面）：一个步骤跑 N+1 条命令，用**退出码**取证「认不认」。
     if step.get("probe_formats"):
         return _probe_formats(ctx, step, rerun)
+    # 适配器探针（AC-18）：一个步骤跑「默认 + 每个规格取值 + 一个规格外名字」，
+    # 一次取齐**退出码 / 产物字节 / 诊断三元组**。
+    if step.get("probe_adapters"):
+        return _probe_adapters(ctx, step, rerun)
     # MCP 是 stdio 长连接：没有「一条命令一个退出码」，改成会话探针，汇总成合成信封。
     if step.get("mcp"):
         rec = mcp_session(ctx, step)
@@ -3397,6 +3589,69 @@ def _probe_formats(ctx, step, rerun):
            "diagnostics": [],
            "meta": {"tool": "onto", "harness": "acceptance-format-probe"}}
     out = Rec(["probe_formats"], REPO, 0, json.dumps(env, ensure_ascii=False), "")
+    if not rerun:
+        ctx.records.append(out)
+    return out
+
+
+def _probe_adapters(ctx, step, rerun):
+    """按规格反解的 `--adapter` 取值域逐个跑**同一条**导出，一次取齐三件证据。
+
+    一个取值 = 一条真进程，记下：退出码 / 产物 sha256 与字节数 / 诊断三元组 / 报文。
+    共跑 N+2 条：默认（不加 flag，05 §Q-22 说是 file）+ 规格里的每个取值 + 一个规格外的名字。
+
+    为什么不写成普通 argv 步骤：写成 argv 就得在用例里把 `stub` 抄一遍 —— 而那是**规格**的
+    取值域（05 ?-22）。抄一份的后果是规格换形状时判据不变而假红/假绿。
+    """
+    spec = step["probe_adapters"]
+    flag, values, declared_in = load_adapter_spec()
+    unknown = str(spec.get("unknown") or "").strip()
+    base_tpl = spec.get("baseline")
+    base = {"path": (ctx.expand(base_tpl) if base_tpl else ""), "sha": None, "bytes": None}
+    if base["path"] and os.path.isfile(base["path"]):
+        base["sha"] = sha256_file(base["path"])
+        base["bytes"] = os.path.getsize(base["path"])
+
+    cwd = os.path.join(REPO, step.get("cwd") or ".")
+    runs = [(DEFAULT_ADAPTER_LABEL, None, True)]
+    runs += [(v, v, True) for v in values]
+    if unknown:
+        runs.append((unknown, unknown, False))
+
+    results = []
+    for label, value, documented in runs:
+        tpl = spec["argv"] if value is not None else (spec.get("default_argv") or [])
+        argv = ["--root", ctx.root_rel] + [ctx.expand(a.replace("{v}", value or "")) for a in tpl]
+        rec = run_cmd(ctx.binary, argv, cwd)
+        out_path = ""
+        for i, a in enumerate(argv):
+            if a == "--out" and i + 1 < len(argv):
+                out_path = argv[i + 1]
+        # argv 里的路径是**相对 --root** 的（03 §1.1），而 --root 相对 REPO（裁决 14）；
+        # 直接拿相对路径判 isfile 会拿 REPO 当基准，产物在那里当然不存在（假红）。
+        if out_path and not os.path.isabs(out_path):
+            out_path = os.path.join(ctx.root, out_path)
+        sha, size = None, None
+        if out_path and os.path.isfile(out_path):
+            sha, size = sha256_file(out_path), os.path.getsize(out_path)
+        results.append({
+            "adapter": label, "documented": documented, "exit": rec.exit,
+            "sha": sha, "bytes": size,
+            "triples": [t for t in (_triple(d) for d in (dig(rec.envelope or {}, "diagnostics") or [])) if t],
+            "envelope": (None if rec.envelope is None else True),
+            "message": _short(((rec.stderr or "") + "\n" + (rec.stdout or "")).strip(), 2000),
+            "timed_out": bool(rec.timed_out),
+        })
+        if not rerun:
+            ctx.emitted_codes.extend(diag_codes(rec.envelope or {}))
+
+    env = {"ok": True,
+           "data": {"flag": flag, "documented": list(values),
+                    "declared_in": dict((k, list(v)) for k, v in declared_in.items()),
+                    "unknown": unknown, "baseline": base, "results": results},
+           "diagnostics": [],
+           "meta": {"tool": "onto", "harness": "acceptance-adapter-probe"}}
+    out = Rec(["probe_adapters"], REPO, 0, json.dumps(env, ensure_ascii=False), "")
     if not rerun:
         ctx.records.append(out)
     return out

@@ -517,14 +517,74 @@ def main():
                                            "unknown_accepted": [], "results": []},
                       "diagnostics": []})
 
+        # ── AC-18 适配器契约（brief #437）：入口面 + 语义面各一组绿/红 ──
+        print("== AC-18 适配器：入口面（规格取值全认 / 规格外必拒且列出可用值）")
+        af, av, _where = check.load_adapter_spec()
+        base_sha = "a" * 64
+
+        def arun(label, exit_code, sha, triples, documented=True, msg=""):
+            return {"adapter": label, "documented": documented, "exit": exit_code,
+                    "sha": sha, "bytes": 236, "triples": triples,
+                    "envelope": (None if exit_code == 2 else True),
+                    "message": msg, "timed_out": False}
+
+        TRIPLES = [["ONTO-REF-001", "error", "pv:Station/ST1"]]
+
+        def probe_ap(doc_exit=0, unknown_exit=2, unknown_msg=None, stub_sha=None,
+                     stub_triples=None, missing_default=False, base=base_sha):
+            msg = ("onto: 未知 %s \u0060%s\u0060（可用值: %s）"
+                   % (af, "no-such-adapter", " / ".join(av)))
+            runs = [] if missing_default else [arun("(默认)", 0, base, TRIPLES)]
+            for i, v in enumerate(av):
+                runs.append(arun(v, doc_exit, stub_sha if (i and stub_sha) else base,
+                                 stub_triples if (i and stub_triples) else TRIPLES))
+            runs.append(arun("no-such-adapter", unknown_exit, None, [], documented=False,
+                             msg=(unknown_msg if unknown_msg is not None else msg)))
+            return {"flag": af, "documented": list(av), "declared_in": {"05": list(av)},
+                    "unknown": "no-such-adapter",
+                    "baseline": {"path": "/tmp/builtin.jsonld", "sha": base, "bytes": 236},
+                    "results": runs}
+
+        def actx(probe):
+            c = FakeCtx()
+            c.captures["adapter_probe"] = probe
+            return c
+
+        run("两条路径同语义（规格取值全认、规格外被拒且列可用值）",
+            check.chk_adapter_surface, True, "adapter_probe", ctx=actx(probe_ap()))
+        run("规格里的适配器不被认（exit=2）", check.chk_adapter_surface, False, "adapter_probe",
+            ctx=actx(probe_ap(doc_exit=2)))
+        run("接受了规格外的适配器名（取值域不受约束）",
+            check.chk_adapter_surface, False, "adapter_probe",
+            ctx=actx(probe_ap(unknown_exit=0, unknown_msg="ok")))
+        run("拒绝规格外名字但不是用法错（exit=1，语义不符 03 §2.3）",
+            check.chk_adapter_surface, False, "adapter_probe", ctx=actx(probe_ap(unknown_exit=1)))
+        run("拒绝了但报文不列可用值（R3）", check.chk_adapter_surface, False, "adapter_probe",
+            ctx=actx(probe_ap(unknown_msg="onto: 无效参数")))
+
+        print("== AC-18 适配器：语义面（产物逐字节相同 + 诊断三元组相同）")
+        run("两条载入路径产物与诊断都相同", check.chk_adapter_identity, True, "adapter_probe",
+            ctx=actx(probe_ap()))
+        run("stub 路径产物字节不同（逐字节比对必须红）",
+            check.chk_adapter_identity, False, "adapter_probe",
+            ctx=actx(probe_ap(stub_sha="b" * 64)))
+        run("stub 路径多一条诊断（适配器改了语义）",
+            check.chk_adapter_identity, False, "adapter_probe",
+            ctx=actx(probe_ap(stub_triples=TRIPLES + [["ONTO-REF-001", "error", "pv:X"]])))
+        run("没有 S1 的基准件（无从比对，不是通过）",
+            check.chk_adapter_identity, False, "adapter_probe", ctx=actx(probe_ap(base=None)))
+        run("没有默认运行（基准侧不可判定）",
+            check.chk_adapter_identity, False, "adapter_probe",
+            ctx=actx(probe_ap(missing_default=True)))
+
     finally:
         import shutil
         shutil.rmtree(tmp, ignore_errors=True)
-
     if fails:
         print("P2 判据自证 FAIL：%d 项 —— 新判据不可信，不得上岗。" % fails)
         return 1
-    print("P2 判据自证 OK（含 AC-29b 的 L0/L1/L2 判据）：每条新判据都在合规产物上给绿、在**一处**不合规时给红。")
+    print("P2 判据自证 OK（含 AC-29b 的 L0/L1/L2 与 AC-18 适配器的入口面/语义面）："\
+          "每条新判据都在合规产物上给绿、在**一处**不合规时给红。")
     return 0
 
 

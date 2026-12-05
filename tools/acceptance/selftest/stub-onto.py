@@ -281,6 +281,58 @@ def _format_spec():
         return FORMAT_PROP, list(OWL_FORMATS), list(FORMAT_TOOLS)
 
 
+# ── 适配器入口（AC-18，brief #437）
+# 自证开关：
+#   ONTO_STUB_ADAPTER=1            ⇒ 导出 JSON-LD 换成**合规**罐件（S1 的基准件口径）
+#   ONTO_STUB_ADAPTER_EXTRA_DIAG=1 ⇒ **stub 路径**多报一条诊断（适配器改了语义 ⇒ 必须红）
+#   ONTO_STUB_ADAPTER_BYTES_DIFF=1 ⇒ **stub 路径**产物字节不同（逐字节比对的判据必须红）
+#   ONTO_STUB_ADAPTER_ACCEPT_ANY=1 ⇒ 什么适配器名都认（R3 的用法错判据必须红）
+ADAPTER_FLAG = "--adapter"
+ADAPTER_VALUES = ["file", "stub"]    # 只在规格解析失败时当回落快照用
+
+
+def _adapter_spec():
+    """`(flag, [取值…])` 均**从规格反解**（`check.load_adapter_spec()`，与判据同一口径）。
+
+    替身里抄一份取值域，就是让控制组靠一份过期抄写值绿着。
+    """
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        import check as _acc
+        flag, vals, _where = _acc.load_adapter_spec()
+        return flag, list(vals)
+    except (SystemExit, ImportError) as e:
+        sys.stderr.write("stub: 规格适配器取值域解析失败（%s），回落到内联快照\n" % e)
+        return ADAPTER_FLAG, list(ADAPTER_VALUES)
+
+
+# AC-18 的合规罐件：`@context` 必须带 `@version: 1.1`（02 §10.1），所有 @id 走已声明前缀
+# （expansion 后是绝对 IRI），且不含占位域名（`example.com` 等）。
+ADAPTER_JSONLD = {
+    "@context": {"@version": 1.1, "pv": "urn:onto:pv:"},
+    "@graph": [
+        {"@id": "pv:Station/ST1", "@type": "pv:Station", "pv:code": "ST1"},
+        {"@id": "pv:Device/D1", "@type": "pv:Device", "pv:sn": "D1",
+         "pv:station": {"@id": "pv:Station/ST1"}},
+    ],
+}
+
+
+def adapter_jsonld(adapter):
+    """导出的 JSON-LD 罐件。
+
+    默认（`ONTO_STUB_ADAPTER` 未开）保持原有空罐件：其余自证组看不到差异。
+    开了以后另加可变异面：**只让 stub 那一侧变**（而不是两侧一起变），否则
+    「两端相等」的红是两条噪声撞出来的，证明不了「一条差异就能让它红」。
+    """
+    if not os.environ.get("ONTO_STUB_ADAPTER"):
+        return {"@context": {}, "@graph": []}
+    doc = json.loads(json.dumps(ADAPTER_JSONLD))
+    if adapter == "stub" and os.environ.get("ONTO_STUB_ADAPTER_BYTES_DIFF"):
+        doc["@graph"][1]["pv:sn"] = "D1-mutated"
+    return doc
+
+
 
 # AC-30 的罐头诊断：样本里故意让**两条违规共用同一个码、subject 不同**。
 # 这样「只对 code」与「只数条数」两种弱判据都过不了，只有真比三元组才过。
@@ -428,6 +480,7 @@ def main(argv):
     # 全局参数先剥掉（03 §1.1：--root 是全局参数，所有相对路径以它为准）。
     # 替身要跟被测实现一样按 --root 解析相对路径，否则它证明的是错的东西。
     root = "."
+    adapter = None
     rest = []
     i = 0
     while i < len(argv):
@@ -440,9 +493,27 @@ def main(argv):
             root = a.split("=", 1)[1]
             i += 1
             continue
+        if a == ADAPTER_FLAG and i + 1 < len(argv):
+            adapter = argv[i + 1]
+            i += 2
+            continue
+        if a.startswith(ADAPTER_FLAG + "="):
+            adapter = a.split("=", 1)[1]
+            i += 1
+            continue
         rest.append(a)
         i += 1
     argv = rest
+    # 03 §2.3：非法输入必须是**用法错**（exit=2）且报文**列出可用值**（R3）。
+    # 静默回退到默认适配器会把「参数没接线」洗成「适配器语义一致」。
+    # 取值域**只在真的传了 --adapter 时才去反解**：替身被拷到别处（自证里的 release/debug 形态）
+    # 时 `import check` 会失败，那不该让没用到适配器的用例跟着崩。
+    if adapter is not None and not os.environ.get("ONTO_STUB_ADAPTER_ACCEPT_ANY"):
+        _adapter_flag, _adapter_values = _adapter_spec()
+        if adapter not in _adapter_values:
+            print("onto: 未知 %s `%s`（可用值: %s）"
+                  % (_adapter_flag, adapter, " / ".join(_adapter_values)), file=sys.stderr)
+            return 2
     if not argv:
         print("error: missing command", file=sys.stderr)
         return 2
@@ -486,8 +557,17 @@ def main(argv):
             return 0
         if out:
             with open(under_root(out), "w", encoding="utf-8") as f:
-                json.dump({"@context": {}, "@graph": []}, f)
-        print(json.dumps(env([]), ensure_ascii=False) if json_mode else "exported")
+                json.dump(adapter_jsonld(adapter), f)
+        diags = []
+        if adapter == "stub" and os.environ.get("ONTO_STUB_ADAPTER_EXTRA_DIAG"):
+            # 适配器改了语义的征候：第二条载入路径**多报一条**诊断。
+            # 这里不调 `d()`：main 里的局部变量 `d` 会被 `dirname` 占住（UnboundLocalError）。
+            diags = [{"code": "ONTO-REF-001", "severity": "error",
+                      "message": "stub 适配器路径多报的一条诊断",
+                      "span": {"file": os.path.basename(path or ""),
+                               "line": 1, "column": 1},
+                      "subject": path}]
+        print(json.dumps(env(diags), ensure_ascii=False) if json_mode else "exported")
         return 0
     if verb == "query":
         # P1 自证变红用：行形状按 03 §5.4 + rows[*].relations（两段一行 ⇒ 1 跳）。

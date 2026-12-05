@@ -11,29 +11,35 @@ JSON-LD 输出一致，且核心无需修改。
   02 §10.1：JSON-LD 是主格式；`@context` 必须含 `"@version": 1.1`、每个 `namespace` 前缀映射到
                自己的 IRI、禁止占位域名、未声明前缀不得出现（第 3/5 条）。
   04 §一 第 6 条：合规由**真正的 JSON-LD 处理器**判定（expansion），不得用正则解析文本。
+  05 §Q-22（裁决）：适配器入口 = **全局 `--adapter <file|stub>`**（默认 `file`）。`ONTO_ADAPTER`
+               环境变量**不提供**（隐式切换会让「用的是哪个适配器」不可从命令复现）。
 
 这条 AC 的可判定形状（三件事，缺一不可）：
-  ① 内置适配器（v1 的快照存储）能加载同一模型并导出 JSON-LD —— 现在可观测；
-  ② **第二条载入路径**（stub 适配器）走同一内核、给出同一诊断集合与同一份规范化 JSON-LD；
-  ③ 「核心无需修改」= 两条路径的产物逐字节相同（适配器只换存储/导出实现，不改内核语义）。
+  ① 内置适配器（v1 的快照存储）能加载同一模型并导出 JSON-LD —— S1，自 brief #354 起可观测；
+  ② **第二条载入路径**（stub 适配器）走同一内核、给出同一诊断集合与同一份规范化 JSON-LD —— S2；
+  ③ 「核心无需修改」= 两条路径的产物**逐字节相同**（适配器只换存储/导出实现，不改内核语义）。
 
-②③ 只能通过**规格定义过的入口**观测。03 §2.1 的命令表里有 `eval/validate/lint/query/diff/
-merge/export/render/tx/mcp/spec/owl`，**没有适配器/插件入口**；02 §一 说适配器「通过接口注册」，
-但 03 没有给出任何注册面（没有 `--adapter`、没有 `ONTO_ADAPTER`、没有 `onto adapter` 子命令）。
-所以本用例不发明入口：S2 用 `needs_cmd: {"name": "adapter"}` 记 **NOT-RUN** 并写明理由，
-入口一旦在 03 里定义，把 S2 的 argv 换成规格定义的形态即可，判据不用重写。
+`--adapter` 的**取值域从规格反解**（`check.load_adapter_spec()` 读 05 §Q-22 与 03 的
+`--adapter <a|b>` 声明），用例里不写死 `file`/`stub`：抄一份进判据的代价是双向的 ——
+规格加一个适配器而判据没跟上 ⇒ 假红；判据多一个规格里没有的 ⇒ 假绿。
 
-**我们不自造一个"第二条路径"来凑绿**：拿 DSL 前端与 JSON-LD 前端当两条"适配器"是 AC-07 的判据面
-（那是「同一模型往返」），拿两种导出格式当两个适配器更是拿判据本身当实现。适配器是**存储/导出实现**
-的替换点（R-16 原文），不是输入格式的替换点。
+S2 是**探针**（`probe_adapters`）：默认（不加 flag）+ 每个规格取值 + 一个规格外的名字，
+各跑一条真进程，取齐「退出码 / 产物 sha256 / 诊断三元组 / 报文」。两条断言分开：
+  · `adapter_surface`  —— 入口面：规格取值全认；规格外的名字必须是**用法错**（exit=2）且
+                          报文点名 `--adapter` 并**列出可用值**（R3）。没有这一条，一个
+                          **被静默忽略**的 `--adapter` 也会让产物相同而全绿（假绿）。
+  · `adapter_identity` —— 语义面：每个取值的产物与 **S1 的产物**逐字节相同（sha256），
+                          且诊断三元组（code/severity/subject）与默认运行**完全相同**。
+                          多一条、少一条、换一个 subject 都红 —— 那就是「适配器改了语义」。
 
-因此本用例的三态是 **NOT-RUN**（S1 PASS / S2 NOT-RUN）——「缺载入面」不等于「适配器契约已满足」。
+`AC-18/S1` 一字未动（brief 要求）：S1 的产物文件就是 S2 的基准件，判据不吃 S1 的信封。
 """
 
 AC = "AC-18"
 TITLE = "适配器契约（内置与 stub 适配器同语义）"
 SPEC = ("04 §三 AC-18；01 R-16（P2 适配器通过接口扩展、不执行第三方任意代码）；"
-        "02 §一 适配器注册不改内核；02 §10.1 @context 规范；04 §一 第 6 条 JSON-LD 由真处理器判定")
+        "02 §一 适配器注册不改内核；02 §10.1 @context 规范；04 §一 第 6 条 JSON-LD 由真处理器判定；"
+        "05 §Q-22 适配器入口 = 全局 --adapter <file|stub>（默认 file）")
 
 _MODEL = "tests/fixtures/valid/pv.onto"
 
@@ -57,18 +63,29 @@ STEPS = [
         ],
     },
     {
-        "id": "AC-18/S2 stub 适配器加载同一模型（需规格定义的适配器入口）",
-        "spec": "04 AC-18 的核心比对面：**第二条载入路径**（测试用 stub 适配器）必须给出与 S1 "
-                "相同的诊断集合与相同的规范化 JSON-LD。观测前提是规格里有适配器入口。",
-        # 03 §2.1 的命令表里没有适配器/插件入口 ⇒ 这条比对面**不可观测**。
-        # 归 NOT-RUN（缺入口不是「输出不符」），且绝不折算 PASS。
-        "needs_cmd": {"name": "adapter",
-                      "why": "03 §2.1 的命令表未定义适配器入口（`onto adapter` / `--adapter` / "
-                             "`ONTO_ADAPTER` 均不在规格里），R-16 的 P2 适配器尚无命令行面；"
-                             "没有第二条载入路径就没有「两者一致」可判"},
+        "id": "AC-18/S2 stub 适配器加载同一模型（第二条载入路径，与默认路径同语义）",
+        "spec": "04 AC-18 的核心比对面：**第二条载入路径**（stub 适配器）必须给出与 S1 "
+                "相同的诊断集合与相同的规范化 JSON-LD。入口形状按 05 §Q-22：全局 `--adapter`。"
+                "默认（不加 flag）= file（05 §Q-22）；stub 是内存 Storage，只换字节存取路径。",
         "fixtures": [_MODEL],
-        "argv": ["eval", "--json", "{rel}/pv.onto"],
-        "exit": "eq:0",
-        "checks": [("no_error_diagnostics",)],
+        # 取值域从规格反解（`values: @spec`）；`unknown` 是规格里**没有**的名字，
+        # 用来挡「什么适配器名都认」——只判「规格里的都认」会被一个永远 exit=0 的实现全绿。
+        "probe_adapters": {
+            "values": "@spec",
+            "unknown": "no-such-adapter",
+            "default_argv": ["export", "--format", "jsonld",
+                             "--out", "{rel}/adapter-default.jsonld",
+                             "--json", "{rel}/pv.onto"],
+            "argv": ["--adapter", "{v}", "export", "--format", "jsonld",
+                     "--out", "{rel}/adapter-{v}.jsonld",
+                     "--json", "{rel}/pv.onto"],
+            # S1 的产物：逐字节基准件
+            "baseline": "{work}/builtin.jsonld",
+        },
+        "capture_json": {"adapter_probe": ["data"]},
+        "checks": [
+            ("adapter_surface", "adapter_probe"),
+            ("adapter_identity", "adapter_probe"),
+        ],
     },
 ]
