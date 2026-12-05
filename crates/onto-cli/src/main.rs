@@ -31,8 +31,10 @@ mod output;
 mod owl;
 mod pipeline;
 mod sandbox;
+mod sha256;
 mod spec;
 mod tx;
+mod watch;
 
 use std::fs;
 use std::path::PathBuf;
@@ -127,6 +129,8 @@ fn run() -> i32 {
         "diff" => cmd_diff(&args, &out, &sandbox),
         "merge" => cmd_merge(&args, &out, &sandbox),
         "render" => cmd_render(&args, &out, &sandbox, adapter),
+        // 零 JS 实时渲染的写侧（brief #454 / AC-35）：轮询模型 → 字节变了才原子重写 SVG。
+        "watch" => watch::cmd_watch(&args, &out, &sandbox, adapter),
         "mcp" => cmd_mcp(&args, &sandbox, adapter),
         "export" => cmd_export(&args, &out, &sandbox, adapter),
         "spec" => cmd_spec(&args, &out),
@@ -191,6 +195,7 @@ fn print_help() {
     println!("diff:  onto diff <base> <target> [--summary]");
     println!("merge: onto merge <base> <ours> <theirs> [--out <path>]（有冲突则退出码 4 且不写文件）");
     println!("render: onto render --view schema|instance|evidence|state|impact [源文件] [--out <path.svg>]");
+    println!("watch:  onto watch --emit <dir> [--views schema,instance,evidence,state,impact] [--interval <ms>] [--once] [<source>]（默认全视图/300ms；模型未变则零写入）");
     println!("export: onto export --format jsonld|shacl|sql|mermaid|svg [源文件] [--out <path>] [--view <view>]");
     println!("mcp:    onto mcp [--log <path>]（stdio MCP 服务，转发给 onto-mcp 二进制）");
     println!("owl:    onto owl import|export|check|profile|render <file.ofn> [--format functional] [--out <path>] [--view class-hierarchy|property-matrix]（不做推理，NG-01）");

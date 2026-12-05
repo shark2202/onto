@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// 不需要值的开关。
-pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help", "summary"];
+pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help", "summary", "once"];
 
 /// 需要值的选项。
 pub const OPTIONS: &[&str] = &[
@@ -24,6 +24,8 @@ pub const OPTIONS: &[&str] = &[
     // 03 §2.2 `owl edit`：可重复（`--add a --add b`）；`--rename <old> <new>` 走
     // [`PAIRED_OPTIONS`]（两个值），不在这里。
     "add", "remove",
+    // 03 §2.2 / brief #454 `watch --emit`：输出目录、视图集（逗号分隔）、轮询间隔毫秒。
+    "emit", "views", "interval",
 ];
 
 /// **双值**选项（一次吃掉两个 token）。
@@ -166,6 +168,7 @@ pub fn implemented_summary() -> &'static str {
     "eval / validate / lint / query / diff / merge / mcp / spec / \
      owl import|export|check|profile|render|edit|diff / \
      tx begin|write|commit|rollback / \
-     export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... \
-     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename --adapter）"
+     export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... / \
+     watch --emit ... \
+     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename --adapter --emit --views --interval --once）"
 }
