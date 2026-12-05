@@ -1,0 +1,33 @@
+// AC-35 样本（brief #455）：ac35-model.onto 的**改后版本** —— 刻意让三个视图**都**必须变。
+//   · schema / impact 变：多一个类型（Alarm）与一条关系（raises）—— 这两层看的是类型与关系；
+//   · instance 变：多两个实体（ST2/D2）与一条断言（A1）。
+// 为什么三个视图都要变：S2 的判据是「改模型 ⇒ **每个**视图的 SVG sha256 都变」。
+// 若样本只改实例，schema 视图本来就该逐字节不变（它不渲染实例）—— 那就变成了一条会把
+// 正确实现判红的判据（假红）。所以样本负责让「该变的三层都真的变」，
+// 判据负责让「没变」被抓红。这两件事不能互相顶替。
+namespace w35
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+  alarms: [Alarm]?
+}
+
+type Alarm {
+  code: string! @key
+  level: int!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+relation raises: Device -> Alarm { src: 0..*, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "东港" }
+entity ST2: Station { code = "ST-002" name = "西港" }
+entity D1: Device { sn = "INV-001" station = ST1 alarms = [A1] }
+entity D2: Device { sn = "INV-002" station = ST2 }
+entity A1: Alarm { code = "AL-001" level = 2 }

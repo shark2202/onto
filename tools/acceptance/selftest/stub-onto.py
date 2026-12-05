@@ -11,9 +11,11 @@
   · 检查器退出码为 4（不是 0）。
 """
 
+import hashlib
 import json
 import os
 import sys
+import time
 
 MARKER = "ONTO-TEST-DOUBLE"
 
@@ -469,13 +471,148 @@ def mcp_loop(fin, fout, root="."):
     return 0
 
 
+WATCH_VIEW_VALUES = ("schema", "instance", "impact")
+
+
+def _watch_svg(view, digest):
+    """确定性 SVG：内容只由 (view, 模型 hash) 决定 —— 无时间戳，所以「同一模型两次 emit」
+    逐字节相同，判据才能用 sha256 判「变了/没变」。"""
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n'
+            '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10">\n'
+            '  <rect id="%s" x="0" y="0" width="10" height="10" data-model="%s"/>\n'
+            '</svg>\n' % (view, digest))
+
+
+def _watch_write_atomic(path, text):
+    """.tmp + rename（brief #454 第 2 条）：读者要么看到旧文件、要么看到新的完整文件。"""
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def _watch_write_nonatomic(path, text):
+    """**故意的非原子写**（自证用）：先截断（读者会看到 0 字节）再分两段写（读者会看到半截）。"""
+    half = len(text) // 2
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(text[:half])
+        f.flush()
+        time.sleep(0.05)
+        f.write(text[half:])
+
+
+def watch_main(root, argv, under_root):
+    """`onto watch --emit <dir> [--views a,b] [--interval <ms>] [--once] [--json] <src>` 的替身。
+
+    环境开关（每个对应一条 AC-35 的**负例**，用来证明判据会红）：
+      ONTO_STUB_WATCH_WRITE_ALWAYS      ⇒ 未变也写（mtime 变）            ⇒ S3 必须红
+      ONTO_STUB_WATCH_NONATOMIC         ⇒ 先截断再分两段写（0 字节/半截）  ⇒ S4 必须红
+      ONTO_STUB_WATCH_MANIFEST_SHA_BAD  ⇒ manifest 的 sha256 与文件不符    ⇒ S1 必须红
+      ONTO_STUB_WATCH_SEC_ACCEPT        ⇒ 越界 `--emit` 也照收            ⇒ S5 必须红
+    """
+    emit, views, interval_ms, once, src, json_mode = None, list(WATCH_VIEW_VALUES), 300, False, None, False
+    i = 0
+    while i < len(argv):
+        a = argv[i]
+        if a == "--emit" and i + 1 < len(argv):
+            emit = argv[i + 1]
+            i += 2
+            continue
+        if a == "--views" and i + 1 < len(argv):
+            views = [v.strip() for v in argv[i + 1].split(",") if v.strip()]
+            i += 2
+            continue
+        if a == "--interval" and i + 1 < len(argv):
+            interval_ms = int(argv[i + 1])
+            i += 2
+            continue
+        if a == "--once":
+            once = True
+            i += 1
+            continue
+        if a == "--json":
+            json_mode = True
+            i += 1
+            continue
+        if a.startswith("-"):
+            print("onto: 未知参数 `%s`（可用: --emit/--views/--interval/--once/--json）" % a,
+                  file=sys.stderr)
+            return 2
+        src = a
+        i += 1
+    if not emit or not src:
+        print("onto: watch 需要 `--emit <dir>` 与源文件", file=sys.stderr)
+        return 2
+    emit_dir = under_root(emit)
+    real_root = os.path.realpath(root)
+    real_emit = os.path.realpath(emit_dir)
+    inside = (real_emit == real_root) or real_emit.startswith(real_root + os.sep)
+    if not inside and not os.environ.get("ONTO_STUB_WATCH_SEC_ACCEPT"):
+        diags = [{"code": "ONTO-SEC-001", "severity": "error",
+                  "message": "输出路径越界：`%s` 解析后不在 --root 之内（03 §4）" % emit,
+                  "hint": "所有路径都必须落在 --root 内；不要用 ../ 或指向沙箱外的绝对路径"}]
+        if json_mode:
+            print(json.dumps(env(diags), ensure_ascii=False))
+        else:
+            print("error ONTO-SEC-001: %s" % diags[0]["message"], file=sys.stderr)
+        return 5
+    src_path = under_root(src)
+    os.makedirs(emit_dir, exist_ok=True)
+
+    def model_hash():
+        with open(src_path, "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+
+    def emit_once(digest):
+        for v in views:
+            text = _watch_svg(v, digest)
+            p = os.path.join(emit_dir, "%s.svg" % v)
+            if os.environ.get("ONTO_STUB_WATCH_NONATOMIC"):
+                _watch_write_nonatomic(p, text)
+            else:
+                _watch_write_atomic(p, text)
+        man = {"model": {"hash": digest},
+               "onto_version": "0.0.0-test-double",
+               "model_format": "0.1",
+               "views": {}}
+        for v in views:
+            p = os.path.join(emit_dir, "%s.svg" % v)
+            with open(p, "rb") as f:
+                raw = f.read()
+            h = hashlib.sha256(raw).hexdigest()
+            if os.environ.get("ONTO_STUB_WATCH_MANIFEST_SHA_BAD"):
+                h = "0" * 64
+            man["views"][v] = {"file": "%s.svg" % v, "sha256": h, "bytes": len(raw)}
+        _watch_write_atomic(os.path.join(emit_dir, "manifest.json"),
+                            json.dumps(man, ensure_ascii=False, sort_keys=True, indent=1) + "\n")
+        return man
+
+    last, man = None, None
+    try:
+        while True:
+            digest = model_hash()
+            if digest != last or os.environ.get("ONTO_STUB_WATCH_WRITE_ALWAYS"):
+                man = emit_once(digest)
+                last = digest
+            if once:
+                break
+            time.sleep(interval_ms / 1000.0)
+    except KeyboardInterrupt:
+        return 0
+    if json_mode:
+        print(json.dumps(env([], {"model": (man or {}).get("model"),
+                                 "views": sorted((man or {}).get("views") or {})}),
+                         ensure_ascii=False))
+    return 0
+
+
 def main(argv):
     if "--version" in argv:
         print("onto 0.0.0-test-double (%s)" % MARKER)
         return 0
     if "--help" in argv or not argv:
         print("usage: onto [--root <dir>] <command>\n"
-              "commands: eval validate lint spec export query render mcp owl")
+              "commands: eval validate lint spec export query render watch mcp owl")
         return 0
     # 全局参数先剥掉（03 §1.1：--root 是全局参数，所有相对路径以它为准）。
     # 替身要跟被测实现一样按 --root 解析相对路径，否则它证明的是错的东西。
@@ -604,6 +741,8 @@ def main(argv):
         data = {"view": view, "stats": {"nodes": 14, "edges": 13, "layers": 3}}
         print(json.dumps(env([], data), ensure_ascii=False) if json_mode else "rendered")
         return 0
+    if verb == "watch":
+        return watch_main(root, argv, under_root)
     if verb == "mcp":
         return mcp_loop(sys.stdin, sys.stdout, root)
     if verb == "owl":

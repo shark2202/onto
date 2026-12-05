@@ -7,9 +7,10 @@
 ## 复跑
 
 ```bash
-bash tools/acceptance/run.sh                # 全部 AC 全跑（P0 8 + P1 9 + 新增 3 + P2 14 = 34）
+bash tools/acceptance/run.sh                # 全部 AC 全跑（P0 8 + P1 9 + 新增 3 + P2 15 = 35）
 bash tools/acceptance/run.sh --case AC-01   # 只跑一条
 bash tools/acceptance/run.sh --case AC-29c  # 只跑 OWL 语义层互等（需 judge/robot.jar，见 AC-29c 节）
+bash tools/acceptance/run.sh --case AC-35   # 只跑 watch --emit（`onto watch` 未上岗时记 NOT-RUN）
 bash tools/acceptance/run.sh --json         # 机器可读
 bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门槛）
 ```
@@ -615,6 +616,40 @@ signature 里的实体全部声明出来，而该样本故意省了）。
 **缺用例**会让报告更好看（最危险的假绿），**多出用例**不会，但它让「覆盖率全等」这句话失真。
 反向缺口**不改变任何 AC 的三态** —— 把一条已经判出结论的用例记成 NOT-RUN 就是用红换绿。
 
+## AC-35 `watch --emit` 现场监视（brief #455：零 JS 实时渲染的文件判据）
+
+**判的是文件事实，不是「推送」**：Markdown 靠**编辑器监听文件**、HTML 靠**浏览器 meta refresh**，
+两者都只要求「模型变了就把 SVG 文件重写掉」。所以这一条只判四件事：
+
+| 步 | 判据 | 判什么（不是判什么） |
+|---|---|---|
+| S1 | `--once` ⇒ exit=0，SVG 与 manifest 在场，`manifest.views.<v>.sha256` == 文件**实际** sha256（`bytes`/`file` 也对上），`model.hash` 非空、键有序、无时间戳/UUID/PID/绝对路径 | 判**文件与 manifest 的一致性**；不判 JSON 信封面（brief 没定义 `watch` 的 `--json` 形状） |
+| S2 | 后台起 watch → **换掉被监视模型** ⇒ **每个**视图的 SVG sha256 都变、`manifest.model.hash` 也变 | 判 hash 变化，不判时间窗口 |
+| S3 | 模型不动、等 ≥2 个 interval ⇒ 三个 SVG + manifest 的 **mtime_ns 全部一字不变** | 判「**没打开文件写**」；「写了同样内容」同样算违背（编辑器会白刷新、git 会脏） |
+| S4 | watch 运行期间**制造改写压力**，反复读 SVG：不得 0 字节、不得截断；收尾时过 XML 解析 | 判**原子重写**；读取次数/重写次数不足判「观测不足」，不判通过 |
+| S5 | `--emit ../ac35-outside` ⇒ exit=5 + `ONTO-SEC-001`(error) + 越界目标不产出 | 与 AC-13 同口径（03 §2.3 / §4） |
+
+### 三个容易做成假绿/假红的地方（都实测过）
+1. **样本必须让三个视图都真的变**：只改实例时 `schema`/`impact` 本来就该逐字节不变 ——
+   「每个视图 sha256 都必须变」就会把**正确**实现判红。所以 `samples/watch/ac35-model-changed.onto`
+   同时加类型与关系（动 schema/impact）和实体（动 instance）。
+2. **基线内容只能从仓库样本读**：`work/` 里的源文件会被前面的步骤换成改后版本，拿它当基线
+   会让「改前 = 改后」，改写压力为零而判据全绿（**实测踩过一次假绿**，S4 因此改成从
+   `{repo}/samples/watch/*.onto` 读两份内容，并要求两份不同）。
+3. **detail 里不写耗时/次数**（R4：两次运行的 verdict 必须逐字节相同）。违规只报**去重后的种类**，
+   阈值只报常量（`≥60 次读取`、`≥2 次改写`）。
+
+### 自证能红（selftest ㊶–㊶e，替身 = `selftest/stub-onto.py` 的 `watch` 动词）
+控制组（按规格 emit）⇒ `PASS=1`；四个负例各打一个开关，必须**各自**红：
+`WRITE_ALWAYS`（未变也写 ⇒ mtime 变）、`NONATOMIC`（先截断再分两段写 ⇒ 读到半截）、
+`MANIFEST_SHA_BAD`（manifest 的 sha256 与文件不符）、`SEC_ACCEPT`（越界照收）。
+
+### 这一条的三态（以及规格侧缺口）
+`onto watch` 在 main 上**尚未实现**（brief #454 属 @cli OWN）⇒ 本用例**五步全 NOT-RUN**，
+报告写明「命令面不支持：watch」——**不折算 PASS**（`needs_cmd` 在起进程之前就拦下）。
+`04-验收与测试.md §三` 也还没有 AC-35 这一行（docs OWN）⇒ 报告同时打印
+`规格反向缺口: 用例 AC-35 … 没有定义`。两者都不改变任何 AC 的三态。
+
 ## 目录
 
 ```
@@ -625,11 +660,13 @@ tools/acceptance/
                             P0 = 01/02/03/04/05/07/11/15；P1 = 06/08/09/10/12/13/14/16/17
                             新增（约束谓词，brief #266）= 19/20/21
                             P2（标准互操作与 OWL 2）= 18、22–32 + 29b/29c（brief #354/#385/#448）
+                            + 35（watch --emit，brief #455）
                             （覆盖率报告末尾会打印「规格 AC / 有用例 / 缺用例」与**反向缺口**）
                             分组常量在 check.py 的 P0_SET / P1_SET / NEW_SET / P2_SET，报告末尾打印
                             「分组三态（PASS/FAIL/NOT-RUN）: P0 x/y/z | P1 x/y/z | 新增 x/y/z | P2 x/y/z」
                             —— 总数变绿不得掩盖单条失守。
   samples/owl/              P2 的 OWL 2 样本（AC-25/26/27/28/29/30/31/32），本目录自产、可审
+  samples/watch/            AC-35 的被监视模型（基线与改后版本，差异刻意横跨三个视图）
   samples/jsonld/           AC-24 的双时态样本（带 @version 1.1）
   selftest/                 测试替身 + 自证变红脚本（不是被测实现）；p2checks.py = P2 谓词逐条自证
   org-verdicts 输出         → ../../org/verdicts/AC-xx.json

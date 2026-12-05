@@ -1,0 +1,21 @@
+// AC-35 样本（brief #455）：`onto watch --emit` 的**被监视模型**。
+// 用途：watch 起在后台 → 本文件被换成 ac35-model-changed.onto 的内容 → SVG 与 manifest 必须被重写；
+//       内容不动时 watch 必须**不写**（mtime 不变）。
+// 确定性：无时间戳、无随机 ID、无绝对路径 —— 同一个模型两次 emit 的字节必须相同，
+//         这样「变了才写」与「未变零写入」才能用 sha256/mtime 判定，而不是靠时间窗口猜。
+namespace w35
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "东港" }
+entity D1: Device { sn = "INV-001" station = ST1 }
