@@ -2494,3 +2494,399 @@ fn owl_diff_attributes_read_failures_to_the_failing_side() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+// ---------------------------------------------------------------------------
+// AC-35（brief #454）：`onto watch --emit` —— 零 JS 实时渲染的写侧
+//
+// 判据只认「真进程 + 真文件」：hash 变了才写、未变零写入（只读目录也 exit=0）、
+// 原子性（读者永不见半截）、manifest 的 sha256 与文件字节对应、越界报 ONTO-SEC-001。
+// 摘要函数与实现同源（`#[path]` 引用同一个文件），但它的 FIPS 向量测试随之一起跑，
+// 「同源」不等于「随便哪个数」。
+// ---------------------------------------------------------------------------
+
+#[path = "../src/sha256.rs"]
+mod sha256;
+
+use std::process::Child;
+use std::time::{Duration, Instant};
+
+/// 最小可渲染模型（schema 出两个类型、一个关系；instance 出两个实体）。
+const WATCH_MODEL_A: &str = r#"namespace w
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "站一" }
+entity D1: Device { sn = "D-001" station = ST1 }
+"#;
+
+/// 与 A 的差别只有一个新类型 ⇒ schema 视图的字节必变（用来证"变了才重写"）。
+const WATCH_MODEL_B: &str = r#"namespace w
+
+type Station {
+  code: string! @key
+  name: string!
+}
+
+type Device {
+  sn: string! @key
+  station: Station!
+}
+
+type Sensor {
+  code: string! @key
+}
+
+relation located_at: Device -> Station { src: 1..1, dst: 0..* }
+
+entity ST1: Station { code = "ST-001" name = "站一" }
+entity D1: Device { sn = "D-001" station = ST1 }
+"#;
+
+fn watch_source(root: &Path, text: &str) -> PathBuf {
+    let path = root.join("m.onto");
+    fs::write(&path, text).unwrap();
+    path
+}
+
+fn spawn_watch(root: &Path, args: &[&str]) -> Child {
+    // stdout/stderr 接到 null：管道不排空会在多次 emit 后把 watch 堵死（那是测试的锅，
+    // 不是 watch 的锅）。要读输出的一次性用例走 `run()`。
+    Command::new(BIN)
+        .args(["--root", root.to_str().unwrap()])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("启动 onto watch 失败")
+}
+
+/// 等到条件成立（上限 10s）。**不用固定 sleep 断言**：机器慢不该让判据变红。
+fn wait_until(mut condition: impl FnMut() -> bool, what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if condition() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("超时（10s）：{what}");
+}
+
+#[cfg(unix)]
+extern "C" {
+    /// 只用于把 SIGINT（2）发给子进程；`Child::kill` 发的是 SIGKILL，验不了"干净退出"。
+    fn kill(pid: i32, sig: i32) -> i32;
+}
+
+/// 发 SIGINT 并要求退出码 **0**（Ctrl-C 是收工，不是失败）。
+fn interrupt(child: &mut Child) {
+    #[cfg(unix)]
+    unsafe {
+        kill(child.id() as i32, 2);
+    }
+    #[cfg(not(unix))]
+    child.kill().unwrap();
+    let status = child.wait().expect("等待 onto watch 退出失败");
+    assert_eq!(
+        status.code(),
+        Some(0),
+        "watch 收到 SIGINT 必须干净退出（rc=0），实际: {status:?}"
+    );
+}
+
+fn read_manifest(root: &Path) -> (String, Value) {
+    let text = fs::read_to_string(root.join("out/manifest.json")).expect("没有 manifest.json");
+    let value: Value = serde_json::from_str(&text).expect("manifest.json 不是合法 JSON");
+    (text, value)
+}
+
+#[test]
+fn watch_once_writes_svg_and_manifest_corresponding_to_files() {
+    let root = temp_root("watch-once");
+    watch_source(&root, WATCH_MODEL_A);
+
+    let (code, stdout, stderr) = run(
+        &root,
+        &[
+            "watch", "--emit", "out", "--views", "impact,schema", "--once", "--json", "m.onto",
+        ],
+    );
+    assert_eq!(code, 0, "首次 emit 必须成功: {stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["ok"], json!(true));
+
+    let data = &env["data"];
+    assert_eq!(data["emit"], json!("out"), "输出里只能有相对 --root 的路径");
+    assert_eq!(data["unchanged"], json!(false));
+    // 视图按规范顺序（不是命令行书写顺序）⇒ 与 --views schema,impact 同结果
+    assert_eq!(
+        data["wrote"],
+        json!(["schema.svg", "impact.svg", "manifest.json"]),
+        "视图先写、manifest 最后写: {stdout}"
+    );
+
+    let (manifest_text, manifest) = read_manifest(&root);
+    // 顶层只有 brief 定的四组键，且有序（serde_json::Map = BTreeMap）、无时间戳
+    let keys: Vec<&String> = manifest.as_object().unwrap().keys().collect();
+    assert_eq!(keys, vec!["model", "model_format", "onto_version", "views"]);
+    assert_eq!(manifest["model_format"], json!("0.1"));
+    assert_eq!(manifest["onto_version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(
+        manifest["model"]["hash"], data["model"]["hash"],
+        "manifest 与信封必须是同一份事实"
+    );
+    assert!(
+        !manifest_text.contains(root.to_str().unwrap()),
+        "manifest 不许出现绝对路径: {manifest_text}"
+    );
+
+    for view in ["schema", "impact"] {
+        let file = format!("{view}.svg");
+        let bytes = fs::read(root.join("out").join(&file)).expect("视图文件没写出来");
+        assert!(!bytes.is_empty(), "{file} 不能是空文件");
+        assert!(
+            bytes.ends_with(b"</svg>\n"),
+            "{file} 必须是完整 SVG（结尾 `</svg>`）"
+        );
+        assert_eq!(
+            manifest["views"][view]["file"],
+            json!(file),
+            "manifest 的 file 只能是同目录文件名"
+        );
+        assert_eq!(
+            manifest["views"][view]["sha256"],
+            json!(sha256::hex_digest(&bytes)),
+            "{file} 的 sha256 必须与实际字节一致"
+        );
+        assert_eq!(
+            manifest["views"][view]["bytes"],
+            json!(bytes.len()),
+            "{file} 的字节数与实际一致"
+        );
+    }
+    assert!(no_tmp_residue(&root.join("out")), "不许留 .tmp 残留");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_unchanged_writes_nothing() {
+    let root = temp_root("watch-unchanged");
+    watch_source(&root, WATCH_MODEL_A);
+    let args = [
+        "watch", "--emit", "out", "--views", "schema", "--once", "--json", "m.onto",
+    ];
+    let (code, _, stderr) = run(&root, &args);
+    assert_eq!(code, 0, "{stderr}");
+
+    let out = root.join("out");
+    let files = ["schema.svg", "manifest.json"];
+    let before: Vec<(Vec<u8>, Option<std::time::SystemTime>)> = files
+        .iter()
+        .map(|name| {
+            let path = out.join(name);
+            (
+                fs::read(&path).unwrap(),
+                fs::metadata(&path).and_then(|m| m.modified()).ok(),
+            )
+        })
+        .collect();
+
+    // 判"零写入"不靠"内容看起来一样"：把目录改成只读，真去写就必然失败（exit=5）。
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o555)).unwrap();
+    }
+
+    let (code, stdout, stderr) = run(&root, &args);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&out, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    assert_eq!(code, 0, "模型未变时不许碰文件系统（只读目录下也必须 exit=0）: {stderr}");
+    let env = envelope(&stdout);
+    assert_eq!(env["data"]["unchanged"], json!(true));
+    assert_eq!(env["data"]["wrote"], json!([]), "未变 ⇒ 一个文件都不写");
+
+    for (index, name) in files.iter().enumerate() {
+        let path = out.join(name);
+        let after = fs::read(&path).unwrap();
+        assert_eq!(after, before[index].0, "{name} 的内容不该变");
+        let mtime = fs::metadata(&path).and_then(|m| m.modified()).ok();
+        assert_eq!(
+            mtime, before[index].1,
+            "{name} 的 mtime 不该变（编辑器靠它触发刷新，git 靠内容算脏）"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_daemon_rerenders_on_change_and_survives_broken_edits() {
+    let root = temp_root("watch-daemon");
+    let source = watch_source(&root, WATCH_MODEL_A);
+    let mut child = spawn_watch(
+        &root,
+        &["watch", "--emit", "out", "--views", "schema", "--interval", "50", "m.onto"],
+    );
+
+    let svg = root.join("out/schema.svg");
+    // manifest 是**最后**写的（视图先写），所以它存在就等于第一轮 emit 完整落地。
+    wait_until(
+        || {
+            root.join("out/manifest.json").is_file()
+                && fs::read(&svg).map(|b| !b.is_empty()).unwrap_or(false)
+        },
+        "启动后要出第一版 SVG + manifest",
+    );
+    let first = fs::read(&svg).unwrap();
+    let (_, manifest_first) = read_manifest(&root);
+
+    // ① 模型变了 ⇒ 重写（字节变、manifest 的 model.hash 与 sha256 一起变）
+    fs::write(&source, WATCH_MODEL_B).unwrap();
+    wait_until(
+        || fs::read(&svg).map(|b| b != first).unwrap_or(false),
+        "模型变了必须重写 SVG",
+    );
+    let second = fs::read(&svg).unwrap();
+    // manifest 是**最后**写的：视图换掉之后清单还会慢一拍，所以要等它跟上来
+    // （这里等的是"清单与文件一致"，不是一个 sleep）。
+    let second_digest = sha256::hex_digest(&second);
+    wait_until(
+        || read_manifest(&root).1["views"]["schema"]["sha256"] == json!(second_digest),
+        "manifest 的 sha256 必须跟上重写后的 SVG",
+    );
+    let (_, manifest_second) = read_manifest(&root);
+    assert_ne!(
+        manifest_second["model"]["hash"], manifest_first["model"]["hash"],
+        "模型 hash 必须跟着模型变"
+    );
+    assert_eq!(
+        manifest_second["views"]["schema"]["sha256"],
+        json!(sha256::hex_digest(&second)),
+        "重写后的 sha256 必须与文件一致"
+    );
+
+    // ② 保存到一半的半截文件：报诊断但不许退出（否则再也不刷新了）
+    fs::write(&source, "type Broken {\n").unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(
+        child.try_wait().expect("查询子进程状态失败").is_none(),
+        "编辑中途的语法错误不许杀 watch"
+    );
+    assert_eq!(
+        fs::read(&svg).unwrap(),
+        second,
+        "坏模型不许覆盖上一版正确的图"
+    );
+
+    // ③ 改回 A ⇒ 恢复到第一版字节（同样证明"只按内容写"）
+    fs::write(&source, WATCH_MODEL_A).unwrap();
+    wait_until(
+        || fs::read(&svg).map(|b| b == first).unwrap_or(false),
+        "改回原模型要重写出原字节",
+    );
+
+    interrupt(&mut child);
+    assert!(no_tmp_residue(&root.join("out")), "退出后不许留 .tmp");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_readers_never_see_a_partial_svg() {
+    let root = temp_root("watch-atomic");
+    let source = watch_source(&root, WATCH_MODEL_A);
+    let mut child = spawn_watch(
+        &root,
+        &["watch", "--emit", "out", "--views", "schema", "--interval", "20", "m.onto"],
+    );
+    let svg = root.join("out/schema.svg");
+    wait_until(|| svg.is_file(), "启动后要出第一版 SVG");
+
+    let mut seen = std::collections::BTreeSet::new();
+    for round in 0..40 {
+        // 交替改模型，逼 watch 在这 40 轮里至少重写几次
+        fs::write(
+            &source,
+            if round % 2 == 0 { WATCH_MODEL_B } else { WATCH_MODEL_A },
+        )
+        .unwrap();
+        for _ in 0..5 {
+            let bytes = fs::read(&svg).expect("读者必须总能读到文件");
+            assert!(!bytes.is_empty(), "读到了 0 字节：rename 不是原子的");
+            assert!(
+                bytes.ends_with(b"</svg>\n"),
+                "读到了半截 SVG（{} 字节）：rename 不是原子的",
+                bytes.len()
+            );
+            seen.insert(bytes);
+            std::thread::sleep(Duration::from_millis(4));
+        }
+    }
+    assert!(
+        seen.len() >= 2,
+        "整轮只看到一种内容 ⇒ 没能真触发重写，这个用例是假绿"
+    );
+
+    interrupt(&mut child);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_rejects_emit_outside_root_with_sec_001() {
+    let root = temp_root("watch-escape");
+    watch_source(&root, WATCH_MODEL_A);
+    let escaped = root.parent().unwrap().join(format!(
+        "onto-watch-escaped-{}-{}",
+        std::process::id(),
+        "x"
+    ));
+    let _ = fs::remove_dir_all(&escaped);
+    let rel = format!("../{}", escaped.file_name().unwrap().to_str().unwrap());
+
+    let (code, stdout, _) = run(
+        &root,
+        &["watch", "--emit", &rel, "--once", "--json", "m.onto"],
+    );
+    assert_eq!(code, 5, "越界是安全错（03 §2.3）: {stdout}");
+    let env = envelope(&stdout);
+    assert!(codes_of(&env).iter().any(|c| c == "ONTO-SEC-001"), "{stdout}");
+    assert!(!escaped.exists(), "越界路径一个字节都不许写出来");
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn watch_usage_errors_exit_2() {
+    let root = temp_root("watch-usage");
+    watch_source(&root, WATCH_MODEL_A);
+    for (args, why) in [
+        (vec!["watch", "--json", "--once", "m.onto"], "缺 --emit"),
+        (vec!["watch", "--emit", "out", "--views", "nope", "--once", "m.onto"], "未知视图"),
+        (vec!["watch", "--emit", "out", "--interval", "0", "--once", "m.onto"], "--interval=0"),
+        (vec!["watch", "--emit", "out", "--interval", "abc", "--once", "m.onto"], "--interval 非数字"),
+        (vec!["watch", "--emit", "out", "--once", "m.onto", "extra.onto"], "多于一个源文件"),
+    ] {
+        let (code, stdout, stderr) = run(&root, &args);
+        assert_eq!(code, 2, "{why} 应当是用法错误（退出码 2）: {stdout}{stderr}");
+        assert!(stdout.is_empty(), "{why} 不许往 stdout 输出信封: {stdout}");
+        assert!(stderr.contains("onto:"), "{why} 要在 stderr 说明: {stderr}");
+    }
+    assert!(
+        !root.join("out").exists(),
+        "用法错误必须在写任何文件之前失败"
+    );
+    let _ = fs::remove_dir_all(&root);
+}
