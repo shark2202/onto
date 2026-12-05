@@ -20,6 +20,7 @@
 #   scripts/package.sh --verify-twice     # 额外做一次装配并逐字节比对（确定性自检）
 #   scripts/package.sh --out /tmp/pkg     # 指定输出目录
 #   scripts/package.sh --no-build         # 复用已有 target/release/onto
+#   scripts/package.sh --target <triple>  # 交叉构建（产物改指 target/<triple>/release，产物目录名随之变）
 #   scripts/package.sh --online           # 显式允许联网构建（仅首次拉依赖时用）
 #   scripts/package.sh --license-check <metadata.json>   # 只跑许可证门禁（供自检注入坏数据）
 #   scripts/package.sh --bench            # 只跑 N-01 基准（release 口径），不装配产物
@@ -38,6 +39,7 @@ cd "$ROOT"
 
 OFFLINE_FLAG=--offline
 OUT=""
+OPT_TARGET=""
 VERIFY_TWICE=0
 NO_BUILD=0
 LICENSE_ONLY=""
@@ -53,6 +55,7 @@ while [ $# -gt 0 ]; do
     --online)       OFFLINE_FLAG= ;;
     --bench)        BENCH_ONLY=1 ;;
     --out)          shift; OUT=${1:-} ; [ -n "$OUT" ] || die 2 "--out 需要参数" ;;
+    --target)       shift; OPT_TARGET=${1:-}; [ -n "$OPT_TARGET" ] || die 2 "--target 需要三元组" ;;
     --license-check) shift; LICENSE_ONLY=${1:-}; [ -n "$LICENSE_ONLY" ] || die 2 "--license-check 需要 metadata.json 路径" ;;
     -h|--help)      usage; exit 0 ;;
     *)              die 2 "未知参数 \`$1\`" ;;
@@ -127,7 +130,10 @@ fi
 META_TMP=$(mktemp -t onto-meta.XXXXXX)
 trap 'rm -f "$META_TMP"' EXIT
 
-cargo metadata --format-version 1 "$OFFLINE_FLAG" > "$META_TMP" 2>/dev/null \
+# ${OFFLINE_FLAG:+"$OFFLINE_FLAG"}：--online 时它是空串，直接传 "" 会让 cargo metadata
+# 把它当位置参数报 `unexpected argument ''` —— 那样 --online 就是个**死开关**：
+# 加 --online 反而必然失败，而报错文案还在让人「用 --online」（本波实测踩到，已修）。
+cargo metadata --format-version 1 ${OFFLINE_FLAG:+"$OFFLINE_FLAG"} > "$META_TMP" 2>/dev/null \
   || die 5 "cargo metadata 失败（离线失败？本地 registry 缓存缺失时用 --online）"
 
 # 打包参数：唯一配置源是 Cargo.toml 的 [workspace.metadata.package]
@@ -144,21 +150,36 @@ print(f"VERSION={shlex.quote(ws[0]['version'])}")
 PY
 )"
 
-TARGET_TRIPLE=$(rustc -vV | awk '/^host:/{print $2}')
+HOST_TRIPLE=$(rustc -vV | awk '/^host:/{print $2}')
+TARGET_TRIPLE=${OPT_TARGET:-$HOST_TRIPLE}
 RUSTC_LINE=$(rustc -vV | sed -n '1p')
 DIST_DIR=${OUT:-$CFG_DIST_DIR}
 PKG_NAME="onto-${VERSION}-${TARGET_TRIPLE}"
 PKG_DIR="$DIST_DIR/$PKG_NAME"
 
+# 二进制目录与 cargo 参数跟着「有没有显式 --target」走，而不是跟着「三元组是否等于 host」走：
+#   - 不传 --target：cargo 的产物在 target/release/（与本波之前逐字节相同，老用法零影响）。
+#     判据同输入同字节，所以这里**不**去嗅 target/<host>/release/。
+#   - 传了 --target：cargo 一定把产物放 target/<triple>/release/（--target 与 host 相同时也一样），
+#     构建命令必须带同一个 --target，否则 --no-build 会拿错目录。
+# bash 3.2 下 `set -u` 会把空数组的 ${arr[@]} 判成 unbound，所以用字符串而不是数组。
+if [ -n "$OPT_TARGET" ]; then
+  BIN_DIR="target/$TARGET_TRIPLE/release"
+  CARGO_TARGET_FLAG="--target $TARGET_TRIPLE"
+else
+  BIN_DIR="target/release"
+  CARGO_TARGET_FLAG=""
+fi
+
 # ---- 构建 ---------------------------------------------------------------
 if [ "$NO_BUILD" -eq 0 ]; then
   printf 'package: 构建 %s %s（%s）\n' "$CFG_CRATE" "$VERSION" "${OFFLINE_FLAG:-在线}" >&2
   # --locked：Cargo.lock 与清单不一致时失败，而不是悄悄升依赖
-  cargo build --release --locked -p "$CFG_CRATE" --bin "$CFG_BINARY" ${OFFLINE_FLAG:+"$OFFLINE_FLAG"} >&2 \
+  cargo build --release --locked -p "$CFG_CRATE" --bin "$CFG_BINARY" $CARGO_TARGET_FLAG ${OFFLINE_FLAG:+"$OFFLINE_FLAG"} >&2 \
     || die 5 "release 构建失败"
 fi
 
-BIN_SRC="target/release/$CFG_BINARY"
+BIN_SRC="$BIN_DIR/$CFG_BINARY"
 [ -f "$BIN_SRC" ] || die 5 "产物不存在：$BIN_SRC（先跑一次构建，别用 --no-build）"
 
 # ---- 基准（N-01 / 04 §9.2 / AC-14；--bench）-------------------------------
@@ -261,7 +282,7 @@ assemble() {
   chmod 755 "$dest/$CFG_BINARY"
   # MCP 服务端：`onto mcp` 是代理，找不到同目录的 onto-mcp 就整条 MCP 模式不可用。
   # 单文件时代这里只有 onto，打出来的产物 MCP 直接报 ONTO-IO-001（缺陷 #32）。
-  MCP_SRC="target/release/onto-mcp"
+  MCP_SRC="$BIN_DIR/onto-mcp"
   mcp_bytes=0; mcp_sha=""
   if [ -f "$MCP_SRC" ]; then
     cp "$MCP_SRC" "$dest/onto-mcp"
@@ -269,7 +290,7 @@ assemble() {
     mcp_bytes=$(wc -c < "$dest/onto-mcp" | tr -d ' ')
     mcp_sha=$(sha256_of "$dest/onto-mcp")
   else
-    die 1 "缺 MCP 服务端（target/release/onto-mcp）—— 产物不完整：onto mcp 会找不到它"
+    die 1 "缺 MCP 服务端（$MCP_SRC）—— 产物不完整：onto mcp 会找不到它"
   fi
 
   bin_bytes=$(wc -c < "$dest/$CFG_BINARY" | tr -d ' ')

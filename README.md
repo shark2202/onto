@@ -99,31 +99,80 @@ bash tools/acceptance/run.sh --case AC-01  # 单条
 
 ## 十、安装、构建与打包
 
-### 10.1 从源码构建（无网络）
+三种装法并列。**要不要 Rust 工具链**是它们的分界线：
+
+| 装法 | 命令 | 需要 | 落在哪 |
+|---|---|---|---|
+| **预编译（推荐）** | `curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install.sh \| sh` | 只要 `curl` + `tar` | `~/.local/bin/{onto,onto-mcp}` |
+| `cargo install` | 见 10.2 | Rust 工具链 | `~/.cargo/bin/{onto,onto-mcp}` |
+| 源码构建 | 见 10.3 | Rust 工具链 | `target/release/{onto,onto-mcp}` |
+
+> **两个二进制必须装在同一个目录**——三种装法都自动满足，手工拷贝时不要只拷一个。
+> `onto mcp` 是**代理**：按 `ONTO_MCP_BIN` → **与 `onto` 同目录** → `PATH` 的顺序找 `onto-mcp`。
+> 只装 `onto` 会让 MCP 模式直接报 `ONTO-IO-001`（缺陷 #32），而 CLI 模式看起来一切正常。
+
+### 10.1 预编译（一行，推荐；不需要 Rust）
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install.sh | sh
+
+# 换安装目录 / 钉版本：
+curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install.sh \
+  | sh -s -- --prefix "$HOME/bin" --version v0.1.0
+```
+
+发布矩阵：`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`。其它平台脚本会**明说「该平台暂无预编译产物」**（不去猜一个不存在的资源名）；请走 10.2 / 10.3。
+
+脚本做四件事，任何一件不过就**非 0 退出**，且安装目录里**不留下半截文件**（先写同目录 `.tmp`，两个都落地才 `rename`）：
+
+1. 按 `uname -s` / `uname -m` 选 target；
+2. 下载 `onto-<ver>-<target>.tar.gz` 并**校验 sha256**——取不到 `.sha256` 就**拒绝安装**，不静默跳过校验；
+3. 两个二进制再分别与包内 `manifest.json` 记录的 sha256 **逐字节比对**；
+4. 装完**真跑一次** `onto mcp`（stdin 关闭）确认它确实找到了同目录的 `onto-mcp` —— 不是只检查文件在不在。
+
+离线自检（不联网，走**同一条**校验路径）：
+
+```bash
+bash scripts/package.sh --no-build --verify-twice          # 出 target/dist/onto-<ver>-<target>/
+bash scripts/install.sh --from-dist target/dist/onto-0.1.0-$(rustc -vV | awk '/^host:/{print $2}') \
+     --prefix /tmp/onto-try
+```
+
+发布流水线在 [.github/workflows/release.yml](.github/workflows/release.yml)：tag `v*` 触发，三个 target 各出 `onto-<ver>-<target>.tar.gz` + `.sha256`，挂到 Release；每次发布前 CI 会用 `install.sh --from-dist` **把自己刚打出来的包装一遍**当门禁。
+
+### 10.2 `cargo install`（有 Rust 工具链，但不改仓库）
+
+```bash
+cargo install --path crates/onto-cli --locked    # onto
+cargo install --path crates/onto-mcp --locked    # onto-mcp（两者都落 ~/.cargo/bin，同一目录）
+onto --version                                   # onto 0.1.0 (model_format 0.1)
+```
+
+### 10.3 从源码构建（无网络）
 
 ```bash
 cargo build --release --locked --offline -p onto-cli --bin onto
+cargo build --release --locked --offline -p onto-mcp --bin onto-mcp
 ./target/release/onto --version        # onto 0.1.0 (model_format 0.1)
 ```
 
 - `--offline` 是默认要求：依赖只用 `Cargo.lock` 已锁定的版本，构建期不访问网络（AC-13 的断网构建面）。首次在没有本地 registry 缓存的机器上构建才需要去掉 `--offline`。
-- 产物是**两个自包含二进制**：`onto`（CLI）与 `onto-mcp`（MCP stdio 服务端）。两者**必须在同一目录**——
-  `onto mcp` 是代理，按 `ONTO_MCP_BIN` → **与 onto 同目录** → `PATH` 的顺序找服务端；只拷 `onto` 会让 MCP 模式直接报 `ONTO-IO-001`（缺陷 #32）。
-  macOS 上 `otool -L` 只列出 `libSystem`，除系统库外无运行时依赖（N-02）。
+- macOS 上 `otool -L` 只列出 `libSystem`，除系统库外无运行时依赖（N-02）。
 - release profile 由根 `Cargo.toml` 固定：`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`、`incremental = false`（`codegen-units = 1` 不只是优化，也是**两次构建字节可比**的前提）。
 
-### 10.2 用打包脚本出发布物
+### 10.4 用打包脚本出发布物
 
 ```bash
-bash scripts/package.sh --verify-twice
+bash scripts/package.sh --verify-twice              # 本机 target
+bash scripts/package.sh --no-build --target x86_64-apple-darwin --verify-twice   # 交叉
 ```
 
 产物落在 `target/dist/onto-<version>-<target>/`（`target/` 已被忽略，打包不会弄脏工作区）：
 
 | 文件 | 内容 |
 |---|---|
-| `onto` | CLI release 二进制（实测 2,553,904 字节 / 2.44 MiB） |
-| `onto-mcp` | MCP stdio 服务端（实测 4,310,784 字节 / 4.11 MiB）；**与 `onto` 同目录才能被 `onto mcp` 找到** |
+| `onto` | CLI release 二进制（本机实测 2,553,952 字节 / 2.44 MiB） |
+| `onto-mcp` | MCP stdio 服务端（本机实测 2,155,392 字节 / 2.06 MiB）；**与 `onto` 同目录才能被 `onto mcp` 找到** |
 | `LICENSES.md` | 依赖许可证清单，从 `cargo metadata` 生成，不手抄（N-10） |
 | `manifest.json` | 版本、平台、`rustc`、**两个二进制各自的 bytes/sha256**、体积（合计）、`Cargo.lock` 哈希、依赖清单；键排序、无时间戳、无绝对路径 |
 
@@ -134,20 +183,17 @@ bash scripts/package.sh --verify-twice
 3. **确定性**：`--verify-twice` 要求两次装配逐字节相同，否则退出 1；
 4. **体积**：超过 02 §17 的 ~10 MB 目标时不静默放过 —— `manifest.json` 标 `size_within_target: false` 并在产物内写 `SIZE-EXCEEDED.md`，要求发布说明写原因。
 
-常用开关：`--out <dir>` 指定输出目录、`--no-build` 复用已有 `target/release/onto`、`--online` 显式允许联网、`--license-check <metadata.json>` 只跑许可证门禁（供自检注入坏数据）。
+常用开关：`--out <dir>` 指定输出目录、`--no-build` 复用已有产物、`--target <triple>` 交叉构建（产物改指 `target/<triple>/release`，目录名随之变）、`--online` 显式允许联网、`--license-check <metadata.json>` 只跑许可证门禁（供自检注入坏数据）。
 
-### 10.3 安装与卸载
-
-无需安装器，也没有写入系统目录的行为：
+### 10.5 卸载
 
 ```bash
-install -m 755 target/dist/onto-0.1.0-*/onto     ~/.local/bin/onto      # CLI
-install -m 755 target/dist/onto-0.1.0-*/onto-mcp ~/.local/bin/onto-mcp  # MCP 服务端（同目录）
-rm ~/.local/bin/onto ~/.local/bin/onto-mcp                       # 卸载（无残留配置）
+rm -f ~/.local/bin/onto ~/.local/bin/onto-mcp      # 预编译装法
+cargo uninstall onto-cli onto-mcp                  # cargo install 装法
 ```
 
 `onto` 不为自身创建配置文件；读写范围默认限制在当前项目根（`--root`），越界路径报 `ONTO-SEC-001`（AC-13）。
 
-### 10.4 性能与体积现状
+### 10.6 性能与体积现状
 
 基准六组的实测与**未触发项**见 [BENCH.md](BENCH.md)。`query`（p50 0.697 s / 目标 0.5 s，**1.39× 未达成**，已归因）与 `render`（p50 0.059 s，PASS 51×）两组已结案；未达成项按 04 §9.2 记录原因与后续，**不静默改目标**。
