@@ -77,6 +77,7 @@ ERKE 是方法，`onto` 是工具。ERKE 里的本体、规则、证据、冲突
 | Protégé 兼容 | **按五级基准判定（`02 §19.3.0`），"完全兼容" = L0+L1+L2 全绿**：<br>**L0 可读**（Protégé 写的 RDF/XML、Turtle、Functional 都能读；读不动的结构必须报码并写明缺哪种）<br>**L1 往返保真**（读→写→再读，公理与 IRI 集合一致；产物被第三方 `rdflib` 零警告解析且与原文件**图同构**）<br>**L2 结构等价**（`owl:Ontology` 头 + 四类声明齐全 + `owl:Restriction` 逐条对上 OWL 2 RDF 映射 + **隐式 IRI 自动补 `Declaration`**）<br>**L3 语义一致 ❌ 不承诺**（`NG-01` 不做推理，Protégé 挂 HermiT 会分类，结论可能不同）<br>**L4 交互 ❌ 不承诺**（`NG-04` headless，无 GUI 画布 / DL Query / SPARQL tab）<br>**取证纪律**：样本必须是 Protégé 亲手写的文件，**禁止只测"我们导出→我们导入"**（那证明自洽，不证明兼容） |
 | 双入口 | CLI（`onto owl *`）与 MCP（`owl_*` **七**工具，MCP 共 **12** 个）**同源**：同一个库函数、同一个信封、同一诊断集合（AC-30 判）。**不提供** `owl_reason`/`classify`/`consistency` |
 | 已知有损 | 见 `05` Q-11～Q-20。`ONTO-LINT-008` 每个源文件必命中一次（只承诺"零 error"不承诺"零诊断"）；`ONTO-LINT-003`/`005` 已退役（不可表达 / 与 `REF-001` 重叠）；N-01 路径查询 **1.39×** 未达成（Q-17，已归因） |
+| 与 Protégé 的关系 | **不是「headless 替代」**：能替代「打开—校验—编辑—导出—比对」这层，**不能**替代「推理 + 交互 + 插件 + SPARQL」那层。逐项对比见 [07-与Protégé对比.html](07-与Protégé对比.html)（每行带 AC 证据） |
 
 复跑：
 
