@@ -562,9 +562,63 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ㊵ AC-29c 控制组：OWL 语义层互等（裁判 = ROBOT 替身演「identical」）⇒ 必须 PASS（brief #448）"
+fakejava="${here}/fake-robot-java.py"
+chmod +x "${fakejava}"
+stubjar="${seltmp}/robot-stub.jar"
+: > "${stubjar}"
+outp="$(ONTO_BIN="${stub}" ONTO_ACCEPTANCE_JAVA="${fakejava}" ONTO_ACCEPTANCE_ROBOT_JAR="${stubjar}" \
+        python3 "${acc}/check.py" --case AC-29c 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && [ "${rc}" -eq 4 ] \
+   && grep -q "Ontologies are identical" <<<"${outp}" \
+   && grep -q "自证能红" <<<"${outp}" && grep -q "报出 [1-9]" <<<"${outp}"; then
+  echo "  ok   6 个样本全部 identical + 自证能红一组（exit=${rc}；裁判身份与版本都打进 detail）"
+else
+  echo "  RED  AC-29c 控制组不正确（exit=${rc}）"
+  sed -n '/AC-29c/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊵b AC-29c 变红：裁判报出差异公理 ⇒ 必须 FAIL（判据不是恒真谓词）"
+outp="$(ONTO_BIN="${stub}" ONTO_ACCEPTANCE_JAVA="${fakejava}" ONTO_ACCEPTANCE_ROBOT_JAR="${stubjar}" \
+        ONTO_STUB_ROBOT_FORCE_DIFF=1 python3 "${acc}/check.py" --case AC-29c 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "OWL 语义层不等" <<<"${outp}" \
+   && grep -q "不许拿校准洗白" <<<"${outp}"; then
+  echo "  ok   语义层不等 ⇒ FAIL=1 exit=1（detail 列差异公理条数与原文；校准不洗白）"
+else
+  echo "  RED  语义层不等时未被抓红（exit=${rc}）"
+  sed -n '/AC-29c/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊵c AC-29c 缺裁判：robot.jar 不在 ⇒ 必须 NOT-RUN 并写明缺什么（不折算 PASS）"
+outp="$(ONTO_BIN="${stub}" ONTO_ACCEPTANCE_JAVA="${fakejava}" \
+        ONTO_ACCEPTANCE_ROBOT_JAR="${seltmp}/no-such-robot.jar" \
+        python3 "${acc}/check.py" --case AC-29c 2>&1)"; rc=$?
+if grep -q "NOT-RUN=1" <<<"${outp}" && grep -q "PASS=0" <<<"${outp}" && [ "${rc}" -eq 4 ] \
+   && grep -q "缺 ROBOT 裁判" <<<"${outp}"; then
+  echo "  ok   缺 jar ⇒ NOT-RUN=1 PASS=0 exit=${rc}（报文点名 robot.jar 与「不入库」这个事实）"
+else
+  echo "  RED  缺 jar 时判定不正确（exit=${rc}）"
+  sed -n '/AC-29c/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊵d AC-29c 缺 JVM：java 不可用 ⇒ 必须 NOT-RUN 且点名 java（与缺 jar 分开说）"
+outp="$(ONTO_BIN="${stub}" ONTO_ACCEPTANCE_JAVA="${seltmp}/no-such-java" \
+        ONTO_ACCEPTANCE_ROBOT_JAR="${stubjar}" \
+        python3 "${acc}/check.py" --case AC-29c 2>&1)"; rc=$?
+if grep -q "NOT-RUN=1" <<<"${outp}" && [ "${rc}" -eq 4 ] && grep -q "缺 java" <<<"${outp}"; then
+  echo "  ok   缺 java ⇒ NOT-RUN=1 exit=${rc}（受控覆盖不回落，否则这一组在本机永远绿）"
+else
+  echo "  RED  缺 java 时判定不正确（exit=${rc}）"
+  sed -n '/AC-29c/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK（48 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + AC-18 stub 路径多一条诊断/产物字节不同/取值域不受规格约束 + P2 新判据在合规/不合规产物上分别绿/红），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK（52 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + AC-18 stub 路径多一条诊断/产物字节不同/取值域不受规格约束 + P2 新判据在合规/不合规产物上分别绿/红 + AC-29c 缺裁判（jar/java 分开说）时记 NOT-RUN 不折算 PASS），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"

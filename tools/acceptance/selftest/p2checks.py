@@ -21,6 +21,7 @@ import tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ACC = os.path.dirname(HERE)
+REPO = os.path.dirname(os.path.dirname(ACC))
 sys.path.insert(0, ACC)
 import check  # noqa: E402
 
@@ -415,6 +416,112 @@ def main():
             "L3 语义（推理）|L4 GUI", ctx=ctx_nowhy)
         run("理由只有空白（空对空不算理由）", check.chk_not_promised, False,
             "L3 语义（推理）|L4 GUI", ctx=ctx_blankwhy)
+
+        # ══════ AC-29c OWL 语义层互等（裁判 = ROBOT 1.9.11 / OWL API 4.5.29）══════
+        # 这一层测的是「判据会不会读**裁定语**」：用**测试替身 java**（fake-robot-java.py）演
+        # ROBOT 会说的那几句话。它**不**测「我们的导出让 OWL API 满意」—— 那只有真 ROBOT 能说
+        # （见 check.py 的生产跑法）。替身在 detail 里自曝身分（`java=env ONTO_ACCEPTANCE_JAVA`）。
+        print("== AC-29c 语义层互等：裁定语是唯一凭据（退出码 / 子串 / 空输出 / 裁判失败都必须红）")
+        fx = os.path.join(tmp, "protege")
+        os.makedirs(fx, exist_ok=True)
+        for _n in ("basic.owl", "collections.owl", "annotations.owl"):
+            with open(os.path.join(REPO, "tests", "fixtures", "protege", _n), "rb") as _f:
+                _blob = _f.read()
+            with open(os.path.join(fx, _n), "wb") as _f:
+                _f.write(_blob)
+        with open(os.path.join(fx, "stub-product.rdf"), "wb") as _f:
+            _f.write(b"stub format rdfxml\n")
+        fake_java = os.path.join(HERE, "fake-robot-java.py")
+        os.chmod(fake_java, 0o755)
+        stub_jar = os.path.join(tmp, "robot.jar")
+        with open(stub_jar, "wb") as _f:
+            _f.write(b"stub jar")
+        ident_rep = write(tmp, "report-identical-plus-diff.txt",
+                          "Ontologies are identical\n\n"
+                          "+ Declaration(Class(<urn:x#Y>))\n")
+        empty_rep = write(tmp, "report-empty.txt", "")
+        FIXED = {"ONTO_ACCEPTANCE_JAVA": fake_java, "ONTO_ACCEPTANCE_ROBOT_JAR": stub_jar}
+
+        def judge_ctx():
+            c = FakeCtx()
+            c.work = fx
+            return c
+
+        def judge_run(label, fn, expected, *args, **env):
+            """跑一条「裁判类」断言，并把 `MissingJudge` 当一种**期望**（NOT-RUN 不是红）。"""
+            global fails
+            keys = ("ONTO_ACCEPTANCE_JAVA", "ONTO_ACCEPTANCE_ROBOT_JAR",
+                    "ONTO_STUB_ROBOT_FORCE_DIFF", "ONTO_STUB_ROBOT_EXIT",
+                    "ONTO_STUB_ROBOT_REPORT_FILE", "ONTO_STUB_ROBOT_CONVERT_FROM",
+                    "ONTO_STUB_ROBOT_STDERR")
+            saved = dict((k, os.environ.get(k)) for k in keys)
+            for k in keys:
+                os.environ.pop(k, None)
+            os.environ.update(env)
+            try:
+                try:
+                    ok, detail = fn(judge_ctx(), {}, check.Rec([], ACC, 0, "", ""), *args)
+                except check.MissingJudge as e:
+                    ok, detail = "notrun", str(e)
+                except Exception as e:            # 判据自己崩了也是不合格
+                    ok, detail = "crash", "%s: %s" % (type(e).__name__, e)
+            finally:
+                for k, v in saved.items():
+                    if v is None:
+                        os.environ.pop(k, None)
+                    else:
+                        os.environ[k] = v
+            if ok == expected:
+                print("  ok   %s ⇒ %s（%s）" % (label, ok, str(detail)[:120]))
+            else:
+                print("  RED  %s ⇒ %s（期望 %s）：%s" % (label, ok, expected, str(detail)[:220]))
+                fails += 1
+
+        L, R = os.path.join(fx, "basic.owl"), os.path.join(fx, "stub-product.rdf")
+        OTH = os.path.join(fx, "collections.owl")
+        ANN = os.path.join(fx, "annotations.owl")
+        # 「我们自己的另一份产物」（与上两者都不同、也不以 `stub ` 开头）：测校准分支的第三条
+        with open(os.path.join(fx, "third.rdf"), "wb") as _f:
+            _f.write("onto rdfxml output (third path)".encode("utf-8"))
+        THIRD = os.path.join(fx, "third.rdf")
+        judge_run("裁定 = Ontologies are identical", check.chk_robot_diff_identical, True,
+                  L, R, "", "rdfxml", **FIXED)
+        judge_run("两份不同（2 条 Declaration）", check.chk_robot_diff_identical, False,
+                  L, OTH, "", "rdfxml", **FIXED)
+        judge_run("报文以 identical 开头但另附差异（子串匹配必须红）",
+                  check.chk_robot_diff_identical, False, L, R, "", "rdfxml",
+                  ONTO_STUB_ROBOT_REPORT_FILE=ident_rep, **FIXED)
+        judge_run("零输出（空对空不算 identical）", check.chk_robot_diff_identical, False,
+                  L, R, "", "rdfxml", ONTO_STUB_ROBOT_REPORT_FILE=empty_rep, **FIXED)
+        judge_run("裁判自己 exit=1（失败不是一致）", check.chk_robot_diff_identical, False,
+                  L, R, "", "rdfxml", ONTO_STUB_ROBOT_EXIT="1", **FIXED)
+        judge_run("缺 robot.jar ⇒ NOT-RUN（不折算 PASS）", check.chk_robot_diff_identical,
+                  "notrun", L, R, "", "rdfxml",
+                  ONTO_ACCEPTANCE_JAVA=fake_java,
+                  ONTO_ACCEPTANCE_ROBOT_JAR=os.path.join(tmp, "no-such-robot.jar"))
+        judge_run("缺 java ⇒ NOT-RUN 且点名 java", check.chk_robot_diff_identical,
+                  "notrun", L, R, "", "rdfxml",
+                  ONTO_ACCEPTANCE_JAVA=os.path.join(tmp, "no-such-java"),
+                  ONTO_ACCEPTANCE_ROBOT_JAR=stub_jar)
+        judge_run("自证：已知不同的一对 ⇒ 报出差异公理", check.chk_robot_diff_detects_difference,
+                  True, L, OTH, "", "rdfxml", **FIXED)
+        judge_run("自证：喂同一份文件 ⇒ 必须红（否则核心判据是恒真谓词）",
+                  check.chk_robot_diff_detects_difference, False, L, L, "", "rdfxml", **FIXED)
+        judge_run("样本 import 了没登记的 IRI ⇒ 红并点名", check.chk_robot_diff_identical, False,
+                  ANN, R, "", "rdfxml", **FIXED)
+        judge_run("导入表指向的样本不在 work/ ⇒ 红（不让裁判去联网）",
+                  check.chk_robot_diff_identical, False, ANN, R,
+                  "http://www.semanticweb.org/onto/ontologies/2024/1/protege-basic=ghost.owl",
+                  "rdfxml", **FIXED)
+        # 基准校准分支（三条条件）：校准不能用成「什么都放过」。
+        judge_run("裁判自己往返是 identical ⇒ 差异在我们这侧，校准不许洗白",
+                  check.chk_robot_diff_identical, False, L, OTH, "", "rdfxml", **FIXED)
+        judge_run("原文件写不回去，但产物 ≡ 裁判往返 ⇒ 绿（目标校准，并自曝）",
+                  check.chk_robot_diff_identical, True, L, OTH, "", "rdfxml",
+                  ONTO_STUB_ROBOT_CONVERT_FROM=OTH, **FIXED)
+        judge_run("原文件写不回去，产物也与裁判往返不等 ⇒ 红（差异在我们这侧）",
+                  check.chk_robot_diff_identical, False, L, THIRD, "", "rdfxml",
+                  ONTO_STUB_ROBOT_CONVERT_FROM=OTH, **FIXED)
 
         print("== AC-30 格式面（能力面同源）：文档 == CLI == MCP 三处相等，任一不等必红并列差集")
         prop, doc = check.load_owl_format_spec()

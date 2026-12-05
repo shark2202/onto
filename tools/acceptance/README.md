@@ -7,13 +7,17 @@
 ## 复跑
 
 ```bash
-bash tools/acceptance/run.sh                # 全部 AC 全跑（P0 8 + P1 9 + 新增 3 = 20）
+bash tools/acceptance/run.sh                # 全部 AC 全跑（P0 8 + P1 9 + 新增 3 + P2 14 = 34）
 bash tools/acceptance/run.sh --case AC-01   # 只跑一条
+bash tools/acceptance/run.sh --case AC-29c  # 只跑 OWL 语义层互等（需 judge/robot.jar，见 AC-29c 节）
 bash tools/acceptance/run.sh --json         # 机器可读
 bash tools/acceptance/selftest/run_selftest.sh   # 自证能变红（上岗门槛）
 ```
 
-依赖只有 `bash` + `python3`（stdlib，无第三方包）。二进制查找顺序：
+依赖：`bash` + `python3`（stdlib）。另有**两个第三方裁判**，按需：
+`rdflib`（AC-22/23/29/29b 的 RDF 层；缺了记 NOT-RUN，不退回正则）与
+ROBOT（AC-29c 的 OWL 语义层；`tools/acceptance/judge/robot.jar` 82MB、按 `.gitignore` 不入库，
+缺了同样记 NOT-RUN 并点名缺什么）。二进制查找顺序：
 `$ONTO_BIN` → `PATH` 里的 `onto` → `target/release/onto` → `target/debug/onto`。
 
 **跑之前先构建：`cargo build -p onto-cli`。** 验收器现在会核对「你跑的那份二进制是不是用这份
@@ -554,6 +558,63 @@ D-4 修好后基线随之抬升，回归即红。**不许**把 L0 绿读成「�
 所以边界写成 `NOT_PROMISED` 字段并被 `not_promised` 机检 —— 删掉边界会让用例红，而不是让报告
 悄悄多承诺两级。
 
+## AC-29c OWL 语义层互等（裁判 = ROBOT 1.9.11 / OWL API 4.5.29，brief #448）
+
+**一条判据，两种裁判，两层事实**：AC-29/29b 的裁判是 `rdflib`，判 **RDF 图层**（三元组、IRI、
+图同构）；AC-29c 的裁判是 **ROBOT**，判 **公理集合**（OWL 2 结构映射层）。
+两层不是「更严/更松」，是**不同的东西** —— 实测里 RDF 层抓不到的两类缺陷正是公理层的：
+属性种类误判（`ObjectPropertyDomain` 被写成 `DataPropertyDomain`）与凭空多出的 `HasSelf`/`HasKey`
+之类公理，在 RDF 图上都只是「一条不同的/多出的三元组」。
+
+### 裁判从哪来（缺了记 NOT-RUN，不折算 PASS）
+`tools/acceptance/judge/robot.jar`（82MB，第三方产物，**按 `.gitignore` 不入库** ⇒ 工作副本里没有它
+是常态）+ 一个 JVM。java 的查找顺序：`ONTO_ACCEPTANCE_JAVA`（**受控覆盖，设了即权威、不回落**）
+→ `/Applications/Protégé.app/Contents/jre/bin/java`（Protégé 5.5 自带 Temurin 11；ROBOT 的 OWL API
+与 Protégé 自带版本相同，用同一个 JRE 才是「Protégé 视角」）→ PATH 里的 `java`。
+jar 同理：`ONTO_ACCEPTANCE_ROBOT_JAR` → 仓库内默认位置。
+两种缺失**分开说**（缺 jar / 缺 java 是两件事），都记 NOT-RUN 且报文点名缺什么。
+
+### 为什么判**裁定语**而不是退出码（本判据最容易踩的假绿）
+实测 ROBOT 1.9.11 在「两份不同」时**退出码也是 0**（差异写在报文里）。用退出码当判据会把**每一份**
+本体都判绿，而报告上完全看不出来。所以判据只认 `Ontologies are identical` 这句裁定；
+零输出 / 裁判自己 exit≠0 / 超时 一律 **FAIL**（跑到了但没拿到合格裁定），不是 PASS、也不是 NOT-RUN。
+
+### 不等时的唯一出路：**基准校准**（三条条件，少一条就是放宽）
+「与原文件 identical」隐含前提「原文件是 OWL API 的不动点」。实测这个前提**并非对每份样本都成立**：
+`annotations.owl` 里 `hasPart`/`Impeller` 只在 restriction 里出现（隐式 IRI、无 `Declaration`），
+**ROBOT 自己读→写一遍也会多出同样那 2 条 `Declaration`**（`robot convert` 后 `robot diff` 原文件
+⇒ 2 axioms in right）。拿它当「必须 identical」的目标，就是让我们为**裁判自己也做不到**的目标担责任。
+所以不等时走校准分支，三个条件缺一不可：
+
+| # | 条件 | 为什么缺不了 |
+|---|---|---|
+| ① | 原文件 ≠ 我们的产物 | 确实不等，不许白拿一个绿 |
+| ② | 原文件 ≠ 裁判自己往返的产物 | 前提真的不成立；**裁判能往返 ⇒ 差异在我们这侧，必须红**（本分支的反滥用闸门） |
+| ③ | 我们的产物 ≡ 裁判自己往返的产物（**逐公理**） | 分支的分量：`#33` 属性种类误判（OWL API 写的是 `ObjectPropertyDomain`）与 `#34` 凭空多出的 `HasKey` 都不可能通过它 |
+
+三条证据都打进 detail（含差异公理原文），所以这条绿是**自曝的**。边界也要说清：它证明「与 OWL API
+写出的一致」，**不**证明「原文件可逐公理复现」（那份样本判别本身写不回去 —— 真 Protégé 会把
+signature 里的实体全部声明出来，而该样本故意省了）。
+
+### `owl:imports` 与 catalog
+`annotations.owl` 的 `owl:imports` 指向远程 IRI，ROBOT 会去 dereference（离线必然失败）。判据在
+`<root>/work/` 里生成 OASIS catalog（`--left-catalog`/`--right-catalog`），把该 IRI 映射到本目录的
+样本（`IMPORT_MAP`）。映射用**第三方 rdflib 读出样本真的声明了哪些 imports**（不扫 XML 文本），
+缺项就 FAIL 并点名。注意 `--catalog`（不带 left/right 前缀）**不管用** —— 实测仍会联网，
+必须两侧各给一份。
+
+### 自证能红
+喂一对**已知不同**的样本（`basic.owl` vs `collections.owl`）⇒ 裁判必须报出差异，且报文里至少有一条
+`+`/`-` 公理行（「报了差异」要落实成一条具体公理，不接受「不同」四个字）。没有这一步，
+「必须 identical」可能是个恒真谓词，而报告上永远是绿的。
+
+### 这一条的三态（以及一个**规格**而不是实现的问题）
+`PASS=34 FAIL=0 NOT-RUN=0`（6 个样本里 5 个逐公理 identical，`annotations.owl` 走校准分支）。
+**但 `04-验收与测试.md §三` 里还没有 AC-29c 这一行**（04 属 docs OWN）⇒ 报告会同时打印
+`规格反向缺口: 用例 AC-29c 在 04 §三 里没有定义`。`check.undocumented_cases()` 就是为此加的：
+**缺用例**会让报告更好看（最危险的假绿），**多出用例**不会，但它让「覆盖率全等」这句话失真。
+反向缺口**不改变任何 AC 的三态** —— 把一条已经判出结论的用例记成 NOT-RUN 就是用红换绿。
+
 ## 目录
 
 ```
@@ -563,7 +624,8 @@ tools/acceptance/
   cases/ac01.py … ac21.py   每条 AC 一个用例脚本（声明式 STEPS）
                             P0 = 01/02/03/04/05/07/11/15；P1 = 06/08/09/10/12/13/14/16/17
                             新增（约束谓词，brief #266）= 19/20/21
-                            P2（标准互操作与 OWL 2）= 18、22–32（brief #354 补齐，覆盖率 32/32/0）
+                            P2（标准互操作与 OWL 2）= 18、22–32 + 29b/29c（brief #354/#385/#448）
+                            （覆盖率报告末尾会打印「规格 AC / 有用例 / 缺用例」与**反向缺口**）
                             分组常量在 check.py 的 P0_SET / P1_SET / NEW_SET / P2_SET，报告末尾打印
                             「分组三态（PASS/FAIL/NOT-RUN）: P0 x/y/z | P1 x/y/z | 新增 x/y/z | P2 x/y/z」
                             —— 总数变绿不得掩盖单条失守。
