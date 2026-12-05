@@ -104,7 +104,9 @@ cargo build --release --locked --offline -p onto-cli --bin onto
 ```
 
 - `--offline` 是默认要求：依赖只用 `Cargo.lock` 已锁定的版本，构建期不访问网络（AC-13 的断网构建面）。首次在没有本地 registry 缓存的机器上构建才需要去掉 `--offline`。
-- 产物是**单文件可执行**：macOS 上 `otool -L` 只列出 `libSystem`，除系统库外无运行时依赖（N-02）。
+- 产物是**两个自包含二进制**：`onto`（CLI）与 `onto-mcp`（MCP stdio 服务端）。两者**必须在同一目录**——
+  `onto mcp` 是代理，按 `ONTO_MCP_BIN` → **与 onto 同目录** → `PATH` 的顺序找服务端；只拷 `onto` 会让 MCP 模式直接报 `ONTO-IO-001`（缺陷 #32）。
+  macOS 上 `otool -L` 只列出 `libSystem`，除系统库外无运行时依赖（N-02）。
 - release profile 由根 `Cargo.toml` 固定：`lto = "fat"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`、`incremental = false`（`codegen-units = 1` 不只是优化，也是**两次构建字节可比**的前提）。
 
 ### 10.2 用打包脚本出发布物
@@ -117,9 +119,10 @@ bash scripts/package.sh --verify-twice
 
 | 文件 | 内容 |
 |---|---|
-| `onto` | 单文件 release 二进制（实测 964,688 字节 / 0.92 MiB，目标 ≤ 10 MB） |
+| `onto` | CLI release 二进制（实测 2,553,904 字节 / 2.44 MiB） |
+| `onto-mcp` | MCP stdio 服务端（实测 4,310,784 字节 / 4.11 MiB）；**与 `onto` 同目录才能被 `onto mcp` 找到** |
 | `LICENSES.md` | 依赖许可证清单，从 `cargo metadata` 生成，不手抄（N-10） |
-| `manifest.json` | 版本、平台、`rustc`、体积、`sha256`、`Cargo.lock` 哈希、依赖清单；键排序、无时间戳、无绝对路径 |
+| `manifest.json` | 版本、平台、`rustc`、**两个二进制各自的 bytes/sha256**、体积（合计）、`Cargo.lock` 哈希、依赖清单；键排序、无时间戳、无绝对路径 |
 
 脚本自带四个判据，任何一条不过就**拒绝产出**（而不是打印警告了事）：
 
@@ -135,8 +138,9 @@ bash scripts/package.sh --verify-twice
 无需安装器，也没有写入系统目录的行为：
 
 ```bash
-install -m 755 target/dist/onto-0.1.0-*/onto ~/.local/bin/onto   # 放置
-rm ~/.local/bin/onto                                              # 卸载（无残留配置）
+install -m 755 target/dist/onto-0.1.0-*/onto     ~/.local/bin/onto      # CLI
+install -m 755 target/dist/onto-0.1.0-*/onto-mcp ~/.local/bin/onto-mcp  # MCP 服务端（同目录）
+rm ~/.local/bin/onto ~/.local/bin/onto-mcp                       # 卸载（无残留配置）
 ```
 
 `onto` 不为自身创建配置文件；读写范围默认限制在当前项目根（`--root`），越界路径报 `ONTO-SEC-001`（AC-13）。

@@ -2,7 +2,9 @@
 # onto 打包脚本 —— 单文件二进制 + 许可证清单 + 发布清单（02 §17、04 AC-13/AC-14、N-01/N-02/N-10）
 #
 # 产出（<dist>/onto-<version>-<target>/）：
-#   onto          单文件 release 二进制（LTO + strip + panic=abort，除系统库外无运行时依赖）
+#   onto          CLI release 二进制（LTO + strip + panic=abort，除系统库外无运行时依赖）
+#   onto-mcp      MCP stdio 服务端（`onto mcp` 转发给它；两者必须在**同一目录**，见 crates/onto-cli 的查找顺序：
+#                 ONTO_MCP_BIN → 与 onto 同目录 → PATH）
 #   LICENSES.md   依赖许可证清单，从 cargo metadata 生成（N-10）
 #   manifest.json 版本/平台/体积/sha256/依赖清单/Cargo.lock 哈希（无时间戳、无绝对路径）
 #
@@ -257,9 +259,22 @@ assemble() {
   mkdir -p "$dest"
   cp "$BIN_SRC" "$dest/$CFG_BINARY"
   chmod 755 "$dest/$CFG_BINARY"
+  # MCP 服务端：`onto mcp` 是代理，找不到同目录的 onto-mcp 就整条 MCP 模式不可用。
+  # 单文件时代这里只有 onto，打出来的产物 MCP 直接报 ONTO-IO-001（缺陷 #32）。
+  MCP_SRC="target/release/onto-mcp"
+  mcp_bytes=0; mcp_sha=""
+  if [ -f "$MCP_SRC" ]; then
+    cp "$MCP_SRC" "$dest/onto-mcp"
+    chmod 755 "$dest/onto-mcp"
+    mcp_bytes=$(wc -c < "$dest/onto-mcp" | tr -d ' ')
+    mcp_sha=$(sha256_of "$dest/onto-mcp")
+  else
+    die 1 "缺 MCP 服务端（target/release/onto-mcp）—— 产物不完整：onto mcp 会找不到它"
+  fi
 
   bin_bytes=$(wc -c < "$dest/$CFG_BINARY" | tr -d ' ')
   bin_sha=$(sha256_of "$dest/$CFG_BINARY")
+  total_bytes=$((bin_bytes + mcp_bytes))
   lock_sha=$(sha256_of Cargo.lock)
 
   # 许可证清单（N-10）：从 metadata 生成，排序固定，无时间戳
@@ -273,19 +288,20 @@ assemble() {
     printf '| crate | version | license |\n|---|---|---|\n'
     while IFS=$'\t' read -r n v l; do printf '| `%s` | %s | %s |\n' "$n" "$v" "$l"; done < "$dest/.licenses.tsv"
     printf '\n## 本项目\n\n'
-    printf '`%s` %s：**尚未选择许可证**（`LICENSE-AUDIT.md` §5）。\n' "$CFG_CRATE" "$VERSION"
+    printf '`%s` %s：**MIT**（见仓库根 `LICENSE`；`LICENSE-AUDIT.md` §5 记录选型理由）。\n' "$CFG_CRATE" "$VERSION"
     printf '依赖层面无可传染许可证：0 个 copyleft（判据可复跑，见 `%s`）。\n' "$CFG_LICENSE_AUDIT"
   } > "$dest/$CFG_LICENSES_FILE"
   rm -f "$dest/.licenses.tsv"
 
   # 发布清单：键排序、无绝对路径、无时间戳；同输入同字节
   python3 - "$META_TMP" "$dest/$CFG_MANIFEST_FILE" "$dest" \
-    "$bin_bytes" "$bin_sha" "$lock_sha" "$VERSION" "$TARGET_TRIPLE" "$RUSTC_LINE" \
+    "$total_bytes" "$bin_sha" "$lock_sha" "$VERSION" "$TARGET_TRIPLE" "$RUSTC_LINE" \
+    "$mcp_bytes" "$mcp_sha" \
     "$CFG_BINARY" "$CFG_CRATE" "$CFG_SIZE_TARGET_BYTES" "$CFG_LICENSES_FILE" <<'PY'
 import json, sys
 (meta_path, out_path, dest) = sys.argv[1:4]
 (bin_bytes, bin_sha, lock_sha, version, triple, rustc_line,
- binary, crate, size_target, licenses_file) = sys.argv[4:14]
+ mcp_bytes, mcp_sha, binary, crate, size_target, licenses_file) = sys.argv[4:16]
 size_target = int(size_target)
 
 meta = json.load(open(meta_path, encoding='utf-8'))
@@ -302,10 +318,11 @@ manifest = {
     "profile": "release",
     "features": "default-only（无 optional feature，见 LICENSE-AUDIT.md §4）",
     "binary": {"name": binary, "bytes": int(bin_bytes), "sha256": bin_sha},
+    "mcp_binary": {"name": "onto-mcp", "bytes": int(mcp_bytes), "sha256": mcp_sha},
     "crate": crate,
     "cargo_lock_sha256": lock_sha,
     "size_target_bytes": size_target,
-    "size_within_target": int(bin_bytes) <= size_target,
+    "size_within_target": int(bin_bytes) <= size_target,  # bin_bytes 已是 onto + onto-mcp 合计
     "licenses_file": licenses_file,
     "dependencies": deps,
 }
