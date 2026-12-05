@@ -73,7 +73,7 @@
       <td>保存 / 往返</td>
       <td>会重排、重编号空白节点</td>
       <td><span class="tag t-ok">图同构</span></td>
-      <td><code>AC-29b</code> L1：产物 <code>rdflib</code> 零警告且与原文件图同构</td>
+      <td><strong>两层判定</strong>：<code>AC-29b</code> L1 用 <code>rdflib</code> 判<strong>图</strong>同构；<code>AC-29c</code> 用 <strong>ROBOT</strong>（OWL API <strong>4.5.29</strong> = Protégé 5.5 同版本）判<strong>公理</strong>层 <code>robot diff</code> ⇒ <code>Ontologies are identical</code></td>
     </tr>
     <tr>
       <td>OWL 2 结构完整性</td>
@@ -230,6 +230,8 @@ bash tools/acceptance/selftest/run_selftest.sh  # 门禁自证（40 组负例）
 <ul>
   <li>所有「有没有」的判断都来自<strong>命令输出或枚举变体计数</strong>，不来自 grep 关键字命中的数量——本项目曾两次因此报错（<code>06 §13</code> 缺陷 #29）。</li>
   <li>「Protégé 兼容」按 <code>02 §19.3.0</code> 五级判定：<strong>L0/L1/L2 是承诺，L3 推理 / L4 GUI 明确不承诺</strong>。检查器输出里对 L3/L4 的原话是：<em>「强行判只能自建推理机或冒认他人结论 —— 记「承诺外」不是「未做」」</em>。</li>
+  <li><strong>为什么用两个裁判</strong>：<code>rdflib</code> 只到 RDF 三元组层，判不出"对象属性被写成数据属性"或"凭空多出的公理"；
+  加上 <code>ROBOT</code>（真 OWL API）后才抓出这两类错（<code>06 §13</code> 缺陷 #33/#34）。<strong>绿了不等于对了，取决于谁在判</strong>。</li>
   <li>本页不含任何跑分对比图中的臆测数字；onto 的数字来自 <code>BENCH.md</code>（release 口径，n=7 预热丢弃后取 p50）。</li>
 </ul>
 
