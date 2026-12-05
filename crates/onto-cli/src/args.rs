@@ -18,6 +18,9 @@ pub const FLAGS: &[&str] = &["json", "strict", "quiet", "version", "help", "summ
 /// 需要值的选项。
 pub const OPTIONS: &[&str] = &[
     "root", "out", "format", "id", "file", "level", "where", "limit", "view", "log",
+    // 03 §1.1 全局 `--adapter <file|stub>`（05 Q-22）：取值面在 [`crate::adapter`]，
+    // 这里只把它当普通有值选项收下（语义与「只接受两个值」的判定不在语法层做）。
+    "adapter",
     // 03 §2.2 `owl edit`：可重复（`--add a --add b`）；`--rename <old> <new>` 走
     // [`PAIRED_OPTIONS`]（两个值），不在这里。
     "add", "remove",
@@ -164,5 +167,5 @@ pub fn implemented_summary() -> &'static str {
      owl import|export|check|profile|render|edit|diff / \
      tx begin|write|commit|rollback / \
      export --format jsonld|shacl|jsonschema|sql|mermaid|svg|turtle|ntriples / render --view ... \
-     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename）"
+     （--json --root --strict --quiet --level --out --id --file --format --where --limit --view --log --summary --add --remove --rename --adapter）"
 }

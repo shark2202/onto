@@ -46,13 +46,23 @@ impl Sandbox {
 
     /// 解析一个**输入**路径：必须落在沙箱内。
     pub fn input(&self, rel: &str) -> Result<PathBuf, OntoError> {
-        let path = self.resolve(rel, "输入路径")?;
+        let path = self.input_path(rel)?;
         if !path.exists() {
             return Err(OntoError::io(format!("文件不存在: {}", self.display(&path))).with_hint(
                 "路径相对 --root 解析；用 tests/fixtures/ 下的样本先跑通",
             ));
         }
         Ok(path)
+    }
+
+    /// 解析一个**输入**路径：必须落在沙箱内，但**不查存在性**。
+    ///
+    /// 存在性由调用方判：快照读入走存储适配器（03 §1.1 `--adapter`），而 `stub` 是
+    /// 进程内存储——先拿文件系统查存在性，就会把「内存快照不存在」误报成
+    /// 「文件不存在」，换了载体却报同一句话（R3：诊断要指向真正的原因）。
+    /// 越界判定与 [`Sandbox::input`] 完全一致（纯词法 + 符号链接祖先 realpath）。
+    pub fn input_path(&self, rel: &str) -> Result<PathBuf, OntoError> {
+        self.resolve(rel, "输入路径")
     }
 
     /// 解析一个**输出**路径：必须落在沙箱内。**不创建任何文件**。

@@ -25,6 +25,7 @@
 //! 02 §19.7 的「双入口同源」要求 CLI 与 MCP 调**同一个**库函数，所以入口层
 //! 不得有属于自己的一条检查。
 
+mod adapter;
 mod args;
 mod output;
 mod owl;
@@ -47,6 +48,7 @@ use onto_core::store::{atomic_write, content_hash};
 use onto_export::{jsonld, jsonschema, ntriples, shacl, sql, turtle};
 use onto_render::{self as render_crate, Format as RenderFormat};
 
+use adapter::Adapter;
 use args::Args;
 use output::Out;
 use sandbox::Sandbox;
@@ -63,6 +65,23 @@ fn run() -> i32 {
     let args = match args::parse(raw) {
         Ok(parsed) => parsed,
         Err(message) => return usage(&message),
+    };
+    // 03 §1.1 / 05 Q-22：全局 `--adapter <file|stub>`（默认 file）。
+    // 非法值报用法错（退出码 2）并**列出可用值**——不静默退回默认：
+    // 一个打错的 `--adapter stubb` 若被当成 file，就会在不落盘/落盘之间给出
+    // 一个与命令行写法不一致的结论（R3）。
+    let adapter = match args.opt("adapter") {
+        None => Adapter::default(),
+        Some(value) => match Adapter::parse(value) {
+            Some(adapter) => adapter,
+            None => {
+                return usage(&format!(
+                    "--adapter 只接受 {}（默认 `{}`）：收到 `{value}`",
+                    adapter::NAMES.join(" | "),
+                    Adapter::default().name()
+                ))
+            }
+        },
     };
     if args.has("version") {
         println!(
@@ -100,16 +119,16 @@ fn run() -> i32 {
     }
 
     let exit = match args.command.as_deref().unwrap_or_default() {
-        "eval" => cmd_eval(&args, &out, &sandbox),
-        "validate" => cmd_validate(&args, &out, &sandbox),
-        "lint" => cmd_lint(&args, &out, &sandbox),
-        "tx" => cmd_tx(&args, &out, &sandbox),
-        "query" => cmd_query(&args, &out, &sandbox),
+        "eval" => cmd_eval(&args, &out, &sandbox, adapter),
+        "validate" => cmd_validate(&args, &out, &sandbox, adapter),
+        "lint" => cmd_lint(&args, &out, &sandbox, adapter),
+        "tx" => cmd_tx(&args, &out, &sandbox, adapter),
+        "query" => cmd_query(&args, &out, &sandbox, adapter),
         "diff" => cmd_diff(&args, &out, &sandbox),
         "merge" => cmd_merge(&args, &out, &sandbox),
-        "render" => cmd_render(&args, &out, &sandbox),
-        "mcp" => cmd_mcp(&args, &sandbox),
-        "export" => cmd_export(&args, &out, &sandbox),
+        "render" => cmd_render(&args, &out, &sandbox, adapter),
+        "mcp" => cmd_mcp(&args, &sandbox, adapter),
+        "export" => cmd_export(&args, &out, &sandbox, adapter),
         "spec" => cmd_spec(&args, &out),
         // OWL 2 命令面（03 §2.2 的 `owl import|export|check|profile|render|edit|diff`）。
         // 全部接线在 `owl` 模块里，本入口不改松任何判据（02 §19.7 同源要求）。
@@ -165,7 +184,8 @@ fn print_help() {
     println!("onto {} (model_format {MODEL_FORMAT})", env!("CARGO_PKG_VERSION"));
     println!("用法: onto <命令> [参数]");
     println!("已实现: {}", args::implemented_summary());
-    println!("全局参数: --json --root <dir> --strict --quiet --level <info|warning|error> --log <path> --version --help");
+    println!("全局参数: --json --root <dir> --strict --quiet --level <info|warning|error> --log <path> --adapter <file|stub> --version --help");
+    println!("适配器: --adapter file（默认，快照落盘）| stub（进程内内存，不落盘）；非法值退出码 2");
     println!("显示级别: 默认只显示 error（03 §2.3）；warning/info 需显式 --level");
     println!("query: onto query '<A -> B -> C>' [源文件] [--where '<段.属性 op 值>']... [--format table|json|jsonl] [--limit N]");
     println!("diff:  onto diff <base> <target> [--summary]");
@@ -197,7 +217,7 @@ fn cmd_spec(args: &Args, out: &Out) -> i32 {
 // eval
 // ---------------------------------------------------------------------------
 
-fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
     let Some(file) = args.positionals.first() else {
         return usage("eval 需要一个源文件：onto eval <file.onto>");
     };
@@ -245,16 +265,26 @@ fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
         Ok(path) => path,
         Err(error) => return fail(out, error),
     };
-    if let Err(error) = atomic_write(&snapshot_path, &bytes) {
-        return fail(out, error);
-    }
+    // 03 §1.1 / 05 Q-22：规范字节走**适配器**的「存 → 取回」，再用读回的字节重建图。
+    // `file`（默认）与接入适配器之前逐字节等价（同一个 `atomic_write`，同一条路径）；
+    // `stub` 只存进进程内存储、不落盘（「内存」的字面语义）。
+    let readback = match adapter.roundtrip(&snapshot_path, &bytes) {
+        Ok(readback) => readback,
+        Err(error) => return fail(out, error),
+    };
+    // 读回的字节必须能重建成**同一个**图：适配器只换存取路径，不改模型语义（AC-18）。
+    let graph = match Graph::from_canonical_bytes(&readback) {
+        Ok(graph) => graph,
+        Err(error) => return fail(out, error),
+    };
     let hash = content_hash(&bytes);
     let data = json!({
         // v1 只有 FNV-1a 64（onto_core::store::content_hash），没有 sha256；
         // 这两个键同值是已知限制，已上板（#50 的 note），不是两个不同的哈希。
         "model_id": hash,
         "snapshot_hash": hash,
-        "snapshot": sb.display(&snapshot_path),
+        // 适配器只换承载：`stub` 下快照没有路径，输出一个不存在的路径就是假话（R3）。
+        "snapshot": adapter.carrier(&snapshot_path, &sb.display(&snapshot_path)),
         "source": shown,
         // 回读格式：`.onto`（DSL）或 `jsonld`。AC-07 用它区分“源”与“回读物”。
         "format": format,
@@ -270,12 +300,12 @@ fn cmd_eval(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // validate / lint
 // ---------------------------------------------------------------------------
 
-fn cmd_validate(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
-    run_check(args, out, sb, false)
+fn cmd_validate(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
+    run_check(args, out, sb, false, adapter)
 }
 
-fn cmd_lint(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
-    run_check(args, out, sb, true)
+fn cmd_lint(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
+    run_check(args, out, sb, true, adapter)
 }
 
 /// `validate` 与 `lint` 共用：不给源文件时校验 `.onto/snapshot.json`（03 §七 的用法）。
@@ -283,7 +313,7 @@ fn cmd_lint(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 /// `lint` 比 `validate` 多一步：并 `onto_core::lint::check_lint_with`（02 §9 的
 /// ONTO-LINT-001..008）。两者共用同一条管线，lint 码**只加不减**，因此
 /// `validate` 的诊断集合不变（P0 的 AC-02/03/04/05 判据不受影响）。
-fn run_check(args: &Args, out: &Out, sb: &Sandbox, lint: bool) -> i32 {
+fn run_check(args: &Args, out: &Out, sb: &Sandbox, lint: bool, adapter: Adapter) -> i32 {
     let strict = args.has("strict");
     let (graph, shown, mut diagnostics) = match args.positionals.first() {
         Some(file) => {
@@ -297,7 +327,7 @@ fn run_check(args: &Args, out: &Out, sb: &Sandbox, lint: bool) -> i32 {
             }
         }
         None => {
-            let (graph, shown) = match load_snapshot(sb) {
+            let (graph, shown) = match load_snapshot(sb, adapter) {
                 Ok(pair) => pair,
                 Err(error) => return fail(out, error),
             };
@@ -331,7 +361,15 @@ fn run_check(args: &Args, out: &Out, sb: &Sandbox, lint: bool) -> i32 {
 // tx
 // ---------------------------------------------------------------------------
 
-fn cmd_tx(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+fn cmd_tx(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
+    // `tx` 的契约是**持久提交**（02 §6.2：快照 + 变更日志都落盘）。内存适配器没有持久面，
+    // 静默退回 file 会让「我用了 stub」与「事实上写了盘」不一致，所以显式拒绝。
+    if adapter.is_stub() {
+        return usage(&format!(
+            "tx 需要持久写入 .onto/，--adapter stub（内存）不支持：用 --adapter file（可用值 {}）",
+            adapter::NAMES.join(" | ")
+        ));
+    }
     let id = args.opt("id").unwrap_or(tx::DEFAULT_ID).to_string();
     match args.positionals.first().map(String::as_str) {
         Some("begin") => match tx::begin(sb, &id) {
@@ -434,7 +472,7 @@ fn cmd_tx(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // export
 // ---------------------------------------------------------------------------
 
-fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+fn cmd_export(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
     // 03 §2.2 的八个格式值。`turtle`/`ntriples`/`jsonschema` 由 W11 接线
     // （库函数在 onto-export 的 turtle/ntriples/jsonschema 三个模块里）。
     const FORMATS: &[&str] = &[
@@ -467,7 +505,7 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             };
             (loaded.graph, loaded.diagnostics, loaded.source)
         }
-        None => match load_snapshot(sb) {
+        None => match load_snapshot(sb, adapter) {
             Ok((graph, shown)) => (graph, Vec::new(), shown),
             Err(error) => return fail(out, error),
         },
@@ -477,6 +515,15 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
     if diagnostics.iter().any(Diagnostic::is_error) {
         return finish(out, None, diagnostics);
     }
+
+    // 03 §1.1 / 05 Q-22 + 04 AC-18：导出前必须过一遍**适配器检查点** ——
+    // 规范字节交适配器存取路径，读回后再 `from_canonical_bytes` 重建图，然后才导出。
+    // `file`（默认）与接入适配器之前等价（字节原样交回，只做同一个读回检查）；
+    // `stub` 真的多走一次内存存取。产物与诊断因此必须与默认路径逐字节/逐条相同。
+    let graph = match reload_through_adapter(out, adapter, &graph) {
+        Ok(graph) => graph,
+        Err(code) => return code,
+    };
 
     // 渲染类格式（mermaid/svg）走 onto-render，视图默认 schema（03 §2.1 的 render 示例）。
     let view = match format {
@@ -589,7 +636,7 @@ fn render_format(format: &str) -> RenderFormat {
 // query（02 §8.1、AC-06）
 // ---------------------------------------------------------------------------
 
-fn cmd_query(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+fn cmd_query(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
     let Some(expr) = args.positionals.first() else {
         return usage("query 需要路径：onto query 'Station -> Device -> Alarm'（02 §8.1）");
     };
@@ -638,7 +685,7 @@ fn cmd_query(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             Ok(loaded) => loaded,
             Err(code) => return code,
         },
-        None => match load_snapshot(sb) {
+        None => match load_snapshot(sb, adapter) {
             Ok((graph, shown)) => Loaded {
                 graph,
                 diagnostics: Vec::new(),
@@ -909,7 +956,7 @@ fn cmd_merge(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // render（02 §11；AC-09 / AC-17）
 // ---------------------------------------------------------------------------
 
-fn cmd_render(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
+fn cmd_render(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
     let view = match export_view(args) {
         Ok(view) => view,
         Err(message) => return usage(&message),
@@ -938,7 +985,7 @@ fn cmd_render(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
             Ok(loaded) => loaded,
             Err(code) => return code,
         },
-        None => match load_snapshot(sb) {
+        None => match load_snapshot(sb, adapter) {
             Ok((graph, shown)) => Loaded {
                 graph,
                 diagnostics: Vec::new(),
@@ -994,7 +1041,16 @@ fn cmd_render(args: &Args, out: &Out, sb: &Sandbox) -> i32 {
 // mcp（02 §13、03 §5；AC-12）
 // ---------------------------------------------------------------------------
 
-fn cmd_mcp(args: &Args, sb: &Sandbox) -> i32 {
+fn cmd_mcp(args: &Args, sb: &Sandbox, adapter: Adapter) -> i32 {
+    // `onto mcp` 是 onto-mcp 的透明代理（透传 --root/--log 等固定几个旗标）。
+    // `--adapter` 没有透传面：静默丢掉会让「我用了 stub」与「子进程其实写了盘」
+    // 不一致，所以内存适配器显式拒绝（与 tx 同口径）。
+    if adapter.is_stub() {
+        return usage(&format!(
+            "onto mcp 会把存储交给 onto-mcp 子进程，--adapter stub（内存）无法透传：用 --adapter file（可用值 {}）",
+            adapter::NAMES.join(" | ")
+        ));
+    }
     match args.positionals.first() {
         None => {}
         Some(other) => {
@@ -1155,13 +1211,36 @@ fn read_source(sb: &Sandbox, rel: &str) -> Result<(String, String), OntoError> {
 }
 
 /// 从 `.onto/snapshot.json` 重建图（`validate`/`lint`/`export` 不带源文件时）。
-fn load_snapshot(sb: &Sandbox) -> Result<(Graph, String), OntoError> {
+///
+/// 03 §1.1 / 05 Q-22：快照**读入**同样走适配器。`file`（默认）与接入适配器之前
+/// 逐字节等价（同一条路径、同一个 `ONTO-IO-001` 口径）；`stub` 读的是进程内存储，
+/// 新进程里必然为空 ⇒ 报 `ONTO-STORE-001`（退出码 5），不返回空字节
+/// （「没有快照」与「快照是空模型」必须可区分，02 §5.3）。
+fn load_snapshot(sb: &Sandbox, adapter: Adapter) -> Result<(Graph, String), OntoError> {
     const REL: &str = ".onto/snapshot.json";
-    let path = sb.input(REL)?;
-    let bytes = fs::read(&path)
-        .map_err(|e| OntoError::io(format!("读快照 {} 失败: {e}", sb.display(&path))))?;
+    // 不用 `sb.input`：存在性由适配器判（`stub` 没有文件可查，见 `Sandbox::input_path`）。
+    let path = sb.input_path(REL)?;
+    let bytes = adapter.load(&path)?;
     let graph = Graph::from_canonical_bytes(&bytes)?;
-    Ok((graph, REL.to_string()))
+    // `stub` 没有路径：输出里写一个不存在的路径就是假话（R3）。
+    Ok((graph, adapter.carrier(&path, REL)))
+}
+
+/// 适配器检查点：规范字节 → 适配器 → 读回的字节 → 重建图。
+///
+/// 两条适配器路径之后走的是**同一个** `Graph::from_canonical_bytes`，所以
+/// 「产物逐字节相同」是被「`from_canonical_bytes` 是 `to_canonical_bytes` 的逆运算」
+/// 这条内核性质验证出来的（04 AC-18），不是口头约定。
+fn reload_through_adapter(
+    out: &Out,
+    adapter: Adapter,
+    graph: &Graph,
+) -> Result<Graph, i32> {
+    let bytes = graph.to_canonical_bytes().map_err(|error| fail(out, error))?;
+    let readback = adapter
+        .checkpoint(&bytes)
+        .map_err(|error| fail(out, error))?;
+    Graph::from_canonical_bytes(&readback).map_err(|error| fail(out, error))
 }
 
 /// 图的可比标识集合（04 §3.2 AC-07 的机读判据面，排序固定）。
