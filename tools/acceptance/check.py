@@ -21,6 +21,7 @@ import io
 import json
 import hashlib
 import os
+import pathlib
 import re
 import shutil
 import sqlite3
@@ -72,7 +73,7 @@ NEW_SET = {"AC-19", "AC-20", "AC-21"}
 # AC-18 与 AC-22..AC-29、AC-31、AC-32 在 brief #354 补齐（覆盖率 04 §三 32 条 / 32 条有用例 / 0 缺口）。
 # 有用例 ≠ 三态绿：入口未上岗的条目（如 owl edit/diff）仍应以 NOT-RUN 现身，不折算 PASS。
 P2_SET = {"AC-18", "AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29",
-          "AC-29b", "AC-30", "AC-31", "AC-32"}
+          "AC-29b", "AC-29c", "AC-30", "AC-31", "AC-32"}
 GROUP_ORDER = ["P0", "P1", "新增", "P2", "未分组"]
 
 
@@ -3343,6 +3344,373 @@ def chk_owl_restrictions(ctx, step, rec, path_tpl, fmt, orig_tpl, orig_fmt, min_
     return True, "restriction %d 条逐条合法，且与原文件条数一致" % len(nodes)
 
 
+# ══════════ AC-29c：OWL 语义层互等（裁判 = ROBOT 1.9.11 / OWL API 4.5.29）══════════
+#
+# 为什么必须另立一条（brief #448 的依据）：AC-29b 的裁判是 rdflib，判的是 **RDF 图层**
+# （三元组、IRI、图同构）。两层漏判是实测出来的，不是推想的：
+#   · 属性种类误判（`hasSerialNumber` 的 domain 记成 DataPropertyDomain，原文件是
+#     ObjectPropertyDomain）在 RDF 图上**只是一条不同的三元组**，`isomorphic` 判「不同」但
+#     说不清「OWL 2 里这条公理不存在、OWL API 会直接丢弃」；
+#   · 凭空多出的 `HasKey(…)` 在 RDF 图上是合法三元组，图差只能报「多了一条」，报不出
+#     「多了一条 OWL 公理」。
+# 判「公理集合」必须有 OWL 2 结构映射的实现 —— 本机唯一可无头运行的是 ROBOT 1.9.11，
+# 它内置 OWL API **4.5.29**，与 Protégé 5.5 自带版本**完全相同**（05 Q-20 升级路径的落地）。
+#
+# 判据只能读 ROBOT 的**裁定语**，不能读退出码：实测 ROBOT 1.9.11 在「两份不同」时
+# **退出码也是 0**（差异写在报文里）。用退出码当判据会把每一份本体都判绿 —— 那是本判据
+# 最容易踩、且从报告上完全看不出来的假绿。
+ROBOT_IDENTICAL = "Ontologies are identical"
+# 我们的 `--format` 名 ↔ rdflib 的解析器名（两套词表不通用：rdflib 认 `xml`，不认 `rdfxml`）。
+# 只在本节用来**读样本自己声明的 owl:imports**（不扫 XML 文本，04 §一 第 6 条）。
+RDFLIB_FMT = {"rdfxml": "xml", "turtle": "turtle", "ntriples": "nt"}
+ROBOT_JAR_REL = "tools/acceptance/judge/robot.jar"
+ROBOT_PROTEGE_JAVA = "/Applications/Protégé.app/Contents/jre/bin/java"
+ROBOT_TIMEOUT = 300
+# `robot -V` 只取一次：每个样本都起一次 JVM 问版本是浪费，且版本不会在一个进程里变。
+_ROBOT_VERSION_CACHE = {}
+
+
+def robot_jar_path():
+    """`(路径, 来源说明)`。`ONTO_ACCEPTANCE_ROBOT_JAR` 是**自测的唯一覆盖点**。
+
+    robot.jar 有 82MB 且是第三方产物，按 `.gitignore` 不入库 ⇒ 工作副本里可能没有它。
+    所以「不在」是常态而不是异常：必须给 NOT-RUN + 写明缺什么，绝不折算 PASS。
+    """
+    ov = (os.environ.get("ONTO_ACCEPTANCE_ROBOT_JAR") or "").strip()
+    if ov:
+        return ov, "env ONTO_ACCEPTANCE_ROBOT_JAR"
+    return os.path.join(REPO, ROBOT_JAR_REL), ROBOT_JAR_REL
+
+
+def robot_java_path():
+    """`(可执行文件, 来源标签)`；都找不到返回 `(None, "")`。
+
+    顺序：`ONTO_ACCEPTANCE_JAVA`（自测唯一覆盖点，**设定后即权威**）→ Protégé 5.5 自带 JRE
+    → PATH 里的 java。
+    Protégé 自带的 JRE 优先，理由不是「方便」：ROBOT 的 OWL API 版本与 Protégé 自带的一致，
+    用同一个 JRE 跑才是「Protégé 视角」；换一个 JDK 也可能跑，但那是另一份观测对象。
+
+    受控覆盖**不做回落**：设了 `ONTO_ACCEPTANCE_JAVA` 就只用它。回落到「碰巧存在」的 java
+    会让自测（「缺 java ⇒ NOT-RUN」那一组）在本机永远绿着，而那条路早就不成立了。
+    """
+    ov = (os.environ.get("ONTO_ACCEPTANCE_JAVA") or "").strip()
+    if ov:
+        return (ov, "env ONTO_ACCEPTANCE_JAVA") if (os.path.isfile(ov) and os.access(ov, os.X_OK)) \
+            else (None, "")
+    if os.path.isfile(ROBOT_PROTEGE_JAVA) and os.access(ROBOT_PROTEGE_JAVA, os.X_OK):
+        return ROBOT_PROTEGE_JAVA, "Protégé 5.5 自带 JRE"
+    w = shutil.which("java")
+    if w:
+        return w, "PATH 里的 java"
+    return None, ""
+
+
+def robot_version(jar, java):
+    """ROBOT 自己的版本串（第一行）。取不到就返回 `（版本未知）` —— 不编造。"""
+    key = (jar, java)
+    if key in _ROBOT_VERSION_CACHE:
+        return _ROBOT_VERSION_CACHE[key]
+    try:
+        p = subprocess.run([java, "-jar", jar, "-V"], capture_output=True, text=True,
+                           timeout=120)
+        line = ((p.stdout or "") + (p.stderr or "")).strip().splitlines()
+        ver = line[0].strip() if line else "（版本未知）"
+    except Exception:
+        ver = "（版本未知）"
+    _ROBOT_VERSION_CACHE[key] = ver
+    return ver
+
+
+def _robot_identity(jar, java):
+    """裁判的身份（jar 指纹 + 来源标签 + 版本）。
+
+    只打**仓库相对路径/来源标签**与 sha256，不打本机绝对路径：verdict 要跨机器可比（R4）。
+    """
+    try:
+        sha = sha256_file(jar)[:16] + "…"
+    except Exception:
+        sha = "（读不到指纹）"
+    return "jar=sha256:%s（%s）｜ java=%s ｜ %s" % (
+        sha, _robot_source_label(jar), _java_source_label(java), robot_version(jar, java))
+
+
+def _robot_source_label(jar):
+    """jar 的来源标签：仓库内的打成仓库相对路径，仓库外的只报文件名（不泄露本机绝对路径）。"""
+    try:
+        rel = os.path.relpath(os.path.abspath(jar), REPO)
+    except Exception:
+        rel = jar
+    return rel if not rel.startswith("..") else os.path.basename(jar)
+
+
+def _java_source_label(java):
+    """java 的来源标签（同上：不把 `$HOME` 之类的绝对路径写进 verdict）。"""
+    if os.environ.get("ONTO_ACCEPTANCE_JAVA"):
+        return "env ONTO_ACCEPTANCE_JAVA(%s)" % os.path.basename(java)
+    if os.path.abspath(java) == ROBOT_PROTEGE_JAVA:
+        return "Protégé 5.5 自带 JRE"
+    return "PATH 里的 java"
+
+
+def _robot_require():
+    """裁判就位？不就位 ⇒ `MissingJudge`（= NotRun）。
+
+    缺什么就写什么：jar 不在 vs java 不可用是两种不同的环境缺失，混成一句「ROBOT 不可用」
+    会让下一个人不知道要修哪一样。
+    """
+    jar, jsrc = robot_jar_path()
+    if not os.path.isfile(jar):
+        raise MissingJudge(
+            "缺 ROBOT 裁判：`%s` 不存在（来源=%s）。robot.jar 是 82MB 第三方产物、按 .gitignore "
+            "不入库，需手工就位（ROBOT 1.9.11 内置 OWL API 4.5.29 = Protégé 5.5 自带版本）；"
+            "本条判据规定由 OWL API 当裁判 —— 缺裁判记 NOT-RUN，不折算 PASS" % (ROBOT_JAR_REL, jsrc))
+    java, jsrc = robot_java_path()
+    if not java:
+        raise MissingJudge(
+            "缺 java：`%s` 不存在且 PATH 里没有 java（来源=%s）。ROBOT 是 jar，没有 JVM 跑不起来；"
+            "缺裁判记 NOT-RUN，不折算 PASS" % (
+                (os.environ.get("ONTO_ACCEPTANCE_JAVA") or ROBOT_PROTEGE_JAVA),
+                jsrc or "未找到"))
+    return jar, java
+
+
+def _parse_import_map(csv):
+    """`IRI=文件名,IRI2=文件名2` → dict。
+
+    为什么判据需要一张「导入表」：`annotations.owl` 里有 `owl:imports` 指向一个**远程 IRI**，
+    ROBOT 会去 dereference（离线必然失败 ⇒ 裁判自己 exit=1）。把 IRI 映射到本目录里的样本，
+    是 OWL API 生态的标准做法（Protégé 也是靠自己的 import 策略/目录解析 imports），
+    它改变的是**裁判怎么找到文件**，不改变「公理集合是否相等」这条判据。
+    """
+    out = {}
+    for item in str(csv or "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        if "=" not in item:
+            raise ValueError("导入表项必须是 `IRI=文件名`：%r" % item)
+        iri, fn = item.split("=", 1)
+        out[iri.strip()] = fn.strip()
+    return out
+
+
+def _src_imports(path, fmt):
+    """用**第三方 RDF 处理器**读出样本声明的 `owl:imports`（不用正则扫 XML）。
+
+    返回 `(状态, 列表, 说明)`，状态只有三种（混成一种就会造出假绿）：
+      · `"ok"`   —— 读到了（可能为空列表）；
+      · `"na"`   —— 该语法不是 RDF（Functional），rdflib 不适用：本函数不猜；
+      · `"error"` —— RDF 语法但 rdflib 读不了（样本坏了）：必须响。
+    """
+    if fmt not in RDFLIB_FMT:
+        return "na", [], "%s 不是 RDF 语法" % fmt
+    g, notes = _rdf_load(path, RDFLIB_FMT[fmt])
+    if g is None:
+        return "error", [], "rdflib 读不了 %s：%s" % (os.path.basename(path), notes)
+    from rdflib import URIRef as _U
+    return "ok", sorted({str(o) for o in g.objects(None, _U(OWL_NS + "imports"))}), ""
+
+
+def _robot_catalog(ctx, src_path, src_fmt, imports_csv):
+    """按导入表在 `<root>/work/` 里生成 OASIS catalog；返回 `(路径或None, 错误或"")`。
+
+    三态要分清（混成一种就会造出假绿/假红）：
+      · 样本没有 `owl:imports`                          ⇒ 无 catalog（不需要；导入表里多余的项不影响判定）；
+      · 样本有 imports，导入表缺项                     ⇒ **错误**（判据自己的数据不全，必须响）；
+      · 导入表指向的样本不在 work/                      ⇒ **错误**（catalog 指不到文件，裁判会去联网）。
+    """
+    want = _parse_import_map(imports_csv)
+    status, actual, note = _src_imports(src_path, src_fmt)
+    if status == "error":
+        return None, "样本读不出来（%s）—— 连 imports 都取不到就不能声称「已判定」" % note
+    if status == "na":
+        # 非 RDF 语法（Functional）的样本读不出 imports 声明。这里不记错也不是静默：
+        # 若这类样本真带 imports，ROBOT 会去联网、失败、exit≠0 ⇒ 本步骤记 FAIL 并贴 stderr。
+        # 也就是说「未登记」的后果是**响的**，不是绿的。
+        return None, ""
+    missing = [i for i in actual if i not in want]
+    if missing:
+        return None, ("样本 import 了判据没登记的 IRI：%s —— 离线无法 dereference，判据必须登记"
+                      "（cases/ac29c.py 的 IMPORT_MAP）；没观测到就不判，不猜" % missing)
+    if not actual:
+        return None, ""
+    files = {fn: os.path.join(ctx.work, fn) for fn in want.values()}
+    gone = sorted(fn for fn, p in files.items() if not os.path.isfile(p))
+    if gone:
+        return None, ("导入表指向的样本不在 work/：%s —— 该文件必须出现在本步骤的 fixtures 里"
+                      % gone)
+    lines = ['<?xml version="1.0" encoding="UTF-8"?>',
+             '<catalog xmlns="urn:oasis:names:tc:entity:xmlns:xml:catalog" prefer="public">']
+    for iri in actual:
+        lines.append('  <uri name="%s" uri="%s"/>' % (
+            iri, pathlib.Path(files[want[iri]]).as_uri()))
+    lines.append('</catalog>')
+    out = os.path.join(ctx.work, "robot-catalog.xml")
+    with open(out, "w", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+    return out, ""
+
+
+def _robot_diff(left, right, catalog=None):
+    """跑一次 `robot diff`。返回 dict（调用方负责判读）。"""
+    jar, java = _robot_require()
+    argv = [java, "-jar", jar, "diff"]
+    if catalog:
+        argv += ["--left-catalog", catalog, "--right-catalog", catalog]
+    argv += ["--left", left, "--right", right]
+    res = {"argv": argv, "report": "", "err": "", "exit": None, "timed_out": False,
+           "identity": _robot_identity(jar, java)}
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=ROBOT_TIMEOUT)
+        res.update(report=p.stdout or "", err=p.stderr or "", exit=p.returncode)
+    except subprocess.TimeoutExpired as e:
+        res.update(report=(e.stdout or ""), err=(e.stderr or ""), exit=None, timed_out=True)
+    return res
+
+
+def _diff_lines(report):
+    """ROBOT plain 格式里「这一侧多出来的公理」行（`+ …` / `- …`）。"""
+    return [l.strip() for l in str(report or "").splitlines()
+            if l.startswith("+ ") or l.startswith("- ")]
+
+
+def _robot_calibrate(ctx, src, catalog):
+    """**基准校验**（brief #446 的那条实测，做成机检）：让 ROBOT 自己把原文件读→写一遍。
+
+    为什么要它：`robot diff --left 原文件 --right 我们的产物` 隐含一个前提 ——「原文件本身是
+    OWL API 的**不动点**」。实测这个前提**并非对每份样本都成立**：`annotations.owl` 里
+    `hasPart`/`Impeller` 只在 restriction 里出现（隐式 IRI、无 Declaration），ROBOT 自己往返一次
+    也会多出同样那 2 条 `Declaration`。也就是说，那份文件不是「Protégé 会写出的样子」
+    （真 Protégé 会把 signature 里的实体全部声明出来）；拿它当「必须 identical」的目标，
+    会让我们为一个**裁判自己也做不到**的目标担责任。
+
+    返回 `(往返产物路径 或 None, 说明)`。写出的文件落在 `<root>/work/` 里（扩展名与原文件相同，
+    ROBOT 按扩展名选序列化）。
+    """
+    jar, java = _robot_require()
+    ext = os.path.splitext(src)[1] or ".owl"
+    out = os.path.join(ctx.work, "robot-baseline" + ext)
+    argv = [java, "-jar", jar, "convert"]
+    if catalog:
+        argv += ["--catalog", catalog]
+    argv += ["-i", src, "-o", out]
+    try:
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=ROBOT_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return None, "robot convert 超时（%ds）" % ROBOT_TIMEOUT
+    if p.returncode != 0 or not os.path.isfile(out):
+        return None, "robot convert 退出码 %s：%s" % (
+            p.returncode, _short(((p.stderr or "").strip() or "（stderr 空）"), 200))
+    return out, ""
+
+
+def chk_robot_diff_identical(ctx, step, rec, left_tpl, right_tpl, imports_csv="", src_fmt=""):
+    """AC-29c 的核心：`robot diff` 的裁定必须是 `Ontologies are identical`。
+
+    判据**只能**是这句裁定（brief #448），不能是退出码 —— 实测 ROBOT 1.9.11 在「两份不同」
+    时退出码**也是 0**（差异写在报文里）。用退出码会把每份本体都判绿，且报告上完全看不出。
+
+    空输出 / 裁判自己失败（exit≠0）/ 超时 一律 **FAIL**，不是「一致」，也不是 NOT-RUN：
+    这几种都是「跑到了但没拿到合格裁定」。真正的 NOT-RUN 只有一种 —— 裁判本身不在
+    （jar 或 java 缺失，`MissingJudge` 上抛）。
+
+    ## 不等时的唯一出路：**基准校准**（不是一个优先级更低的「宽容」分支，而是同一个判据）
+    「与原文件 identical」隐含前提「原文件是 OWL API 的不动点」。前提不成立时（裁判自己往返
+    也写不回去），目标就不是「与一份裁判都写不回的文件逐公理相同」，而是「**与 OWL API 自己
+    写出的结果逐公理相同**」。三个条件缺一不可，少一个就是**放宽**：
+      ① 原文件 ≠ 我们的产物（确实不等，不是白拿一个绿）；
+      ② 原文件 ≠ 裁判自己往返的产物（前提真的不成立；否则就是真差异，必须红）；
+      ③ 我们的产物 ≡ 裁判自己往返的产物（**逐公理相同**，不是「差得不多」）。
+    ③ 是本分支的分量：`#33` 属性种类误判（OWL API 写出的是 ObjectPropertyDomain）、`#34` 凭空
+    多出的 `HasKey` 都不可能通过它 —— 因为裁判往返不会凭空生成那两条。三条都进 detail，
+    校准路径自曝（下一轮的人不用读源码就能看出这条绿是怎么来的）。
+    """
+    left, right = ctx.expand(left_tpl), ctx.expand(right_tpl)
+    for p in (left, right):
+        if not os.path.isfile(p):
+            return False, "%s 不存在（前序 export 没产出）" % p
+    catalog, err = _robot_catalog(ctx, left, src_fmt, imports_csv)
+    if err:
+        return False, err
+    r = _robot_diff(left, right, catalog)
+    ident = r["identity"] + (" ｜ catalog=%s" % os.path.basename(catalog) if catalog else "")
+    if r["timed_out"]:
+        return False, "robot diff 超时（%ds 无裁定）—— 挂死不等于「一致」｜ %s" % (ROBOT_TIMEOUT, ident)
+    report = (r["report"] or "").strip()
+    if r["exit"] != 0:
+        return False, ("robot diff 退出码 %s（裁判自己失败了，不是「一致」）：%s ｜ %s" % (
+            r["exit"], _short((r["err"] or "").strip(), 300) or "（stderr 空）", ident))
+    if not report:
+        return False, "robot diff 零输出（空对空不算 identical，也不许当成一致）｜ %s" % ident
+    ok = (report == ROBOT_IDENTICAL)
+    if ok:
+        return True, "裁定=%s ｜ %s" % (report, ident)
+    diffs = _diff_lines(report)
+    mine = "OWL 语义层不等：原文件 vs 产物 %d 条差异公理 ｜ 裁定=%s" % (
+        len(diffs), _short(report.replace("\n", " "), 420))
+    rt, why = _robot_calibrate(ctx, left, catalog)
+    if rt is None:
+        return False, "%s ｜ 基准校准失败（%s）—— 前提未验证就不许判绿 ｜ %s" % (mine, why, ident)
+    rb = _robot_diff(left, rt, catalog)
+    base_report = (rb["report"] or "").strip()
+    if rb["exit"] != 0 or not base_report:
+        return False, "%s ｜ 基准校准没拿到裁定（exit=%s）｜ %s" % (mine, rb["exit"], ident)
+    if base_report == ROBOT_IDENTICAL:
+        return False, ("%s ｜ **裁判自己往返原文件是 identical** ⇒ 原文件是 OWL API 的不动点，"
+                       "差异在我们这侧，不许拿校准洗白 ｜ %s" % (mine, ident))
+    rc = _robot_diff(rt, right, catalog)
+    virt_report = (rc["report"] or "").strip()
+    if rc["exit"] != 0 or not virt_report:
+        return False, "%s ｜ 与裁判往返比对没拿到裁定（exit=%s）｜ %s" % (mine, rc["exit"], ident)
+    if virt_report != ROBOT_IDENTICAL:
+        return False, ("%s ｜ 裁判自己往返原文件也写不回去（%d 条差异），但**我们的产物与裁判往返的"
+                       "产物也不等**（%d 条）—— 差异在我们这侧 ｜ 与往返比：%s ｜ %s" % (
+                           mine, len(_diff_lines(base_report)), len(_diff_lines(virt_report)),
+                           _short(virt_report.replace("\n", " "), 420), ident))
+    return True, ("裁定=与**裁判自己往返的产物** identical（目标已校准：原文件本身不是 OWL API 的"
+                  "不动点）｜ 原文件 vs 产物 %d 条差异 = 裁判自己往返也多的那 %d 条 %s ｜ "
+                  "与往返逐公理相同 ｜ %s ｜ 边界：本条证明「与 OWL API 写出的一致」，"
+                  "不证明「原文件可逐公理复现」（那份样本判别本身写不回去）" % (
+                      len(diffs), len(_diff_lines(base_report)),
+                      _short(_diff_lines(base_report), 300), ident))
+
+
+def chk_robot_diff_detects_difference(ctx, step, rec, left_tpl, right_tpl, imports_csv="",
+                                      src_fmt=""):
+    """**自证能红**（brief #448 第 4 条）：喂一对**已知不同**的样本，裁判必须报出差异。
+
+    没有这一步，`robot_diff_identical` 可能是个恒真谓词（裁判不会/没在读文件），而报告上它
+    永远是绿的。所以本判据要求：裁定**不是** `identical`，且报文里至少有一条 `+`/`-` 公理行 ——
+    「报了差异」必须落实成一条具体公理，不接受「不同」四个字。
+    """
+    left, right = ctx.expand(left_tpl), ctx.expand(right_tpl)
+    for p in (left, right):
+        if not os.path.isfile(p):
+            return False, "%s 不存在（自证样本必须在 fixtures 里）" % p
+    catalog, err = _robot_catalog(ctx, left, src_fmt, imports_csv)
+    if err:
+        return False, err
+    r = _robot_diff(left, right, catalog)
+    ident = r["identity"]
+    if r["timed_out"]:
+        return False, "robot diff 超时（%ds）—— 挂死不能证明「会红」｜ %s" % (ROBOT_TIMEOUT, ident)
+    if r["exit"] != 0:
+        return False, ("robot diff 退出码 %s（裁判自己失败，证明不了判据会红）：%s ｜ %s" % (
+            r["exit"], _short((r["err"] or "").strip(), 300), ident))
+    report = (r["report"] or "").strip()
+    if not report:
+        return False, "robot diff 零输出 —— 什么都报不出，不能证明「会红」｜ %s" % ident
+    if report == ROBOT_IDENTICAL:
+        return False, ("喂进去的是**已知不同**的样本，裁判却说 identical ⇒ 核心判据是恒真谓词"
+                       "（它会把每份本体都判绿）｜ %s" % ident)
+    diffs = _diff_lines(report)
+    if not diffs:
+        return False, "裁判报了非 identical，但报文里没有一条 +/- 公理行：%s ｜ %s" % (
+            _short(report, 300), ident)
+    return True, ("已知不同的一对样本 ⇒ 报出 %d 条差异公理（核心判据因此会红）｜ 例=%s ｜ %s" % (
+        len(diffs), _short(diffs[0], 200), ident))
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -3426,6 +3794,9 @@ CHECKS = {
     "sql_executes": chk_sql_executes,
     "rdf_no_predicates": chk_rdf_no_predicates,
     "rdf_roundtrip": chk_rdf_roundtrip,
+    # ── AC-29c：OWL 语义层互等（裁判 = ROBOT 1.9.11 / OWL API 4.5.29）──
+    "robot_diff_identical": chk_robot_diff_identical,
+    "robot_diff_detects_difference": chk_robot_diff_detects_difference,
 }
 
 
@@ -4014,6 +4385,9 @@ def main(argv):
     # 覆盖率：规格里定义但没用例的 AC 必须现身（否则"删用例→报告更好看"）
     documented, ran_acs, missing_acs = inject_coverage_gap(results, frozenset(only))
     ctx.coverage = (documented, missing_acs)
+    # 反向覆盖：用例里有的 AC，04 §三 里没定义 ⇒ 规格缺口（docs OWN）。
+    # 它不改变任何 AC 的三态（不许拿它把 FAIL 洗成 NOT-RUN），只让「覆盖率 X/X」这句话不失真。
+    ctx.undocumented = undocumented_cases(results, frozenset(only))
 
     counts = {PASS: 0, FAIL: 0, NOTRUN: 0}
     for r in results:
@@ -4077,6 +4451,22 @@ def documented_acs():
         if m:
             acs.append(m.group(1))
     return sorted(set(acs))
+
+
+def undocumented_cases(results, only=frozenset()):
+    """反向覆盖：用例里有的 AC，`04 §三` 里**没定义** ⇒ 规格缺口（docs OWN）。
+
+    与 [`inject_coverage_gap`] 对称，但方向相反：缺用例会让报告**更好看**（最危险的假绿）；
+    多出用例不会让报告更好看，却会让「覆盖率: 规格 AC N 条 / 有用例 N 条」这句话**失真**——
+    而那句话正是被人读成「规格被全覆盖」的那句（brief #448：AC-29c 先落地、04 §三 的行还未补）。
+
+    刻意**不**改任何 AC 的三态：把一条已经判出 FAIL 的新用例记成 NOT-RUN，就是用红换绿。
+    """
+    if only:
+        # 单条模式只跑被测项：全局缺口会污染「该条的三态」。
+        return []
+    documented = set(documented_acs())
+    return sorted({r["ac"] for r in results} - documented)
 
 
 def inject_coverage_gap(results, only=frozenset()):
@@ -4175,9 +4565,16 @@ def print_report(ctx, results, counts, mutation_note):
         "%s %d/%d/%d" % (g, groups[g][0], groups[g][1], groups[g][2])
         for g in GROUP_ORDER if g in groups))
     documented, missing_acs = getattr(ctx, "coverage", ([], []))
+    undoc = getattr(ctx, "undocumented", None) or []
     print("覆盖率: 规格 AC %d 条 / 有用例 %d 条 / 缺用例 %d 条%s" % (
         len(documented), len(documented) - len(missing_acs), len(missing_acs),
-        ("  →  " + ", ".join(missing_acs)) if missing_acs else "（无缺口）"))
+        ("  →  " + ", ".join(missing_acs)) if missing_acs else
+        ("（规格侧无缺口，但另有 %d 条用例在规格里没定义 → %s）" % (len(undoc), ", ".join(undoc))
+         if undoc else "（无缺口）")))
+    if undoc:
+        print("规格反向缺口: 用例 %s 在 `04-验收与测试.md §三` 里**没有定义**（docs OWN 待补）；"
+              "这些用例**照常计三态**（不折算 NOT-RUN），但「覆盖率全等」这句话在补行前不成立。"
+              % ", ".join(undoc))
     print("NOT-RUN 不计入 PASS。存在 NOT-RUN 时检查器以退出码 3 结束，不当通过。")
     if counts[FAIL]:
         print("结论: 存在 FAIL —— 不得通过。")
@@ -4185,9 +4582,10 @@ def print_report(ctx, results, counts, mutation_note):
         print("结论: 无 FAIL，但 %d 条未观测到（未触发 ≠ 通过）。" % counts[NOTRUN])
     else:
         acs = sorted(set(r["ac"] for r in results))
-        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条 + 新增 %d 条 + P2 %d 条），仍需 04 §十一 独立验收流程复跑。"
+        print("结论: %d 条 AC 全部 PASS（P0 %d 条 + P1 %d 条 + 新增 %d 条 + P2 %d 条 + 未分组 %d 条），仍需 04 §十一 独立验收流程复跑。"
               % (len(acs), groups.get("P0", [0])[0], groups.get("P1", [0])[0],
-                 groups.get("新增", [0])[0], groups.get("P2", [0])[0]))
+                 groups.get("新增", [0])[0], groups.get("P2", [0])[0],
+                 groups.get("未分组", [0])[0]))
 
 
 def group_tally(results):
