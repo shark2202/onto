@@ -4,3 +4,5 @@ org/*.lockdir
 org/verdicts/
 # 第三方 jar 不入库（需要时按 05 Q-20 的清单现下）
 tools/acceptance/judge/lib/
+# ROBOT（82MB fat jar，按需下载，不入库）
+tools/acceptance/judge/robot.jar
