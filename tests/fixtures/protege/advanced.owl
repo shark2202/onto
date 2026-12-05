@@ -121,7 +121,8 @@
         </owl:equivalentClass>
     </rdfs:Datatype>
     <!-- DisjointDataProperties：owl:AllDisjointProperties + owl:members（OWL 2 RDF 映射） -->
-    <owl:DatatypeProperty rdf:about="#serialNumber">
-        <owl:propertyDisjointWith rdf:resource="#firmware"/>
+    <owl:DatatypeProperty rdf:about="#serialNumber"/>
+    <owl:DatatypeProperty rdf:about="#firmware">
+        <owl:propertyDisjointWith rdf:resource="#serialNumber"/>
     </owl:DatatypeProperty>
 </rdf:RDF>
