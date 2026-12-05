@@ -3461,10 +3461,10 @@ mod tests {
     }
 
     #[test]
-    fn rdf_mapping_gap_reports_export_001_naming_the_structure() {
-        // 边界（R3）：模型与 Functional Syntax 已支持这 8 个变体，但 **OWL 2 RDF 映射**
-        // （Turtle / RDF/XML）还没实现（@owl-rdf 的 OWN）。写 RDF 时必须**报码并点名**，
-        // 不许静默少写一条公理——这条用例是那个守卫的看门人。
+    fn rdf_mapping_now_covers_formerly_missing_structures() {
+        // 这条用例原先是「RDF 映射未实现时必须报码并点名」的守卫（R3）。
+        // 8 个变体在 RDF/XML 与 Turtle 都实现之后，它的前提消失了 —— 过期断言不能靠删掉，
+        // 要改成新契约：**能写出来，且写出来的能被读回**（能力边界前移，判据跟着前移）。
         for kind in [
             AxiomKind::HasKey(ce("http://e/C"), Vec::new(), Vec::new()),
             AxiomKind::EquivalentDataProperties(vec![iri("http://e/dp1"), iri("http://e/dp2")]),
@@ -3476,16 +3476,34 @@ mod tests {
         ] {
             let tag = kind.tag();
             let mut onto = Ontology::new("http://e/A");
+            // RDF 里 `owl:equivalentProperty` 不区分对象/数据属性 —— 区分**只能靠 Declaration**。
+            // 真实本体（Protégé 写的）一定声明属性，所以这里也要声明，否则往返本就不可判。
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(Entity::DataProperty(iri(
+                "http://e/dp1",
+            )))));
+            onto.axioms.push(Axiom::new(AxiomKind::Declaration(Entity::DataProperty(iri(
+                "http://e/dp2",
+            )))));
             onto.axioms.push(Axiom::new(kind));
-            let err = crate::turtle::write_turtle_string(&onto)
-                .expect_err("RDF 映射未实现时必须报码，不许静默丢");
+            let ttl = crate::turtle::write_turtle_string(&onto)
+                .unwrap_or_else(|d| panic!("{tag} 的 Turtle 映射应已实现：{d:?}"));
+            let back = crate::turtle::read_turtle(&ttl, "t")
+                .unwrap_or_else(|d| panic!("{tag} 写出的 Turtle 必须读得回：{d:?}"));
+            // 读回时会为**隐式引用的 IRI 自动补 Declaration**（02 §19.3.0 L2 的要求），
+            // 所以比"非声明公理数"；目标公理本身必须还在（这才是往返保真的实质）。
+            let non_decl = |o: &Ontology| {
+                o.axioms
+                    .iter()
+                    .filter(|a| !matches!(a.kind, AxiomKind::Declaration(_)))
+                    .count()
+            };
+            assert_eq!(non_decl(&back), non_decl(&onto), "{tag} 往返后非声明公理数必须相等");
             assert!(
-                err.iter()
-                    .any(|d| d.code == codes::EXPORT_001 && d.subject.as_deref() == Some(tag)),
-                "必须点名 {tag}：{err:?}"
+                back.axioms.iter().any(|a| a.kind.tag() == tag),
+                "{tag} 往返后必须还在：{:?}",
+                back.axioms.iter().map(|a| a.kind.tag()).collect::<Vec<_>>()
             );
-            // 同一个模型用 Functional Syntax 写得出（能力边界说清楚，不是"不支持"）
-            assert!(write_functional_string(&onto).is_ok());
+            assert!(write_functional_string(&onto).is_ok(), "{tag} 的 Functional 侧不受影响");
         }
     }
 }

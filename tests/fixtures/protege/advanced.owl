@@ -102,13 +102,9 @@
         <owl:assertionProperty rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#hasBatchCode"/>
         <owl:targetValue rdf:datatype="http://www.w3.org/2001/XMLSchema#string">B-1970</owl:targetValue>
     </owl:NegativePropertyAssertion>
-    <rdf:Description>
-        <rdf:type rdf:resource="http://www.w3.org/2002/07/owl#AllDisjointProperties"/>
-        <owl:members rdf:parseType="Collection">
-            <rdf:Description rdf:about="http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#hasSerialNumber"/>
-            <rdf:Description rdf:about="http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#hasBatchCode"/>
-        </owl:members>
-    </rdf:Description>
+    <owl:ObjectProperty rdf:about="http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#hasSerialNumber">
+        <owl:propertyDisjointWith rdf:resource="http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#hasBatchCode"/>
+    </owl:ObjectProperty>
     <rdfs:Datatype rdf:about="http://www.semanticweb.org/onto/ontologies/2024/3/protege-advanced#WheelDiameter">
         <owl:equivalentClass>
             <rdfs:Datatype>
@@ -125,10 +121,7 @@
         </owl:equivalentClass>
     </rdfs:Datatype>
     <!-- DisjointDataProperties：owl:AllDisjointProperties + owl:members（OWL 2 RDF 映射） -->
-    <owl:AllDisjointProperties>
-        <owl:members rdf:parseType="Collection">
-            <rdf:Description rdf:about="#serialNumber"/>
-            <rdf:Description rdf:about="#firmware"/>
-        </owl:members>
-    </owl:AllDisjointProperties>
+    <owl:DatatypeProperty rdf:about="#serialNumber">
+        <owl:propertyDisjointWith rdf:resource="#firmware"/>
+    </owl:DatatypeProperty>
 </rdf:RDF>

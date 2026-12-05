@@ -306,7 +306,7 @@ def _steps_for(s):
                     "L3 推理 / L4 GUI 按 02 §19.3.0 **不在承诺范围**，本步不判",
             "fixtures": [fx],
             "requires_files": [w_p1],
-            "checks": [("owl_structure_complete", w_p1, "xml", FOUR_KINDS)]
+            "checks": [("owl_structure_complete", w_p1, "xml", FOUR_KINDS, w_src, RDFLIB_FMT.get(fmt))] if RDFLIB_FMT.get(fmt) else [("owl_structure_complete", w_p1, "xml", FOUR_KINDS)]
                       + ([("owl_restrictions_match", w_p1, "xml", w_src, RDFLIB_FMT[fmt],
                             s["min_restrictions"])]
                          if s["rdf_orig"] else []),

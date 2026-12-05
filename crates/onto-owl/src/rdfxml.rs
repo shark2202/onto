@@ -2640,10 +2640,12 @@ Ontology(<urn:onto:ac25/ontology>
             keys.iter().any(|key| key.contains("ObjectHasSelf(")),
             "advanced.owl 的 owl:hasSelf 必须解成 ObjectHasSelf：{keys:?}"
         );
+        // 52 = 声明 + 公理；样本改成「n=2 用成对 propertyDisjointWith」后 +1。
+        // 这个数字是**变更探测器**：样本一动它就该红，逼人确认变化是有意的（刚刚就红过一次）。
         assert_eq!(
             onto.axioms.len(),
-            48,
-            "advanced.owl = 18 条声明 + 30 条其余（与样本 README 的预期值对账）"
+            52,
+            "advanced.owl 的公理数（样本变更时这里要同步，别用范围放宽掩盖）"
         );
         // 往返保真（RDF/XML 与 Turtle 两侧都要）+ R4（两次序列化逐字节相同）
         let rdf = write_rdfxml_string(&onto).expect("可写出 RDF/XML");

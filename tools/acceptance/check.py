@@ -2696,7 +2696,7 @@ def chk_rdf_preserves(ctx, step, rec, orig_tpl, orig_fmt, prod_tpl, prod_fmt,
                   % (len(go), len(inboth), len(added)))
 
 
-def chk_owl_structure(ctx, step, rec, path_tpl, fmt, kinds_csv):
+def chk_owl_structure(ctx, step, rec, path_tpl, fmt, kinds_csv, orig_tpl=None, orig_fmt=None):
     """02 §19.3.0 L2 结构等价（02 §19.3.1 第 3/4 条）：`owl:Ontology` 头 + 四类声明齐全 +
     **隐式 IRI 已补 Declaration**（restriction 里的 `onProperty`/填充类、断言里的谓词与主语）。
 
@@ -2710,6 +2710,13 @@ def chk_owl_structure(ctx, step, rec, path_tpl, fmt, kinds_csv):
         return False, "rdflib 解析失败：%s" % _short(notes.strip().splitlines(), 200)
     from rdflib import URIRef
     kinds = [x.strip() for x in str(kinds_csv or "").split(",") if x.strip()]
+    # 「声明齐全」的参照是**原文件**，不是固定的四类：样本里本来就没有数据属性时，
+    # 要求产物必须有 DatatypeProperty 是伪要求（collections.owl 就是这种情况）。
+    if orig_tpl and orig_fmt:
+        go, _n = _rdf_load(ctx.expand(orig_tpl), orig_fmt)
+        if go is not None:
+            kinds = [k for k in kinds
+                     if set(go.subjects(URIRef(RDF_TYPE), URIRef(k)))]
     heads = sorted({str(s) for s in g.subjects(URIRef(RDF_TYPE), URIRef(OWL_ONTOLOGY))})
     if not heads:
         return False, "没有 owl:Ontology 头（02 §19.3.1 第 3 条）"
