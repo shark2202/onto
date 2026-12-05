@@ -497,9 +497,74 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ㊴ AC-18 控制组：--adapter stub 与默认（file）同语义 ⇒ 必须 PASS（brief #437）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_ADAPTER=1 python3 "${acc}/check.py" --case AC-18 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && [ "${rc}" -eq 4 ] \
+   && grep -q "产物逐字节相同、诊断三元组相同" <<<"${outp}" \
+   && grep -q "规格取值全认、规格外必拒且列出可用值" <<<"${outp}"; then
+  echo "  ok   两条载入路径同语义 ⇒ PASS=1（exit=${rc}；入口面与产物面都报了结论）"
+else
+  echo "  RED  AC-18 控制组不正确（exit=${rc}）"
+  sed -n '/AC-18 适配器/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊴b AC-18 变红：stub 路径**多报一条诊断**（适配器改了语义）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_ADAPTER=1 ONTO_STUB_ADAPTER_EXTRA_DIAG=1 \
+        python3 "${acc}/check.py" --case AC-18 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "诊断集合不同：stub" <<<"${outp}"; then
+  echo "  ok   适配器多报一条诊断 ⇒ FAIL=1 exit=1（detail 列出仅 stub 有的那一条）"
+else
+  echo "  RED  stub 路径多一条诊断时未被抓红（exit=${rc}）"
+  sed -n '/AC-18 适配器/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊴c AC-18 变红：stub 路径**产物字节不同**（两条路径不再逐字节相同）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_ADAPTER=1 ONTO_STUB_ADAPTER_BYTES_DIFF=1 \
+        python3 "${acc}/check.py" --case AC-18 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && grep -q "产物与 S1 不同" <<<"${outp}"; then
+  echo "  ok   产物字节不同 ⇒ FAIL=1（detail 给出两侧 sha256 前 16 位与字节数）"
+else
+  echo "  RED  产物字节不同时未被抓红（exit=${rc}）"
+  sed -n '/AC-18 适配器/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊴d AC-18 变红：**什么适配器名都认**（R3 的用法错判据失效）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_ADAPTER=1 ONTO_STUB_ADAPTER_ACCEPT_ANY=1 \
+        python3 "${acc}/check.py" --case AC-18 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && grep -q "接受了规格里没有的适配器" <<<"${outp}"; then
+  echo "  ok   接受规格外取值 ⇒ FAIL=1（入口面判红：取值域不受规格约束）"
+else
+  echo "  RED  接受规格外取值时未被抓红（exit=${rc}）"
+  sed -n '/AC-18 适配器/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊴e AC-18 规格漂移：05 里 --adapter 只剩 file ⇒ 期望集必须跟着变（不写死 stub）"
+spec5="${seltmp}/05-adapter-file-only.md"
+python3 - "${repo}/05-追踪矩阵与路线图.md" "${spec5}" <<'PY3'
+import sys
+src, dst = sys.argv[1], sys.argv[2]
+t = open(src, encoding="utf-8").read()
+new = t.replace("--adapter <file\\|stub>", "--adapter <file>")
+assert new != t, "受控规格未改动：05 里没有 `--adapter <file|stub>` 声明"
+open(dst, "w", encoding="utf-8").write(new)
+PY3
+outp="$(ONTO_ACCEPTANCE_SPEC_05="${spec5}" ONTO_BIN="${stub}" ONTO_STUB_ADAPTER=1 \
+        python3 "${acc}/check.py" --case AC-18 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && grep -q "文档05={file}" <<<"${outp}"; then
+  echo "  ok   受控规格（只剩 file）下仍 PASS=1 且报「文档05={file}」（期望集是解析出来的）"
+else
+  echo "  RED  规格漂移时期望集没跟着变（exit=${rc}）"
+  sed -n '/AC-18 适配器/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK（43 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + P2 新判据在合规/不合规产物上分别绿/红），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK（48 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + AC-18 stub 路径多一条诊断/产物字节不同/取值域不受规格约束 + P2 新判据在合规/不合规产物上分别绿/红），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"
