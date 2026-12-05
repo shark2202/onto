@@ -73,7 +73,7 @@ NEW_SET = {"AC-19", "AC-20", "AC-21"}
 # AC-18 与 AC-22..AC-29、AC-31、AC-32 在 brief #354 补齐（覆盖率 04 §三 32 条 / 32 条有用例 / 0 缺口）。
 # 有用例 ≠ 三态绿：入口未上岗的条目（如 owl edit/diff）仍应以 NOT-RUN 现身，不折算 PASS。
 P2_SET = {"AC-18", "AC-22", "AC-23", "AC-24", "AC-25", "AC-26", "AC-27", "AC-28", "AC-29",
-          "AC-29b", "AC-29c", "AC-30", "AC-31", "AC-32"}
+          "AC-29b", "AC-29c", "AC-30", "AC-31", "AC-32", "AC-35"}
 GROUP_ORDER = ["P0", "P1", "新增", "P2", "未分组"]
 
 
@@ -3711,6 +3711,473 @@ def chk_robot_diff_detects_difference(ctx, step, rec, left_tpl, right_tpl, impor
         len(diffs), _short(diffs[0], 200), ident))
 
 
+# ─────────────────── AC-35 `onto watch --emit` 现场监视（brief #455）───────────────────
+# 零 JS 实时渲染的核心：Markdown 靠**编辑器监听文件**、HTML 靠**浏览器 meta refresh** —— 两者都
+# 只要求一件事：**模型变了就把 SVG 文件重写掉**。所以本条判的不是「推送到了没有」，而是四个
+# **文件事实**：① 变了要写 ② 没变**不打开文件写**（不是「写了同样内容」）③ 写的时候原子
+# （读者从不看到 0 字节/半截）④ manifest 与文件 sha256 对应。判据只读 emit 目录里的产物，
+# 不读实现源码、不读内部状态（读了就会照着实现写判据，假绿就是这么来的）。
+WATCH_MANIFEST = "manifest.json"
+WATCH_FIRST_EMIT_TIMEOUT = 25.0   # 首次 emit 的等待上限（秒）；超时 = 「没观测到」，不是「没问题」
+WATCH_CHANGE_TIMEOUT = 25.0       # 改模型后等重写的上限（秒）
+WATCH_READ_BUDGET = 3.0           # S4 原子性观测窗口（秒）
+WATCH_MIN_READS = 60              # 窗口内至少要读到的次数（观测不足 ⇒ 不判通过）
+WATCH_MIN_FLIPS = 2               # 窗口内至少要制造的重写次数（没压力 ⇒ 证明不了原子性）
+
+
+class WatchAbort(Exception):
+    """采集阶段就得出三态（**不是异常，是结论**）：把 ok/detail 带出 try/finally。
+
+    为什么不直接 `return`：进程必须在 `finally` 里收尸（不留孤儿）。用异常穿过去，
+    三态结论一个字都不会因为要清理进程而丢掉。
+    """
+
+    def __init__(self, ok, detail):
+        Exception.__init__(self, detail)
+        self.ok = ok
+        self.detail = detail
+
+
+def _watch_abs(ctx, tpl):
+    """`{rel}/emit` → 绝对路径（--root 之内）；`{work}/x` 本来就是绝对路径，原样返回。
+
+    argv 里用相对 `--root` 的形式（R4：verdict 里不得出现本机绝对路径），
+    判据读文件用绝对路径（cwd 是 REPO，相对路径会指到别处）。
+    """
+    raw = ctx.expand(tpl)
+    return raw if os.path.isabs(raw) else os.path.join(ctx.root, raw)
+
+
+def _watch_argv(ctx, emit_rel, views_csv, interval_ms, once, src_rel):
+    argv = ["--root", ctx.root_rel, "watch", "--emit", ctx.expand(emit_rel),
+            "--views", views_csv, "--interval", str(interval_ms)]
+    if once:
+        argv.append("--once")
+    argv.append(ctx.expand(src_rel))
+    return argv
+
+
+def _watch_spawn(ctx, argv):
+    """起 watch。stdout/stderr **落文件而不是 PIPE**：长运行命令若不停输出，PIPE 缓冲区写满会把
+    它自己阻塞住 —— 那时判据观测到的「没写文件」是**管道阻塞**造成的，不是「未变零写入」。
+    """
+    env = dict(os.environ)
+    env.setdefault("NO_COLOR", "1")
+    held = {}
+    for key, name in (("out", "watch.stdout"), ("err", "watch.stderr")):
+        path = os.path.join(ctx.root, name)
+        held[key] = (path, open(path, "w+", encoding="utf-8", errors="replace"))
+    p = subprocess.Popen([ctx.binary] + argv, cwd=REPO, stdout=held["out"][1],
+                         stderr=held["err"][1], text=True, env=env)
+    p._acc_streams = held
+    return p
+
+
+def _watch_collect(p):
+    """收尸：terminate → wait → kill。**绝不留下孤儿 watch 进程**（它会继续改文件，污染下一组）。"""
+    if p.poll() is None:
+        try:
+            p.terminate()
+        except OSError:
+            pass
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            try:
+                p.kill()
+            except OSError:
+                pass
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+    out = err = ""
+    for key in ("out", "err"):
+        held = getattr(p, "_acc_streams", {}).get(key)
+        if not held:
+            continue
+        path, fh = held
+        try:
+            fh.flush()
+            fh.close()
+        except Exception:
+            pass
+        try:
+            with open(path, encoding="utf-8", errors="replace") as g:
+                text = g.read()
+        except OSError:
+            text = ""
+        if key == "out":
+            out = text
+        else:
+            err = text
+    return p.returncode, out, err
+
+
+def _watch_died(ctx, argv, rc, out, err):
+    """watch 在观测中途退出：**命令面缺**（NOT-RUN）与**跑到了但行为不对**（FAIL）分开。"""
+    rec = Rec(argv, REPO, rc, out, err)
+    if rc == 2 and looks_unsupported(rec, argv):
+        raise NotRun("命令面不支持：onto watch（exit=2 用法错误）—— brief #454 的 `watch` 未上岗，"
+                     "不折算 PASS")
+    raise WatchAbort(False, "watch 在观测中途退出（exit=%s）：%s"
+                            % (rc, _short((err or "").strip() or "（stderr 空）", 300)))
+
+
+def _watch_manifest(emit_dir):
+    p = os.path.join(emit_dir, WATCH_MANIFEST)
+    if not os.path.isfile(p):
+        return None, p, "缺 %s（emit 没写 manifest）" % WATCH_MANIFEST
+    try:
+        with open(p, encoding="utf-8") as f:
+            obj = json.load(f)
+    except Exception as e:
+        return None, p, "%s 不可解析：%s: %s" % (WATCH_MANIFEST, type(e).__name__, e)
+    if not isinstance(obj, dict):
+        return None, p, "%s 顶层不是对象（%s）" % (WATCH_MANIFEST, type(obj).__name__)
+    return obj, p, ""
+
+
+def _watch_keys_unordered(obj, path=""):
+    """brief #454 第 3 条「键有序」：递归判每层键是否按字典序（对格式不敏感，只判顺序）。"""
+    bad = []
+    if isinstance(obj, dict):
+        ks = list(obj.keys())
+        if ks != sorted(ks):
+            bad.append(path or "<root>")
+        for k in ks:
+            bad.extend(_watch_keys_unordered(obj[k], ("%s.%s" % (path, k)) if path else k))
+    elif isinstance(obj, list):
+        for i, v in enumerate(obj):
+            bad.extend(_watch_keys_unordered(v, "%s[%d]" % (path, i)))
+    return bad
+
+
+def _watch_two_contents(ctx, base_tpl, alt_tpl):
+    """读**仓库里的两份样本**（只读，不会被前面的步骤改过），并要求两份内容真的不同。
+
+    为什么不用「work/ 里当前的源文件」当基线：S2/S4 前面的步骤会把它换成改后版本，
+    于是「基线」与「改后」变成同一份内容 ⇒ 交替写入不再改变模型 ⇒ 改写压力为零而判据全绿
+    （实测踩过：S4 因此假绿一次）。样本必须来自**不可变**的一侧。
+    """
+    out = []
+    for tpl in (base_tpl, alt_tpl):
+        p = _watch_abs(ctx, tpl)
+        if not os.path.isfile(p):
+            return None, None, "缺样本 %s（fixtures 未就位）" % os.path.basename(p)
+        with open(p, "rb") as f:
+            out.append(f.read())
+    if out[0] == out[1]:
+        return None, None, ("两份样本内容相同（%s / %s）⇒ 本步的改写压力为空，判据会是空对空的绿；"
+                            "判 FAIL 而不是 PASS" % (os.path.basename(base_tpl), os.path.basename(alt_tpl)))
+    return out[0], out[1], ""
+
+
+def _watch_snapshot(emit_dir, views):
+    """<view>.svg 与 manifest 的 (sha256, bytes, mtime_ns)。
+
+    mtime 用**纳秒**：秒级粒度会把「同一秒内重写了」看成「没写」—— 那正好把 S3 判成假绿。
+    """
+    snap = {}
+    for name in ["%s.svg" % v for v in views] + [WATCH_MANIFEST]:
+        p = os.path.join(emit_dir, name)
+        if not os.path.isfile(p):
+            snap[name] = None
+            continue
+        st = os.stat(p)
+        snap[name] = {"sha": sha256_file(p), "bytes": st.st_size, "mtime_ns": st.st_mtime_ns}
+    return snap
+
+
+def _watch_wait_first_emit(ctx, p, argv, emit_dir, views):
+    """等第一次 emit：manifest 在、三个视图的 SVG 都在且非空。
+
+    超时判 **FAIL（观测不足）而不是 PASS**：S3「零写入」在一个从来没写过的实现上**天生绿**，
+    所以「先证明它会写」是 ③ 的前置条件，不是可选的锦上添花。
+    """
+    deadline = time.time() + WATCH_FIRST_EMIT_TIMEOUT
+    while time.time() < deadline:
+        if p.poll() is not None:
+            rc, out, err = _watch_collect(p)
+            _watch_died(ctx, argv, rc, out, err)
+        obj, _mp, _why = _watch_manifest(emit_dir)
+        if obj is not None and all(
+                os.path.isfile(os.path.join(emit_dir, "%s.svg" % v))
+                and os.path.getsize(os.path.join(emit_dir, "%s.svg" % v)) > 0 for v in views):
+            return obj
+        time.sleep(0.02)
+    raise WatchAbort(False, "%.0fs 内没有第一次 emit（模型在场却没有 SVG+manifest）—— "
+                            "「没观测到」不是「没问题」" % WATCH_FIRST_EMIT_TIMEOUT)
+
+
+def chk_watch_emit_manifest(ctx, step, rec, emit_rel, views_csv):
+    """**S1**：`--once` 一次 emit 的产物必须自洽（brief #455 第 1 条 + #454 第 3 条）。
+
+    判四件事：
+      ① `views` 集合与请求**完全相同**（少一个 = 漏视图；多一个 = 请求面没被遵守）；
+      ② `views.<v>.sha256` == `<v>.svg` 的**实际** sha256、`bytes` == 实际字节数、
+        `file` 指向该视图（三者任一不对，manifest 就不是「对应物」而是装饰）；
+      ③ `model.hash` 非空 —— 模型身份必须是**内容 hash**，不是时间戳（否则两次 emit 不逐字节相同）；
+      ④ 键有序 + 无时间戳/UUID/PID/绝对路径（同一模型两次 emit 必须逐字节相同）。
+    """
+    emit_dir = _watch_abs(ctx, emit_rel)
+    views = [v.strip() for v in (views_csv or "").split(",") if v.strip()]
+    obj, mp, why = _watch_manifest(emit_dir)
+    if obj is None:
+        return False, why
+    items, ok = [], True
+    mv = obj.get("views")
+    if not isinstance(mv, dict):
+        return False, "%s 里没有 views 对象（实际键: %s）" % (WATCH_MANIFEST, sorted(obj))
+    if set(mv) != set(views):
+        ok = False
+        items.append("views 集合不符：manifest=%s 请求=%s" % (sorted(mv), sorted(views)))
+    for v in views:
+        e = mv.get(v) if isinstance(mv.get(v), dict) else {}
+        f = os.path.join(emit_dir, "%s.svg" % v)
+        if not os.path.isfile(f):
+            ok = False
+            items.append("缺 %s.svg" % v)
+            continue
+        real_sha, real_bytes = sha256_file(f), os.path.getsize(f)
+        name = os.path.basename(str(e.get("file") or ""))
+        if name != "%s.svg" % v:
+            ok = False
+            items.append("%s.file=%r 不是 %s.svg" % (v, e.get("file"), v))
+        if e.get("sha256") != real_sha:
+            ok = False
+            items.append("%s.sha256=%r ≠ 文件实际 %s…" % (v, _short(str(e.get("sha256")), 24),
+                                                        real_sha[:12]))
+        elif e.get("bytes") != real_bytes:
+            ok = False
+            items.append("%s.bytes=%r ≠ 实测 %d" % (v, e.get("bytes"), real_bytes))
+        else:
+            items.append("%s.svg sha256=%s… bytes=%d 与 manifest 一致" % (v, real_sha[:12], real_bytes))
+    model = obj.get("model") if isinstance(obj.get("model"), dict) else {}
+    h = model.get("hash")
+    if not (isinstance(h, str) and len(h) >= 8):
+        ok = False
+        items.append("model.hash 缺失/过短（%r）—— 模型身份必须是内容 hash，不是时间戳" % (h,))
+    else:
+        items.append("model.hash=%s…" % h[:12])
+    for key in ("onto_version", "model_format"):
+        if not (isinstance(obj.get(key), str) and obj.get(key).strip()):
+            ok = False
+            items.append("缺 %s（brief #454 第 3 条要求 manifest 带版本与格式）" % key)
+    bad = _watch_keys_unordered(obj)
+    if bad:
+        ok = False
+        items.append("键未按字典序：%s" % _short(bad))
+    text = open(mp, encoding="utf-8", errors="replace").read()
+    hits = ["%s=%r" % (nm, m.group(0)) for nm, pat in FORBIDDEN_OUTPUT for m in [pat.search(text)] if m]
+    if REPO in text:
+        hits.append("含仓库绝对路径")
+    if hits:
+        ok = False
+        items.append("manifest 不得含时间戳/UUID/PID/绝对路径：%s" % _short(hits))
+    return ok, " ｜ ".join(items)
+
+
+def chk_watch_rewrites_on_change(ctx, step, rec, src_tpl, base_fx_tpl, alt_fx_tpl, emit_rel,
+                                 views_csv, interval_ms):
+    """**S2 变化才写**：后台起 watch → 换掉被监视模型 → **每个**视图的 SVG sha256 与
+    `manifest.model.hash` 都必须变（brief #455 第 1 条）。
+
+    为什么「每个视图」而不是「至少一个」：只要求一个，一个**只更新 instance 的实现**就能绿，
+    而 schema/impact 视图会一直是旧的 —— 用户看到的图就是错的。样本已保证三层都真的变
+    （见 cases/ac35.py 的「样本为什么这么配」），所以这里收紧不会造成假红。
+    """
+    emit_dir, src = _watch_abs(ctx, emit_rel), _watch_abs(ctx, src_tpl)
+    views = [v.strip() for v in (views_csv or "").split(",") if v.strip()]
+    if not os.path.isfile(src):
+        return False, "缺被监视模型 %s（fixtures 未就位）" % os.path.basename(src)
+    base_bytes, alt_bytes, why = _watch_two_contents(ctx, base_fx_tpl, alt_fx_tpl)
+    if why:
+        return False, why
+    shutil.rmtree(emit_dir, ignore_errors=True)
+    # **从已知的基线内容起跑**：前面步骤可能已经把这个路径换成了改后版本，靠「当前内容」当基线
+    # 会让本步在「两份内容相同」时变成空对空（实测踩过：S4 因此假绿过一次）。
+    with open(src, "wb") as f:
+        f.write(base_bytes)
+    argv = _watch_argv(ctx, emit_rel, views_csv, interval_ms, False, src_tpl)
+    proc = _watch_spawn(ctx, argv)
+    try:
+        first = _watch_wait_first_emit(ctx, proc, argv, emit_dir, views)
+        before = _watch_snapshot(emit_dir, views)
+        before_hash = str((first.get("model") or {}).get("hash") or "")
+        with open(src, "wb") as f:                    # 改模型：同一个路径换内容 ⇒ 真的「模型变了」
+            f.write(alt_bytes)
+        t0, changed, now_hash = time.time(), [], ""
+        while time.time() - t0 < WATCH_CHANGE_TIMEOUT:
+            obj, _mp, _why = _watch_manifest(emit_dir)
+            after = _watch_snapshot(emit_dir, views)
+            now_hash = str(((obj or {}).get("model") or {}).get("hash") or "")
+            changed = [v for v in views
+                       if (before.get("%s.svg" % v) or {}).get("sha")
+                       and (after.get("%s.svg" % v) or {}).get("sha")
+                       and after["%s.svg" % v]["sha"] != before["%s.svg" % v]["sha"]]
+            if now_hash and now_hash != before_hash and len(changed) == len(views):
+                # detail 里**不写耗时**：R4 要求两次运行的 verdict 逐字节相同，而「多少毫秒内
+                # 重写的」每次都不一样。写进去就是把不确定的数字混进结论里。
+                return True, ("interval=%dms ｜ 改模型后 %d 个视图全部重写（%s）｜ "
+                              "model.hash %s… → %s…" % (
+                                  interval_ms, len(views),
+                                  ", ".join("%s %s…→%s…" % (v, before["%s.svg" % v]["sha"][:8],
+                                                            after["%s.svg" % v]["sha"][:8])
+                                            for v in views), before_hash[:12], now_hash[:12]))
+            if proc.poll() is not None:
+                rc, out, err = _watch_collect(proc)
+                _watch_died(ctx, argv, rc, out, err)
+            time.sleep(0.02)
+        return False, ("改模型后 %.0fs 内没有按规格重写：未变的视图=%s ｜ model.hash %s… → %r"
+                       "（判据要求**每个**视图 sha256 都变、model.hash 也变）" % (
+                           WATCH_CHANGE_TIMEOUT, [v for v in views if v not in changed],
+                           before_hash[:12], now_hash))
+    except WatchAbort as e:
+        return e.ok, e.detail
+    finally:
+        _watch_collect(proc)
+
+
+def chk_watch_zero_write(ctx, step, rec, src_tpl, emit_rel, views_csv, interval_ms):
+    """**S3 未变零写入（最关键的一条）**：模型不动、等 ≥2 个 interval ⇒ 三个 SVG 与 manifest
+    的 **mtime_ns 全部一字不变**（brief #455 第 2 条反向 + #454 第 4 条）。
+
+    为什么不用 sha256 代替：重写同样内容 sha256 也不变，但**编辑器仍会无意义刷新、git 仍会脏** ——
+    brief 原文要求的是「不打开文件写」，mtime 是它唯一诚实的文件层代理。
+    为什么不用秒级 mtime：秒级粒度会把「同一秒内重写了」看成「没写」⇒ 判据假绿。
+    为什么先要求「第一次 emit 已发生」：否则「什么都不做」的实现天生满足零写入。
+    """
+    emit_dir, src = _watch_abs(ctx, emit_rel), _watch_abs(ctx, src_tpl)
+    views = [v.strip() for v in (views_csv or "").split(",") if v.strip()]
+    if not os.path.isfile(src):
+        return False, "缺样本 %s（fixtures 未就位）" % os.path.basename(src)
+    shutil.rmtree(emit_dir, ignore_errors=True)
+    argv = _watch_argv(ctx, emit_rel, views_csv, interval_ms, False, src_tpl)
+    proc = _watch_spawn(ctx, argv)
+    try:
+        _watch_wait_first_emit(ctx, proc, argv, emit_dir, views)   # 先证明「它会写」
+        before = _watch_snapshot(emit_dir, views)
+        wait_s = max(2.0 * interval_ms / 1000.0 + 0.35, 0.7)        # ≥2 个 interval + 调度余量
+        time.sleep(wait_s)
+        after = _watch_snapshot(emit_dir, views)
+        alive = proc.poll() is None
+        names = ["%s.svg" % v for v in views] + [WATCH_MANIFEST]
+        moved = [n for n in names if (before.get(n) or {}).get("mtime_ns") is not None
+                 and (after.get(n) or {}).get("mtime_ns") != before[n]["mtime_ns"]]
+        lost = [n for n in names if before.get(n) and not after.get(n)]
+        rewrote = [n for n in names if before.get(n) and after.get(n)
+                   and after[n]["sha"] != before[n]["sha"]]
+        if moved or lost or rewrote:
+            return False, ("模型未变，%.0fms（≥2 个 interval=%dms）内目标文件仍被写入："
+                           "mtime 变了 %s ｜ 消失 %s ｜ 内容变了 %s —— 「写了同样内容」同样算违背"
+                           "（编辑器会白刷新、git 会脏）" % (wait_s * 1000.0, interval_ms,
+                                                       _short(moved), _short(lost), _short(rewrote)))
+        if not alive:
+            return False, ("watch 在静默期自己退出了 ⇒ 「零写入」不是它的行为（观测对象没了，"
+                           "不能算过）")
+        # 不把 mtime_ns 实测值写进 detail：那是一个每次都变的数字，写进去就破坏了 R4 的
+        # 「两次运行逐字节相同」（结论要能逐字节复现，证据是「全部不变」这个断言本身）。
+        return True, ("模型未变，%.0fms（≥2 interval=%dms）内 %d 个目标文件 mtime_ns 全部一字未变"
+                      "（writes=0；静默前已观测到首次 emit）" % (
+                          wait_s * 1000.0, interval_ms, len(names)))
+    except WatchAbort as e:
+        return e.ok, e.detail
+    finally:
+        _watch_collect(proc)
+
+
+def chk_watch_atomic_reads(ctx, step, rec, src_tpl, base_fx_tpl, alt_fx_tpl, emit_rel,
+                           views_csv, interval_ms):
+    """**S4 原子性**：watch 运行期间（并**制造改写压力**：交替替换模型）反复读 SVG，
+    每次都不得是 0 字节、不得截断（brief #455 第 3 条 + #454 第 2 条）。
+
+    判定用**便宜的字节事实**：空文件 / 不以 `</svg>` 结尾（截断）/ 不以 `<` 开头。
+    为什么要制造改写压力：不改模型时读到的都是同一个好文件，「永不半截」证明不了任何事。
+    为什么观测不足判 FAIL：`reads`/`flips` 不够时循环是空转的，它的绿是空对空的绿。
+    """
+    emit_dir, src = _watch_abs(ctx, emit_rel), _watch_abs(ctx, src_tpl)
+    views = [v.strip() for v in (views_csv or "").split(",") if v.strip()]
+    if not os.path.isfile(src):
+        return False, "缺被监视模型 %s（fixtures 未就位）" % os.path.basename(src)
+    base_bytes, alt_bytes, why = _watch_two_contents(ctx, base_fx_tpl, alt_fx_tpl)
+    if why:
+        return False, why
+    shutil.rmtree(emit_dir, ignore_errors=True)
+    with open(src, "wb") as f:            # 同样从已知基线起跑（见 chk_watch_rewrites_on_change）
+        f.write(base_bytes)
+    argv = _watch_argv(ctx, emit_rel, views_csv, interval_ms, False, src_tpl)
+    proc = _watch_spawn(ctx, argv)
+    reads, bad, flips, cur = 0, [], 0, base_bytes
+    try:
+        _watch_wait_first_emit(ctx, proc, argv, emit_dir, views)
+        deadline = time.time() + WATCH_READ_BUDGET
+        last_flip = time.time()
+        flip_every = max(3.0 * interval_ms / 1000.0, 0.2)
+        while time.time() < deadline:
+            for v in views:
+                f = os.path.join(emit_dir, "%s.svg" % v)
+                try:
+                    with open(f, "rb") as fh:
+                        b = fh.read()
+                except FileNotFoundError:
+                    # 原子 rename 的路径**永远存在**；不存在说明实现是「先删后写」（读者看到空洞）。
+                    bad.append("%s.svg 不存在（rename 之间出现空窗）" % v)
+                    continue
+                except OSError as e:
+                    bad.append("%s.svg 读失败 %s" % (v, type(e).__name__))
+                    continue
+                reads += 1
+                # 违规描述**不带每次都会变的数字**（字节数/次数）：R4 要求两次运行的 verdict
+                # 逐字节相同。定性种类（0 字节 / 半截 / 不存在 / 不可解析）已经足够定位缺陷。
+                if len(b) == 0:
+                    bad.append("%s.svg 读到 0 字节" % v)
+                elif not b.rstrip().endswith(b"</svg>"):
+                    bad.append("%s.svg 读到半截（结尾不是 </svg>）" % v)
+                elif not b.lstrip().startswith(b"<"):
+                    bad.append("%s.svg 不是 XML 开头" % v)
+            now = time.time()
+            if now - last_flip >= flip_every:
+                cur = alt_bytes if cur is base_bytes else base_bytes
+                with open(src, "wb") as f:
+                    f.write(cur)
+                flips += 1
+                last_flip = now
+            if proc.poll() is not None:
+                rc, out, err = _watch_collect(proc)
+                _watch_died(ctx, argv, rc, out, err)
+            time.sleep(0.004)
+        # 收尾：交付的文件必须良构（能过标准 XML 解析器），证明「最后一版不是半截」。
+        for v in views:
+            f = os.path.join(emit_dir, "%s.svg" % v)
+            try:
+                ET.parse(f)
+            except Exception as e:
+                bad.append("%s.svg 收尾时不可解析：%s: %s" % (v, type(e).__name__, e))
+    except WatchAbort as e:
+        return e.ok, e.detail
+    finally:
+        _watch_collect(proc)
+    if bad:
+        # 只报**去重后的违规种类**（顺序按首次出现）：种类集合是确定的，次数每次不同。
+        kinds, seen = [], set()
+        for b in bad:
+            if b not in seen:
+                seen.add(b)
+                kinds.append(b)
+        return False, ("观测到非原子写（窗口 %.1fs、间隔 %dms）：%s"
+                       % (WATCH_READ_BUDGET, interval_ms, _short(kinds, 300)))
+    if reads < WATCH_MIN_READS:
+        return False, ("观测不足：%.1fs 窗口内读取次数没到 %d 次 —— 空转的绿不算过"
+                       % (WATCH_READ_BUDGET, WATCH_MIN_READS))
+    if flips < WATCH_MIN_FLIPS:
+        return False, ("观测不足：窗口内制造的改写压力不到 %d 次 —— 没有改写就证明不了原子性"
+                       % WATCH_MIN_FLIPS)
+    return True, ("窗口 %.1fs（interval=%dms）内反复读三个 SVG、并持续制造改写压力：无 0 字节、"
+                  "无半截、无缺失；收尾时三个 SVG 均过 XML 解析"
+                  % (WATCH_READ_BUDGET, interval_ms))
+
+
 CHECKS = {
     "code_present": chk_code_present,
     "code_absent": chk_code_absent,
@@ -3797,6 +4264,11 @@ CHECKS = {
     # ── AC-29c：OWL 语义层互等（裁判 = ROBOT 1.9.11 / OWL API 4.5.29）──
     "robot_diff_identical": chk_robot_diff_identical,
     "robot_diff_detects_difference": chk_robot_diff_detects_difference,
+    # ── AC-35 `watch --emit` 现场监视（brief #455）：判四个文件事实 ──
+    "watch_emit_manifest": chk_watch_emit_manifest,
+    "watch_rewrites_on_change": chk_watch_rewrites_on_change,
+    "watch_zero_write": chk_watch_zero_write,
+    "watch_atomic_reads": chk_watch_atomic_reads,
 }
 
 
@@ -4264,7 +4736,8 @@ def probe_commands(binary):
     try:
         p = subprocess.run([binary, "--help"], capture_output=True, text=True, timeout=20)
         blob = (p.stdout or "") + (p.stderr or "")
-        for m in re.findall(r"\b(eval|validate|lint|query|diff|merge|export|render|tx|mcp|spec|init|import|owl)\b", blob):
+        for m in re.findall(r"\b(eval|validate|lint|query|diff|merge|export|render|tx|mcp|spec|init|"
+                            r"import|owl|watch)\b", blob):
             avail.add(m)
     except Exception:
         pass

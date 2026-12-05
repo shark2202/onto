@@ -616,9 +616,63 @@ else
   fails=$((fails+1))
 fi
 
+echo "== ㊶ AC-35 控制组：watch 替身按规格 emit（变了才写 / 原子 / manifest 对得上）⇒ 必须 PASS（brief #455）"
+outp="$(ONTO_BIN="${stub}" python3 "${acc}/check.py" --case AC-35 2>&1)"; rc=$?
+if grep -q "PASS=1" <<<"${outp}" && [ "${rc}" -eq 4 ] \
+   && grep -q "全部一字未变" <<<"${outp}" \
+   && grep -q "无 0 字节、无半截、无缺失" <<<"${outp}" \
+   && grep -q "与 manifest 一致" <<<"${outp}"; then
+  echo "  ok   5 步全 PASS=1（exit=${rc}；未变零写入 / 原子读 / manifest sha256 都对上了）"
+else
+  echo "  RED  AC-35 控制组不正确（exit=${rc}）"
+  sed -n '/AC-35 watch/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊶b AC-35 变红：模型未变也写（不是「写了同样内容」，是 mtime 真变）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_WATCH_WRITE_ALWAYS=1 python3 "${acc}/check.py" --case AC-35 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "mtime 变了" <<<"${outp}"; then
+  echo "  ok   未变也写 ⇒ FAIL=1 exit=1（detail 点名哪个文件 mtime 变了；「写了同样内容」也算违背）"
+else
+  echo "  RED  未变也写时未被抓红（exit=${rc}）"
+  sed -n '/AC-35 watch/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊶c AC-35 变红：非原子写（先截断再分两段写）⇒ 必须 FAIL（读者会看到 0 字节/半截）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_WATCH_NONATOMIC=1 python3 "${acc}/check.py" --case AC-35 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "读到半截" <<<"${outp}"; then
+  echo "  ok   非原子写 ⇒ FAIL=1 exit=1（detail 列违规种类；有改写压力才抓得到）"
+else
+  echo "  RED  非原子写时未被抓红（exit=${rc}）"
+  sed -n '/AC-35 watch/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊶d AC-35 变红：manifest 的 sha256 与文件实际不符 ⇒ 必须 FAIL（manifest 不是装饰）"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_WATCH_MANIFEST_SHA_BAD=1 python3 "${acc}/check.py" --case AC-35 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "≠ 文件实际" <<<"${outp}"; then
+  echo "  ok   manifest sha256 不对应 ⇒ FAIL=1 exit=1（detail 给出 manifest 值与文件实测值）"
+else
+  echo "  RED  manifest sha256 不对应时未被抓红（exit=${rc}）"
+  sed -n '/AC-35 watch/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
+echo "== ㊶e AC-35 变红：--emit 越界照收（ONTO-SEC-001 判据失效）⇒ 必须 FAIL"
+outp="$(ONTO_BIN="${stub}" ONTO_STUB_WATCH_SEC_ACCEPT=1 python3 "${acc}/check.py" --case AC-35 2>&1)"; rc=$?
+if grep -q "FAIL=1" <<<"${outp}" && [ "${rc}" -eq 1 ] && grep -q "ONTO-SEC-001" <<<"${outp}" \
+   && grep -q "竟然存在" <<<"${outp}"; then
+  echo "  ok   越界照收 ⇒ FAIL=1 exit=1（既报缺 ONTO-SEC-001，又报越界目标竟然被写了）"
+else
+  echo "  RED  越界照收时未被抓红（exit=${rc}）"
+  sed -n '/AC-35 watch/,/=> /p' <<<"${outp}" | sed 's/^/       /'
+  fails=$((fails+1))
+fi
+
 echo
 if [ "${fails}" -eq 0 ]; then
-  echo "SELFTEST OK（52 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + AC-18 stub 路径多一条诊断/产物字节不同/取值域不受规格约束 + P2 新判据在合规/不合规产物上分别绿/红 + AC-29c 缺裁判（jar/java 分开说）时记 NOT-RUN 不折算 PASS），NOT-RUN 不折算 PASS。"
+  echo "SELFTEST OK（57 组）: 判据会绿（控制组）也会红（突变 + 缺机读尾缀 + 有损往返 + 缺一类计数 + 非确定性渲染 + 产物带时间戳 + 行序倒置 + MCP 多一个/少一个工具 + 规格漂移时期望集跟着变 + SQL 注入/标识符截断 + AC-14 超限未声明/声明不全 + 约束谓词缺冲突标识/缺字段名/缺边界值 + 旧构建产物降级（真二进制 exit=3、不降级到 debug） + AC-30 两端分叉/多推理工具/格式面 CLI 或 MCP 少一个格式 + AC-18 stub 路径多一条诊断/产物字节不同/取值域不受规格约束 + AC-35 未变也写（mtime 变）/非原子写（读到半截）/manifest sha256 不对应/--emit 越界照收 + P2 新判据在合规/不合规产物上分别绿/红 + AC-29c 缺裁判（jar/java 分开说）时记 NOT-RUN 不折算 PASS），NOT-RUN 不折算 PASS。"
   exit 0
 fi
 echo "SELFTEST FAIL: ${fails} 项未达预期 —— 检查器不可信，不得上岗。"
