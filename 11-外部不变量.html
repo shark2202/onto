@@ -1,0 +1,298 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>外部不变量 · OWL 2 / OKF v0.3 / 第三方裁判</title>
+<style>
+  :root{
+    --bg:#0f1216; --panel:#161b22; --panel2:#1c222b; --line:#2a323d;
+    --fg:#dfe6ef; --dim:#93a1b1; --acc:#5cc8ff; --ok:#4ade80; --warn:#fbbf24; --bad:#f87171;
+    --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--fg);
+       font:15px/1.75 -apple-system,"PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif}
+  .wrap{max-width:1120px;margin:0 auto;padding:44px 26px 90px}
+  header{border-bottom:1px solid var(--line);padding-bottom:22px;margin-bottom:32px}
+  h1{font-size:26px;margin:0 0 8px}
+  h1 small{display:block;font-size:13px;font-weight:400;color:var(--dim);margin-top:8px}
+  h2{font-size:20px;margin:44px 0 14px;padding-left:11px;border-left:3px solid var(--acc)}
+  h3{font-size:16px;margin:24px 0 10px;color:var(--acc)}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:22px} li{margin:5px 0}
+  code{font-family:var(--mono);font-size:.9em;background:var(--panel2);padding:1px 5px;border-radius:4px;color:#a5e3ff}
+  pre{background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:14px 16px;overflow:auto;
+      font-family:var(--mono);font-size:12.5px;line-height:1.6;color:#cfe3f2}
+  table{width:100%;border-collapse:collapse;margin:14px 0;font-size:13.5px}
+  th,td{border:1px solid var(--line);padding:8px 10px;text-align:left;vertical-align:top}
+  th{background:var(--panel2);color:var(--dim);font-weight:600}
+  tbody tr:nth-child(even){background:rgba(255,255,255,.015)}
+  .tag{display:inline-block;font-family:var(--mono);font-size:11.5px;padding:1px 7px;border-radius:99px;
+       border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+  .t-ok{color:var(--ok);border-color:#1e4a2c;background:#102216}
+  .t-warn{color:var(--warn);border-color:#5c4711;background:#241c07}
+  .t-bad{color:var(--bad);border-color:#5c2020;background:#241010}
+  .dim{color:var(--dim)}
+  .note{border-left:3px solid var(--warn);background:#1d1a0c;padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0}
+  .rule{border-left:3px solid var(--bad);background:#1d1010;padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0}
+  .ok{border-left:3px solid var(--ok);background:#0d1a12;padding:12px 16px;border-radius:0 8px 8px 0;margin:14px 0}
+  .split{display:flex;gap:14px;flex-wrap:wrap;margin:16px 0}
+  .split > div{flex:1 1 280px;border:1px solid var(--line);border-radius:10px;padding:14px 16px;background:var(--panel)}
+  .split h3{margin:0 0 8px}
+  .k{font-family:var(--mono);font-size:12px;color:var(--dim)}
+  footer{margin-top:56px;padding-top:18px;border-top:1px solid var(--line);color:var(--dim);font-size:12.5px}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header>
+  <h1>外部不变量 · OWL 2 / OKF v0.3 / 第三方裁判
+    <small>内部不变量管「自洽」，外部不变量管「互操作」。外部规范必须由外部裁判验证，工具不能自证。</small>
+  </h1>
+  <p class="dim" style="margin:0">结论先行：<strong>OWL 2 spec 是 <code>onto</code> 的外部不变量，OKF v0.3 spec 是 <code>kn</code> 的外部不变量；但「外部不变量」是一个更大的类。</strong></p>
+</header>
+
+<div class="ok">
+  <strong>一句话定义：</strong>由外部标准/规范/第三方施加、工具必须始终满足、且必须由<strong>外部裁判</strong>验证的性质。
+  工具自己导出、自己导入，只能证明「自洽」，不能证明「兼容」。
+</div>
+
+<!-- ============ 一 ============ -->
+<h2 id="s1">一、内部不变量 vs 外部不变量</h2>
+
+<div class="split">
+  <div>
+    <h3>内部不变量</h3>
+    <p class="k">谁定义：工具自己<br>谁判定：工具自己的测试/校验器<br>回答：我们自己的模型是否自洽？</p>
+    <ul>
+      <li><code>kn</code> 的 I1–I9：type 非空、脚注 ↔ 证据、raw 只进不改。</li>
+      <li><code>onto</code> 的约束：基数、唯一、无环、枚举、时间区间。</li>
+      <li><code>09</code> 的三条跨轴公理：状态归属、参与者存在、事件影响。</li>
+    </ul>
+  </div>
+  <div>
+    <h3>外部不变量</h3>
+    <p class="k">谁定义：外部标准/规范<br>谁判定：外部裁判（第三方工具/黄金文件）<br>回答：别人能不能读懂、能不能互操作？</p>
+    <ul>
+      <li>OWL 2 / RDF 1.1 / JSON-LD 1.1 / SHACL。</li>
+      <li>W3C PROV-O / OWL-Time / ISO 8601。</li>
+      <li>OKF v0.3；MCP / JSON-RPC 2.0；SemVer。</li>
+    </ul>
+  </div>
+</div>
+
+<div class="note">
+  <strong>判定原则：</strong>外部不变量必须落到第三方工具、黄金文件或哈希上，不能写成「我觉得兼容」。
+  这也是 <code>04</code> §一.6 的原则——<strong>判据不得用正则解析结构化产物</strong>，要用真正的解析器当裁判。
+</div>
+
+<!-- ============ 二 ============ -->
+<h2 id="s2">二、OWL 2 spec：<code>onto</code> 的外部不变量</h2>
+
+<p>OWL 2 规范约束的是<strong>结构与序列化</strong>，不是推理。它回答的是「这份本体是不是合法的 OWL 2」，不是「这个本体是否蕴含某个结论」。</p>
+
+<table>
+  <thead><tr><th>外部规范</th><th>约束什么</th><th>谁裁判</th><th>对应文档</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>OWL 2 Structural Specification</td>
+      <td>类表达式、公理、声明、IRI、punning</td>
+      <td>OWL API <strong>4.5.29</strong>（ROBOT）</td>
+      <td><code>02 §19</code>、<code>AC-25</code>、<code>AC-29c</code></td>
+    </tr>
+    <tr>
+      <td>OWL 2 RDF Mapping</td>
+      <td>RDF/XML、Turtle、Functional 的映射</td>
+      <td><code>rdflib</code> 图同构、零警告</td>
+      <td><code>AC-29</code>、<code>AC-29b</code></td>
+    </tr>
+    <tr>
+      <td>OWL 2 Profiles</td>
+      <td>EL / QL / RL / DL / Full 的语法归属</td>
+      <td>规范语法规则（只判语法，不判蕴含）</td>
+      <td><code>AC-27</code></td>
+    </tr>
+    <tr>
+      <td>OWL 2 DL 结构约束</td>
+      <td>non-simple property、基数合法性、<code>DisjointClasses</code> 冲突、未声明 IRI</td>
+      <td><code>onto owl check</code> + 规范对照</td>
+      <td><code>AC-26</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="rule">
+  <strong>为什么必须由外部裁判：</strong><code>onto</code> 自己导出、自己导入，只能证明「自洽」。
+  判据必须是 <code>rdflib</code> 零警告 + 图同构，或 ROBOT（与 Protégé 5.5 同版本）<code>robot diff</code> ⇒
+  <code>Ontologies are identical</code>；<strong>不是</strong>「我们的 parser 能读回来」就算过。
+</div>
+
+<div class="note">
+  <strong>边界：</strong>OWL 2 只保证结构合规。DL 推理（分类、一致性、自动实例化）明确不承诺（<code>NG-01</code>）；
+  需要推理时导出 Functional Syntax 给 ELK / HermiT。
+</div>
+
+<!-- ============ 三 ============ -->
+<h2 id="s3">三、OKF v0.3 spec：<code>kn</code> 的外部不变量</h2>
+
+<p>OKF v0.3 约束的是<strong>知识库的形状</strong>：bundle 布局、frontmatter、信任分层、过期、认识论边、索引与日志。</p>
+
+<table>
+  <thead><tr><th>外部规范</th><th>约束什么</th><th>谁裁判</th><th>对应文档</th></tr></thead>
+  <tbody>
+    <tr>
+      <td>OKF v0.3 §5.3</td>
+      <td>信任分层：<code>verified[].at &gt;= generated.at</code></td>
+      <td>上游 <code>vault-lint --json</code> 逐字段对拍</td>
+      <td><code>kn/spec/01</code> §2、<code>kn/docs/parity.md</code></td>
+    </tr>
+    <tr>
+      <td>OKF v0.3 §5.5</td>
+      <td>过期：<code>stale_after</code>，解析不了即过期（fail-closed）</td>
+      <td>同上</td>
+      <td><code>kn/spec/03</code> I4</td>
+    </tr>
+    <tr>
+      <td>OKF v0.3 §4.1</td>
+      <td>五类认识论边：corroborates / complements / extends / contradicts / supersedes</td>
+      <td>同上</td>
+      <td><code>kn/spec/03</code></td>
+    </tr>
+    <tr>
+      <td>bundle 布局</td>
+      <td><code>raw/</code> / <code>wiki/</code> / <code>index.md</code> / <code>log.md</code></td>
+      <td>上游 golden 快照</td>
+      <td><code>kn/tests/parity.rs</code></td>
+    </tr>
+  </tbody>
+</table>
+
+<div class="note">
+  <strong>一个重要的限定：</strong>OKF v0.3 是 <strong>pre-1.0</strong>。所以 <code>kn</code> 实际的对等基线不是「spec 文本」，
+  而是 <strong>上游 <code>GoogleCloudPlatform/knowledge-compiler</code> v1.3.2（commit <code>8d6e9e0</code>）的行为 + OKF v0.3 spec</strong>。
+  这也是为什么 <code>kn</code> 要做 <code>tests/parity.rs</code> 的逐字段对拍，而不是只读 spec：spec 会漂移，实现是更硬的锚点。
+</div>
+
+<!-- ============ 四 ============ -->
+<h2 id="s4">四、还有哪些外部不变量</h2>
+
+<table>
+  <thead><tr><th>领域</th><th>外部规范</th><th>裁判</th><th>归属</th></tr></thead>
+  <tbody>
+    <tr><td>RDF</td><td>RDF 1.1 / Turtle / N-Triples</td><td><code>rdflib</code></td><td><code>onto</code></td></tr>
+    <tr><td>JSON-LD</td><td>JSON-LD 1.1</td><td>真正的 JSON-LD processor 做 expansion</td><td><code>onto</code> <code>AC-22</code></td></tr>
+    <tr><td>SHACL</td><td>SHACL Core</td><td>SHACL 校验器</td><td><code>onto</code></td></tr>
+    <tr><td>溯源</td><td>W3C PROV-O</td><td>RDF 解析 + 形状检查</td><td><code>onto</code> <code>AC-24</code></td></tr>
+    <tr><td>时间</td><td>OWL-Time / ISO 8601</td><td>解析器</td><td><code>onto</code></td></tr>
+    <tr><td>SQL</td><td>SQL-92 子集</td><td>目标数据库建表</td><td><code>onto</code> <code>AC-08</code></td></tr>
+    <tr><td>Markdown 知识</td><td>OKF v0.3</td><td>上游 <code>vault-lint</code> 对拍</td><td><code>kn</code></td></tr>
+    <tr><td>Agent 协议</td><td>MCP / JSON-RPC 2.0 / stdio</td><td>MCP 客户端</td><td><code>10</code></td></tr>
+    <tr><td>Skill 打包</td><td>SemVer / JSON Schema</td><td>schema 校验器</td><td><code>10</code></td></tr>
+  </tbody>
+</table>
+
+<p class="dim">过程轴（<code>09</code>）如果未来要导出标准格式，还会引入 BPMN 2.0 / PSL / OWL-S 的取舍；目前只承诺导出 <strong>PROV-O 证据 + OWL-Time</strong>，不承诺过程语义到 OWL 的完整映射。</p>
+
+<!-- ============ 五 ============ -->
+<h2 id="s5">五、为什么这个区分重要</h2>
+
+<ol>
+  <li><strong>防止「自证正确」。</strong>内部测试只能证明「我们的 parser 能读我们的输出」；外部裁判才能证明「别人也能读」。</li>
+  <li><strong>判据可执行。</strong>外部不变量必须落到第三方工具、黄金文件、哈希上，而不是「我觉得兼容」。</li>
+  <li><strong>版本化。</strong>外部规范会变；要钉版本、写迁移、声明有损。<code>onto</code> 的 <code>model_format</code> 与 <code>kn</code> 的 <code>supported_okf_version</code> 就是为此。</li>
+  <li><strong>边界清晰。</strong>外部不变量只保证<strong>格式/结构/互操作</strong>合规，<strong>不保证业务真值</strong>。OWL 2 合规不等于业务正确；OKF v0.3 合规不等于知识可信。</li>
+</ol>
+
+<div class="ok">
+  <strong>判据的分工：</strong>内部不变量由工具自己的测试守；外部不变量由<strong>第三方裁判 + 黄金文件 + 哈希</strong>守。
+  两者都过，才谈得上「可交付」。
+</div>
+
+<!-- ============ 六 ============ -->
+<h2 id="s6">六、不变量 = 判决，不是文档</h2>
+
+<p>不变量不是写在文档里就算数；它必须能被<strong>判决</strong>，并且落实成<strong>验收基准</strong>。四层不能混：</p>
+
+<table>
+  <thead><tr><th>层</th><th>是什么</th><th>例子</th></tr></thead>
+  <tbody>
+    <tr><td><strong>不变量</strong></td><td>必须始终成立的命题</td><td><code>verified[].at &gt;= generated.at</code></td></tr>
+    <tr><td><strong>验收基准（AC）</strong></td><td>判定该命题成立/不成立的程序</td><td>给定重生成笔记，跑 <code>lint --json</code>，看 <code>trust_tier_counts</code></td></tr>
+    <tr><td><strong>判决</strong></td><td>在具体产物/版本上执行 AC 的结果</td><td>PASS / FAIL / NOT-RUN</td></tr>
+    <tr><td><strong>证据</strong></td><td>判决书：命令、退出码、输出、哈希</td><td><code>lint</code> 输出 + 快照哈希</td></tr>
+  </tbody>
+</table>
+
+<div class="ok">
+  <strong>更准确的说法：</strong>不变量是「法条」，AC 是「裁判规则」，执行是「判决」，证据是「判决书」。
+  不变量本身不是判决；判决是「这条不变量在当前版本上是否成立」。
+</div>
+
+<h3>6.1 「不能随便修改」= 变更受控</h3>
+<ol>
+  <li><strong>升版本</strong>：<code>model_format</code> / <code>skill_format</code> / OKF 版本 / MCP 工具集合。</li>
+  <li><strong>影响分析</strong>：哪些 AC、测试、下游依赖会受影响。</li>
+  <li><strong>迁移/兼容</strong>：旧版本继续可读，或有损声明；不能静默破坏。</li>
+  <li><strong>重新验收</strong>：新增/修改 AC，旧 AC 不删；缺用例记 <code>NOT-RUN</code>，不得折算 PASS。</li>
+</ol>
+<p class="dim">「不能随便改」的真实含义：改实现可以随手；改不变量必须留痕、可追溯、可回滚。</p>
+
+<h3>6.2 每条不变量都要落到「四件套」</h3>
+<table>
+  <thead><tr><th>组件</th><th>问题</th><th>没有会怎样</th></tr></thead>
+  <tbody>
+    <tr><td>命题</td><td>什么必须成立？</td><td>只是口号</td></tr>
+    <tr><td>AC</td><td>怎么判？给定 / 当 / 则</td><td>无法执行</td></tr>
+    <tr><td>裁判</td><td>谁来判？独立检查器 / 第三方 / 黄金文件</td><td>自评，不可信</td></tr>
+    <tr><td>证据</td><td>判据是什么？命令输出 / 哈希 / 报告</td><td>无法复核</td></tr>
+  </tbody>
+</table>
+
+<h3>6.3 两个具体例子</h3>
+<pre>例 1：kn 的 I3（信任绑定内容版本）
+不变量：verified[].at >= generated.at，否则旧验收失效
+  → 需求：FR-06
+  → AC：重生成笔记后，lint 输出 stale_verification_notes 非空、trust 回落
+  → 裁判：kn lint --json + 上游 vault-lint 对拍
+  → 证据：trust_tier_counts、stale_verification_notes、退出码
+  → 变更：OKF 版本升级 + 迁移 + 重新对拍
+
+例 2：onto 的 OWL 2 L1 往返
+不变量：读 → 写 → 再读，公理与 IRI 集合一致
+  → AC-29b（L1）
+  → 裁判：rdflib 零警告 + 图同构
+  → 证据：isomorphic=true、公理集合、IRI 集合
+  → 变更：model_format 升级 + 迁移 + 重新验收</pre>
+
+<div class="rule">
+  <strong>注意：</strong>例 2 的裁判<strong>不是</strong> <code>onto</code> 自己——自己导出、自己导入只证明自洽。
+  外部不变量必须由外部裁判判。
+</div>
+
+<h3>6.4 五个反模式</h3>
+<ol>
+  <li><strong>不变量只写在文档里，没有 AC</strong> → 是愿望，不是不变量。</li>
+  <li><strong>AC 由实现者自评</strong> → 不是判决，是自证。</li>
+  <li><strong>AC 用正则解析结构化产物</strong> → 判据不可信（<code>04</code> §一.6 的教训）。</li>
+  <li><strong>改实现顺手改 AC</strong> → 把不变量降级成「当前实现的行为描述」。</li>
+  <li><strong>缺用例的 AC 记 PASS</strong> → 假绿；必须让 <code>NOT-RUN</code> 现身（<code>README</code> 里 AC-18/22～32 的教训）。</li>
+</ol>
+
+<!-- ============ 七 ============ -->
+<h2 id="s7">七、一句话</h2>
+
+<p><strong>是：不变量是「不能随便改、必须被判决、必须落成验收基准」的东西。</strong>
+但更完整的说法是：<strong>不变量 = 命题；验收基准 = 判决程序；独立裁判 = 判决者；证据 = 判决书。</strong>
+没有 AC 的不变量是口号；没有独立裁判的 AC 是自评；没有证据的判决是猜测。三者都到位，不变量才真正「存在」。</p>
+
+<footer>
+  参考：<code>onto/02-设计.md</code> §19 · <code>onto/04-验收与测试.md</code> AC-25/26/27/29/29b/29c ·
+  <code>kn/spec/01-product.md</code> §2 · <code>kn/docs/parity.md</code> · <code>10-agent-surface.md</code>。
+  <br>本页为离线单文件，无外部请求、无脚本。
+</footer>
+
+</div>
+</body>
+</html>
