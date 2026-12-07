@@ -16,7 +16,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "onto-cli"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "onto-core",
  "onto-export",
@@ -28,7 +28,7 @@ dependencies = [
 
 [[package]]
 name = "onto-core"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -36,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "onto-export"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "onto-core",
  "serde_json",
@@ -44,7 +44,7 @@ dependencies = [
 
 [[package]]
 name = "onto-lang"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "onto-core",
  "serde",
@@ -53,7 +53,7 @@ dependencies = [
 
 [[package]]
 name = "onto-mcp"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "onto-core",
  "onto-export",
@@ -65,7 +65,7 @@ dependencies = [
 
 [[package]]
 name = "onto-owl"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "onto-core",
  "serde",
@@ -74,7 +74,7 @@ dependencies = [
 
 [[package]]
 name = "onto-render"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "onto-core",
  "onto-lang",

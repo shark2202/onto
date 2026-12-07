@@ -52,10 +52,12 @@ Markdown 和 HTML 适合人读、评审和归档，不适合作为系统记录�
 | [03-接口与命令.md](03-接口与命令.md) | CLI 命令、退出码、JSON 输出、诊断码、MCP 工具、DSL 速览 |
 | [04-验收与测试.md](04-验收与测试.md) | 验收用例、黄金文件、属性测试、对抗测试、性能与安全测试 |
 | [05-追踪矩阵与路线图.md](05-追踪矩阵与路线图.md) | 需求到设计到测试的追踪矩阵、阶段路线图、开放问题与风险 |
+| [09-静态与过程本体建模.md](09-静态与过程本体建模.md) | 静态结构（本体论）与动态行为（过程本体论）的建模对象、校验、存储与视图；M/MAC 需求与判据 |
+| [10-agent-surface.md](10-agent-surface.md) | MCP / CLI / Skill 三个 agent 出口：同源 registry、只读分发、agent 自主存储；A/SK 需求与判据 |
 
 ## 六、阅读顺序
 
-先读 `01-需求.md` 确认“做什么”和“不做什么”，再读 `02-设计.md` 看结构如何支撑需求，然后用 `03` 核对接口，最后用 `04` 和 `05` 检查每条需求是否有可执行的验收证据。
+先读 `01-需求.md` 确认“做什么”和“不做什么”，再读 `02-设计.md` 看结构如何支撑需求，然后用 `03` 核对接口，最后用 `04` 和 `05` 检查每条需求是否有可执行的验收证据。需要建模业务行为（状态机、流程、轨迹）时读 `09`；它是 L3 语义层的建模规格，不是实现。要让 agent 通过 MCP/CLI 取用工具与 skill 时读 `10`。
 
 ## 七、与 ERKE 的关系
 
@@ -120,7 +122,7 @@ curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install
 
 # 换安装目录 / 钉版本：
 curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install.sh \
-  | sh -s -- --prefix "$HOME/bin" --version v0.1.0
+  | sh -s -- --prefix "$HOME/bin" --version v0.1.2
 ```
 
 发布矩阵：`aarch64-apple-darwin`、`x86_64-apple-darwin`、`x86_64-unknown-linux-gnu`。其它平台脚本会**明说「该平台暂无预编译产物」**（不去猜一个不存在的资源名）；请走 10.2 / 10.3。
@@ -136,7 +138,7 @@ curl -fsSL https://raw.githubusercontent.com/shark2202/onto/main/scripts/install
 
 ```bash
 bash scripts/package.sh --no-build --verify-twice          # 出 target/dist/onto-<ver>-<target>/
-bash scripts/install.sh --from-dist target/dist/onto-0.1.0-$(rustc -vV | awk '/^host:/{print $2}') \
+bash scripts/install.sh --from-dist target/dist/onto-0.1.2-$(rustc -vV | awk '/^host:/{print $2}') \
      --prefix /tmp/onto-try
 ```
 
@@ -147,7 +149,7 @@ bash scripts/install.sh --from-dist target/dist/onto-0.1.0-$(rustc -vV | awk '/^
 ```bash
 cargo install --path crates/onto-cli --locked    # onto
 cargo install --path crates/onto-mcp --locked    # onto-mcp（两者都落 ~/.cargo/bin，同一目录）
-onto --version                                   # onto 0.1.0 (model_format 0.1)
+onto --version                                   # onto 0.1.2 (model_format 0.1)
 ```
 
 ### 10.3 从源码构建（无网络）
@@ -155,7 +157,7 @@ onto --version                                   # onto 0.1.0 (model_format 0.1)
 ```bash
 cargo build --release --locked --offline -p onto-cli --bin onto
 cargo build --release --locked --offline -p onto-mcp --bin onto-mcp
-./target/release/onto --version        # onto 0.1.0 (model_format 0.1)
+./target/release/onto --version        # onto 0.1.2 (model_format 0.1)
 ```
 
 - `--offline` 是默认要求：依赖只用 `Cargo.lock` 已锁定的版本，构建期不访问网络（AC-13 的断网构建面）。首次在没有本地 registry 缓存的机器上构建才需要去掉 `--offline`。
