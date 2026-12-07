@@ -159,6 +159,9 @@ jobs:
       - name: 创建（或补传）Release
         env:
           GH_TOKEN: ${{ github.token }}
+          # 本 job 不 checkout（只下载产物）；没有 git 仓库时 gh 无法推断 repo，
+          # 会报 "failed to run git: not a git repository"。显式给 GH_REPO。
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           tag="$RELEASE_TAG"
