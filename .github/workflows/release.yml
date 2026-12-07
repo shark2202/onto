@@ -18,12 +18,24 @@ name: release
 on:
   push:
     tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要验证的 tag（必须与 Cargo.toml version 一致）'
+        required: true
+        default: 'v0.1.2'
+      publish:
+        description: '是否创建/更新 Release（测试时保持 false）'
+        type: boolean
+        default: false
 
 permissions:
   contents: write
 
 env:
   CARGO_TERM_COLOR: always
+  # push 时用 tag 名；workflow_dispatch 时用输入（便于在不发版的情况下验证整条流水线）
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
 
 jobs:
   package:
@@ -48,6 +60,8 @@ jobs:
             target: x86_64-unknown-linux-gnu
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       # tag 与 Cargo.toml 的版本必须一致。不然打出来的包名（onto-<ver>-<target>）与 tag 对不上，
       # install.sh 会去下载一个不存在的资源名 —— 这种错在发布后才发现，所以提前硬拦。
@@ -58,9 +72,9 @@ jobs:
                      sec == "[workspace.package]" && $1 == "version" { gsub(/"/, "", $3); print $3; exit }' Cargo.toml)
           [ -n "$ver" ] || { echo "::error::Cargo.toml 里读不到 [workspace.package] version"; exit 1; }
           echo "VER=$ver" >> "$GITHUB_ENV"
-          [ "v$ver" = "${GITHUB_REF_NAME}" ] \
-            || { echo "::error::tag ${GITHUB_REF_NAME} 与 Cargo.toml version $ver 不一致"; exit 1; }
-          echo "tag ${GITHUB_REF_NAME} == Cargo.toml version $ver"
+          [ "v$ver" = "$RELEASE_TAG" ] \
+            || { echo "::error::tag $RELEASE_TAG 与 Cargo.toml version $ver 不一致"; exit 1; }
+          echo "tag $RELEASE_TAG == Cargo.toml version $ver"
 
       - name: 工具链（host 上零操作，交叉时补 target）
         run: |
@@ -125,6 +139,8 @@ jobs:
   release:
     name: 挂到 Release
     needs: package
+    # 手工触发（workflow_dispatch）默认只验证构建，不碰 Release；publish=true 才发
+    if: github.event_name == 'push' || inputs.publish
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/download-artifact@v4
@@ -145,7 +161,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${GITHUB_REF_NAME}"
+          tag="$RELEASE_TAG"
           cat > "$RUNNER_TEMP/notes.md" <<'EOF'
           预编译二进制（无需 Rust 工具链）。
 
