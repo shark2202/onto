@@ -35,9 +35,14 @@ jobs:
         include:
           # macOS arm64 / macOS x86_64 / Linux x86_64 —— install.sh 的发布矩阵与这三行必须一致
           # （detect_target() 只认这三个三元组；不一致时脚本会明说「该平台暂无预编译产物」而不是 404）
-          - os: macos-14
+          #
+          # macOS 14/13 镜像已退役（2026-12 实测 macos-14 报
+          # "configuration 'macos-14-arm64-us-default' is not supported"）。
+          # macos-latest 当前是 macOS 26 arm64；x86_64 在同一个 arm64 机器上交叉，
+          # clang 自带双架构 SDK，不需要额外的 linker。
+          - os: macos-latest
             target: aarch64-apple-darwin
-          - os: macos-14          # arm64 机器上交叉出 x86_64（clang 自带双架构 SDK，无需额外 linker）
+          - os: macos-latest
             target: x86_64-apple-darwin
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
