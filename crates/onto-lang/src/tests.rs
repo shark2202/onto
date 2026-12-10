@@ -1063,26 +1063,29 @@ assert A2: Station.code = "ST-001"
 }
 
 // ---------------------------------------------------------------------------
-// W2e（裁决8 / 裁决10）：LINT-008 级别按码表 + require/unique 的 params 是裸字段名
+// W2e（裁决8 / 裁决10）：降级有损级别按码表（009 info）+ require/unique 的 params 是裸字段名
 // ---------------------------------------------------------------------------
 
-// 用例 16（裁决8 / 02 §14.1 / 03 §4）：LINT-008 的级别必须**按码表**，一码一级别。
+// 用例 16（裁决8 / 02 §14.1 / 03 §4）：降级有损的级别必须**按码表**，一码一级别。
 //
-// 判据不是「本模块觉得 warning 更合适」，而是 onto_core 的静态码表：本常量必须等于
-// `registry::lookup(LINT_008).default_severity`。这样将来码表改了而 lowering 没跟上，
-// 这条会红；lowering 想自定 info 也会红。
+// 判据不是「本模块觉得该多少」，而是 onto_core 的静态码表：本常量必须等于
+// `registry::lookup(LOSS_CODE).default_severity`。码表改了而 lowering 没跟上会红；
+// lowering 想绕过码表自定级别也会红。
+//
+// 码从 008 换到 009（v0.1.3）：008 是「导出不兼容」的 warning，而 Q-12 的降级损失
+// 应为 info。同码无法承两个级别，故按 Q-14 的升级触发条件（CI 严格门禁）单开 info 码。
 #[test]
 fn loss_severity_matches_the_code_registry() {
     let entry = onto_core::diagnostics::lookup(LOSS_CODE)
         .unwrap_or_else(|| panic!("{LOSS_CODE} 必须在码表里（03 §4 / 02 §14.1）"));
     assert_eq!(
         LOSS_SEVERITY, entry.default_severity,
-        "LINT-008 的级别必须与码表一致（一码一级别，不许自定 info）"
+        "{LOSS_CODE} 的级别必须与码表一致（一码一级别）"
     );
     assert_eq!(
         LOSS_SEVERITY,
-        onto_core::api::Severity::Warning,
-        "03 §4 码表把 ONTO-LINT-008 定为 warning"
+        onto_core::api::Severity::Info,
+        "03 §4 码表把 ONTO-LINT-009 定为 info（008 仍是导出不兼容的 warning）"
     );
 
     // 全部有损诊断必须是同一个级别：不许某一项偷偷自定 info（裁决8 的实际症状）。

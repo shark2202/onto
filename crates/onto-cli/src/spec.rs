@@ -134,9 +134,9 @@ mod tests {
     fn spec_covers_every_registered_code_and_all_18_families() {
         let data = data();
         let table = data["codes"]["table"].as_array().unwrap();
-        // 03 §4 全表：25 条，且每条都必须是 registry 的同一份（不手抄）
+        // 03 §4 全表：26 条（v0.1.3 起新增 ONTO-LINT-009），每条都是 registry 的同一份（不手抄）
         assert_eq!(table.len(), diagnostics::table().len());
-        assert_eq!(table.len(), 25, "03 §4 码表有 25 条");
+        assert_eq!(table.len(), 26, "03 §4 码表有 26 条");
         assert_eq!(data["codes"]["families"].as_array().unwrap().len(), 18);
         for entry in diagnostics::table() {
             assert!(

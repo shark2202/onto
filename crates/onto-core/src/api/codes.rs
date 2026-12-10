@@ -34,6 +34,11 @@ pub const LINT_006: &str = "ONTO-LINT-006";
 pub const LINT_007: &str = "ONTO-LINT-007";
 /// 导出不兼容：目标格式无法表达该结构。
 pub const LINT_008: &str = "ONTO-LINT-008";
+/// DSL→内核降级有损（Q-12 各条）：info 级，不阻塞 `--strict`。
+///
+/// 与 008 分开是因为「一码一级别」：008 是 warning（02 §9），而 Q-14 记录降级损失
+/// 应当只是 info。同码无法承载两个级别，故按 Q-14 的升级触发条件单开此码。
+pub const LINT_009: &str = "ONTO-LINT-009";
 /// 合并或语义冲突未解决。
 pub const CONFLICT_001: &str = "ONTO-CONFLICT-001";
 /// 查询语法错误或执行失败。
