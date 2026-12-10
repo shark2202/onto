@@ -620,7 +620,7 @@ fn default_display_level_is_error_and_does_not_change_exit_codes() {
     let root = temp_root("level");
     copy_fixture(&root, "valid/pv.onto", "model.onto");
 
-    // 默认：v1 的 LINT-008 是 info（05 Q-14），默认不显示；退出码仍是 0
+    // 默认：v1 的降级有损是 LINT-009 info（05 Q-14），默认不显示；退出码仍是 0
     let (code, stdout, _) = run(&root, &["lint", "--json", "model.onto"]);
     assert_eq!(code, 0);
     assert!(
@@ -631,7 +631,7 @@ fn default_display_level_is_error_and_does_not_change_exit_codes() {
     // 人读输出同样不显示 info
     let (code, human, _) = run(&root, &["lint", "model.onto"]);
     assert_eq!(code, 0);
-    assert!(!human.contains("ONTO-LINT-008"), "人读输出默认也不显示 info：{human}");
+    assert!(!human.contains("ONTO-LINT-009"), "人读输出默认也不显示 info：{human}");
 
     // --level info 才显示（数量 >0 才算真的过滤掉了东西）
     let (code, stdout, _) = run(&root, &["lint", "--json", "--level", "info", "model.onto"]);
@@ -3090,5 +3090,65 @@ fn init_failure_leaves_no_partial_project() {
     }
     perms.set_mode(0o755);
     fs::set_permissions(&target, perms).unwrap();
+    let _ = fs::remove_dir_all(&root);
+}
+
+// ---------------------------------------------------------------------------
+// `--strict` 与降级有损（B1 回归）：@key 等有损项是 info，不得把严格门禁判红
+// ---------------------------------------------------------------------------
+
+#[test]
+fn strict_passes_when_only_lowering_losses_exist() {
+    let root = temp_root("strict-losses");
+    // 最小模型：只用到 v1 会降级的写法（@key → unique），没有任何 error。
+    fs::write(
+        root.join("model.onto"),
+        "namespace demo\n\ntype 电站 {\n  编号: string! @key\n  名称: string!\n}\n",
+    )
+    .unwrap();
+
+    // 不加 --strict：0 error，退出码 0
+    let (code, stdout, _) = run(&root, &["lint", "--json", "--level", "info", "model.onto"]);
+    assert_eq!(code, 0, "无 error 时必须 0：{stdout}");
+    let codes = codes_of(&envelope(&stdout));
+    assert!(
+        codes.iter().any(|c| c == "ONTO-LINT-009"),
+        "降级有损必须报 009 而不得静默：{codes:?}"
+    );
+    assert!(
+        !codes.iter().any(|c| c == "ONTO-LINT-008"),
+        "009 与 008 必须分开：{codes:?}"
+    );
+
+    // 加 --strict：info 不升级，仍然 0 —— 这是 B1 的回归点
+    let (code, stdout, _) = run(&root, &["lint", "--json", "--strict", "model.onto"]);
+    assert_eq!(
+        code, 0,
+        "--strict 不得把 info 级降级有损升级为失败（Q-14）：{stdout}"
+    );
+
+    // 同一份模型在 validate --strict 下同样必须通过
+    let (code, stdout, _) = run(&root, &["validate", "--json", "--strict", "model.onto"]);
+    assert_eq!(code, 0, "validate --strict 同样不得被 info 判红：{stdout}");
+
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn chinese_label_property_satisfies_lint_002() {
+    let root = temp_root("zh-label");
+    // 中文项目用「名称」作为可读标签，不应被判「没有任何人类可读标签属性」
+    fs::write(
+        root.join("model.onto"),
+        "namespace demo\n\ntype 电站 {\n  编号: string! @key\n  名称: string!\n}\n",
+    )
+    .unwrap();
+    let (code, stdout, _) = run(&root, &["lint", "--json", "--level", "info", "model.onto"]);
+    assert_eq!(code, 0, "{stdout}");
+    let codes = codes_of(&envelope(&stdout));
+    assert!(
+        !codes.iter().any(|c| c == "ONTO-LINT-002"),
+        "中文「名称」应被认作标签属性：{codes:?}"
+    );
     let _ = fs::remove_dir_all(&root);
 }

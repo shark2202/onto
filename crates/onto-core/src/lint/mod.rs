@@ -136,7 +136,10 @@ pub const CROSS_FAMILY_CODES: [&str; 5] = [
 /// **写不出** `TypeDef.label`。若按 `label.is_none()` 判，任何 `.onto` 文件都命中，
 /// 规则退化成噪声。AC-16 的正例样本 `tests/fixtures/lint/clean.onto` 自述的判据是
 /// 「类型都带人类可读的 `name` 字段」，因此这里以**属性名**为准。
-pub const LABEL_PROPERTY_NAMES: [&str; 3] = ["name", "label", "title"];
+/// 中英文并列：本体的字段名是资产的一部分，中文项目用「名称」不是缺陷。
+/// 只认英文会让每个中文类型各报一条 002（实测 28/28），把 info 变成噪声。
+pub const LABEL_PROPERTY_NAMES: [&str; 7] =
+    ["name", "label", "title", "名称", "标题", "名字", "简称"];
 
 /// 02 §9 表里的默认级别（规则与级别一一对应，`--strict` 由调用方升级）。
 ///
@@ -154,6 +157,7 @@ pub fn default_severity(code: &str) -> Option<Severity> {
         codes::LINT_006 => Some(Severity::Info),
         codes::LINT_007 => Some(Severity::Info),
         codes::LINT_008 => Some(Severity::Warning),
+        codes::LINT_009 => Some(Severity::Info),
         _ => None,
     }
 }

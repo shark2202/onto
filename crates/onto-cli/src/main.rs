@@ -520,6 +520,15 @@ fn cmd_export(args: &Args, out: &Out, sb: &Sandbox, adapter: Adapter) -> i32 {
         },
     };
 
+    // 导出路径上，「降级有损」语义变成「目标格式无法表达」——回到 ONTO-LINT-008 warning
+    // （009 是 lint 口径的 info，不该在导出时仍是 info）。
+    for diagnostic in &mut diagnostics {
+        if diagnostic.code == onto_core::api::codes::LINT_009 {
+            diagnostic.code = onto_core::api::codes::LINT_008.to_owned();
+            diagnostic.severity = onto_core::api::Severity::Warning;
+        }
+    }
+
     // 有 error 就不导出：把带 error 的模型导出去，等于把已知的信息丢失固化进产物（R3）。
     if diagnostics.iter().any(Diagnostic::is_error) {
         return finish(out, None, diagnostics);

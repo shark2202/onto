@@ -28,6 +28,7 @@ const EXPECTED_CODES: &[&str] = &[
     "ONTO-LINT-006",
     "ONTO-LINT-007",
     "ONTO-LINT-008",
+    "ONTO-LINT-009",
     "ONTO-CONFLICT-001",
     "ONTO-QUERY-001",
     "ONTO-EXPORT-001",
@@ -123,7 +124,7 @@ fn code_table_covers_doc_section_4() {
         extra.is_empty(),
         "码表里有 03 §4 之外的码（要么补文档，要么删掉）：{extra:?}"
     );
-    assert_eq!(actual.len(), 25, "码表条目数应与 03 §4 的 25 条一致");
+    assert_eq!(actual.len(), 26, "码表条目数应与 03 §4 的 26 条一致");
 
     // 默认级别抽样对照 03 §4（lint 三类级别是唯一非 error 的码）。
     let warnings = by_severity(Severity::Warning)
@@ -145,7 +146,13 @@ fn code_table_covers_doc_section_4() {
         .collect::<Vec<_>>();
     assert_eq!(
         infos,
-        vec!["ONTO-LINT-002", "ONTO-LINT-006", "ONTO-LINT-007"],
+        // 009（降级有损）自 v0.1.3 起为 info：Q-14 的升级触发条件（CI 严格门禁）已出现
+        vec![
+            "ONTO-LINT-002",
+            "ONTO-LINT-006",
+            "ONTO-LINT-007",
+            "ONTO-LINT-009",
+        ],
         "info 级码集合与 03 §4 不一致"
     );
     assert_eq!(

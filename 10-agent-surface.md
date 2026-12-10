@@ -4,7 +4,7 @@
 >
 > 本文只定义接口与契约，不展开实现。
 >
-> 状态：设计稿 v0.1（2026-12-06）。`onto` 已有 MCP 12 工具；`kn` 的 MCP 与两边的 skill registry 尚未实现。
+> 状态：`onto` 已有 MCP 12 工具；`kn` 侧已实现 MCP（8 工具）与 skill registry（5 个内嵌 skill，`kn skill list/get/read`）。两边 skill registry 均为只读分发。
 
 ---
 
@@ -15,7 +15,7 @@
 | 工具 | MCP | Skill | 面向 agent 的方式 |
 | :--- | :--- | :--- | :--- |
 | `onto` | ✅ 12 工具（5 核心 + 7 OWL） | ❌ | CLI + MCP + JSON 信封 + `onto spec --json` |
-| `kn` | ❌ | ❌ | CLI + `--json` + 退出码 + C1–C6 文档契约 |
+| `kn` | ✅ 8 工具 | ✅ 5 skill | CLI + `--json` + 退出码 + C1–C6 文档契约 |
 
 问题：
 

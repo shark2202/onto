@@ -73,14 +73,14 @@ pub use to_schema::{params_of, to_properties, to_schema};
 pub const DEFAULT_NAMESPACE: &str = "onto";
 
 /// 有损降级诊断复用的码（03 §4 `ONTO-LINT-008`：目标格式无法表达该结构）。
-pub const LOSS_CODE: &str = codes::LINT_008;
+pub const LOSS_CODE: &str = codes::LINT_009;
 
 /// 有损降级诊断的级别。
 ///
 /// 必须等于 `onto_core::diagnostics::registry` 里 `ONTO-LINT-008` 的
 /// `default_severity`（裁决 8：一码一级别，不许自定 info）；用例
 /// `loss_severity_matches_the_code_registry` 用码表反向钉住本常量。
-pub const LOSS_SEVERITY: Severity = Severity::Warning;
+pub const LOSS_SEVERITY: Severity = Severity::Info;
 
 /// 05 Q-12 登记的已知有损项，逐项一条。
 ///

@@ -264,6 +264,14 @@ const TABLE: &[DiagnosticCode] = &[
         acs: &[AC15, AC16],
     },
     DiagnosticCode {
+        code: codes::LINT_009,
+        family: Family::Lint,
+        default_severity: Severity::Info,
+        meaning: "DSL→内核降级有损（Q-12 各条）",
+        trigger: "v1 内核表达不了的构造被降级（如 @key → unique、enum 压扁）；每文件若干条",
+        acs: &[AC15, AC16],
+    },
+    DiagnosticCode {
         code: codes::MCP_001,
         family: Family::Mcp,
         default_severity: Severity::Error,
