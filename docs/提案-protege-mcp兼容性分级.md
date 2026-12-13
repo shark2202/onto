@@ -270,3 +270,50 @@ project policy（v1/v2/v3）
 1. **不再是单二进制**（若选 §10.1-A）；分发与 CI 要做两产物验证。
 2. **依赖面变大**：SSSOM/OTTR/ROBOT/RDFC-1.0 各自有规范版本与兼容矩阵，需与 `code table` 同级治理。
 3. **`validate` 语义二选一**（§8.4）：选 a 则 33 条 AC 重写；选 b 则 OWL 文件里的约束对外部工具不可见。
+
+## 十一、决策记录：推理面选 B（Rust 实现 EL/RL 子集）
+
+**决定**：W6 不嵌入外部推理机（不选 A），改为**用 Rust 实现 EL++ / RL 子集推理**。
+**已知代价（接受）**：SROIQ 不可达 → 5 个推理相关工具的语义**不完备**。
+
+### 11.1 支持面与拒绝面（必须机检，不能靠文档）
+
+| 项 | 支持 | 必须**拒绝**（不是猜） |
+| :--- | :--- | :--- |
+| 档位 | `EL++`（⊥、⊓、∃、⊤、命名类、传递性、域/值限制的子集）、`RL`（datalog 可表达片段）、`RDFS` | 不在所选档位的公理 |
+| 查询 | 类包含（subsumption）、实例分类（instance checking）、不一致检测（档位内） | `cardinality >= n`、`disjoint union`、`inverse` 参与的分类、`negation` 参与的分类 |
+| 判定 | 档位内给出 **complete** 结论 | 档位外必须返回 `unsupported_axioms` 列表 + `completeness: "subset"`，**不得给近似结论** |
+
+### 11.2 契约变更（必须同步进 03 与 AC）
+
+每个推理类工具的输出必须新增两个字段（缺一即视为违约）：
+
+```
+reasoner_profile: "EL++" | "RL" | "RDFS"      // 这次判定实际用的档位
+completeness:     "complete" | "subset"       // subset ⇒ 必须同时给 unsupported_axioms[]
+unsupported_axioms: [<axiom 摘要>]            // completeness=subset 时非空
+```
+
+**三态网关因此需要第四种信号**：`status = pass | fail | error`，外加 `completeness` 维度。
+不要把它塞进 status —— 会把"不完备但没发现问题"伪装成 `pass`（这正是 B1 同一族的假绿）。
+
+### 11.3 W6 的实施与判据
+
+| 步 | 内容 | 判据 |
+| :--- | :--- | :--- |
+| 1 | 档位检测器：解析出的公理集合能否归入 EL++/RL/RDFS | 对 HermiT 测试集给出与 OWL API profile checker 一致的档位判定 |
+| 2 | EL++ 分类（completion/子类闭包）+ 一致性 | 在**限定 EL++ 语料**上与 HermiT 分类结果逐类相等 |
+| 3 | RL 的 datalog 化（规则集可枚举） | 同一语料上与 HermiT 的实例检查结果一致 |
+| 4 | 档位外拒绝路径 | 给定含 `minimumCardinality` 的本体，工具必须返回 subset + 非空 unsupported_axioms |
+| 5 | `run_project_qc` 的 `graph_mode=entailed` | 仅当档位内可用；档位外降级到 `asserted` 并标注 |
+
+**风险与缓解**：手写 EL++ completion 的正确性风险高。缓解三条：
+(a) **差分测试**：语料限定在 EL++，判据是与 HermiT/OWL API 的**分类结果逐类相等**（不是"跑通"）；
+(b) **拒绝优先**：档位检测排在分类之前，任何越界公理立即进入 `unsupported_axioms`，不进入推理；
+(c) **不承诺一致性检查的完备性**：`check_consistency` 在档位外的结论必须标 `subset`。
+
+### 11.4 因此"完全兼容"的最终定义（写死）
+
+> 对 headless 面的每个工具：**要么给出等价结论（`completeness=complete`），要么显式标注不完备（`subset` + `unsupported_axioms`），要么 `unsupported`。不允许第四种：看起来成功。**
+
+这条同时是 `onto compat check` 的最高判据，也是把 B1、B5 那类"假绿"从根上关掉的做法。
