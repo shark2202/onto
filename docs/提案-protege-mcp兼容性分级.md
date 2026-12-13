@@ -317,3 +317,45 @@ unsupported_axioms: [<axiom 摘要>]            // completeness=subset 时非空
 > 对 headless 面的每个工具：**要么给出等价结论（`completeness=complete`），要么显式标注不完备（`subset` + `unsupported_axioms`），要么 `unsupported`。不允许第四种：看起来成功。**
 
 这条同时是 `onto compat check` 的最高判据，也是把 B1、B5 那类"假绿"从根上关掉的做法。
+
+## 十二、决策记录：`validate` 语义选 a（以 SHACL 为准）
+
+**决定**：存储换成 OWL 后，`validate` 的闭世界语义由 **SHACL** 承载，不再由内核解释 annotation。
+**接受代价**：`require / range / unique / enum / regex / cardinality / disjoint / acyclic / no_overlap`
+的全部报错码、文案、判据重写；**33 条 AC 需重新基线**。
+
+### 12.1 谓词 → SHACL 映射（这是 a 的真实成本，不是 AC 重写本身）
+
+| onto 谓词 | SHACL 表达 | 结论 |
+| :--- | :--- | :--- |
+| `require X` | `sh:minCount 1`（+ `sh:path`） | ✅ Core |
+| `range a b` | `sh:minInclusive` / `sh:maxInclusive` | ✅ Core |
+| `enum {...}` | `sh:in` | ✅ Core |
+| `regex p` | `sh:pattern` | ✅ Core |
+| `unique F` | `sh:maxCount 1`（组合 `sh:path` 聚合） | ✅ 近似（需唯一性键表达） |
+| `cardinality R a..b c..d` | `sh:minCount`/`sh:maxCount` on `sh:path` | ✅ Core |
+| `disjoint A B` | `owl:disjointWith` 或 `sh:not` | ✅ 可表达（但落在 OWL 公理侧） |
+| **`acyclic R`** | 需要**递归/路径可达性** | ❌ **Core 不可表达**（要 SHACL-SPARQL 或专门图检查） |
+| **`no_overlap F`** | 需要**区间互不重叠 + 跨实例比较** | ❌ **Core 不可表达**（要 SHACL-SPARQL） |
+
+**所以 a 的隐藏工作项**：`acyclic` 与 `no_overlap` 两条必须引入 **SHACL-SPARQL 子集**（或降级为内核图检查并标注 `completeness=subset`）。
+而 `02` 文档明写「v1 只支持 SHACL Core 子集，不支持 SHACL-SPARQL」——**选 a 就等于推翻这句话**，需同步改 02 与码表。
+
+### 12.2 新增/变更的工作量
+
+| 项 | 内容 | 归属 |
+| :--- | :--- | :--- |
+| SHACL 引擎 | SHACL Core + **SHACL-SPARQL 子集**（仅 acyclic/no_overlap 所需） | W2 扩展 |
+| AC 重新基线 | 33 条 AC 中，凡断言 error 码/文案者全部重写；判决需重新生成（binary_sha256 绑定） | **新增 W7**，依赖 W1+W2 |
+| 码表 | `ONTO-LINT-*` 中依赖闭世界内核语义的条目，改为「由 SHACL 产出」，码值保留（只增不改） | W1 后立即 |
+| 文档 | `02 §5.3`（闭世界）、`02` SHACL 段（不支持 SPARQL）需修订 | 与实现同批 |
+
+### 12.3 一个必须承认的后果
+
+选 a 之后，**OWL 文件本身不再携带 onto 的约束语义**（约束在伴随的 SHACL shapes 里）。
+所以"存储完全兼容并且一致"必须补一条：
+
+> **S4 伴随产物一致性**：对外交换时，`model.owl` 必须与 `model.shacl`（或内嵌 shapes）成对出现；
+> 只有 OWL 文件时，`onto` 必须**拒绝**声称做过闭世界校验（否则就是"看起来成功"）。
+
+这条与 §11.4 的最终定义同源：**不允许第四种结果。**
