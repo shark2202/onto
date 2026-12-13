@@ -1,0 +1,107 @@
+# 提案：与 protege-mcp 的兼容性分级（C0–C5）
+
+> 状态：提案。触发来源：产品要求「onto 要能完全兼容 protege-mcp，**并且不依赖 Protégé**」。
+> 本文的作用是把这个要求**变成可判定的**——否则"完全"无法验收，做完也没人能说对错。
+>
+> **第二条约束改变了验收对象**：`protege-mcp` 有两种存在形式——
+> (a) Protégé Desktop 插件（117 工具，改活动本体）；
+> (b) **`protege-mcp-cli` 无头模式**（stdio，README 自报 45 工具 parity，不需要 Protégé、不需要 GUI）。
+> "不依赖 Protégé" 直接把 (a) 排除，所以**验收对象是 (b)**，不是整个 protege-mcp。
+
+## 一、为什么先分级
+
+`protege-mcp` 不是一个工具，是**六层叠起来的东西**：传输（HTTP/stdio）· 工具面（117 个）·
+模型往返（OWL 2 四种序列化）· 语义（推理机）· 宿主（Protégé GUI 生命周期）· 治理（OAuth/审计/三态网关）。
+
+"完全兼容"如果指全部六层，那等于把 `onto` 重写成它；如果指某一层，那可以逐层判定。
+所以下面按层给判据，每层只有三种结论：**可做 / 部分可做 / 不可做**，且都写清"不可做"的物理原因。
+
+## 二、分级与判据
+
+| 级 | 内容 | 判据（可机检） | 现状 | 结论 |
+| :--- | :--- | :--- | :--- | :--- |
+| **C0** | 模型往返 | `X.owx` → `onto owl import` → `onto owl export` → 与 `X.owx` 的**公理集合**逐条相等（用 rdf4j/ROBOT 判，不用自己的判定） | `owl import/export` 支持 functional/rdfxml/turtle/**owlxml**；有 20 项损失清单（Q-12），但**尚未做"往返后公理集合不变"的判据** | **可做，且是第一步** |
+| **C1** | 传输 | 同一 MCP 客户端连两种 server，`initialize`/`tools/list`/`tools/call` 的报文结构一致 | onto 只有 stdio；protege-mcp GUI 面为 HTTP+OAuth，headless 可 stdio | **部分**：stdio 已通；HTTP 需放弃"不开端口"（NFR-01 例外，须显式批准） |
+| **C2** | 工具名与 schema | protege-mcp 的工具名在 onto 侧可调用，且 `inputSchema` 逐字段一致 | onto 12 个工具，命名与参数均不同 | **可做（适配层）**，但必须带降级信号，见三·铁律 1 |
+| **C3** | 工具语义 | 同一模型、同一调用，两边**结论等价** | 推理类（一致性/蕴含/DL query/CQ）onto 无对应物（NG-01） | **部分**：非推理类可对拍；推理类必须返回 `unsupported`，不得近似 |
+| **C4** | ~~宿主生命周期~~ | ~~改活动本体、进 Undo 栈、跨窗口 broker~~ | — | **不在范围**：与"不依赖 Protégé"直接矛盾，故删除该级，不再作为兼容目标 |
+| **C5** | 治理 | OAuth/token、能力模型、审计流、三态网关（pass / fail / error） | onto 无认证无审计；网关仅二态 | **可做**：审计流与三态网关与"无端口"不冲突，优先 |
+
+## 三、三条铁律（比分级更重要）
+
+1. **不许假等价。** onto 不具备的语义，工具必须返回 `unsupported`（或三态网关里的 error / not-applicable），
+   **不得返回近似结论**。同名不同义是这套兼容方案唯一的致命风险：调用方会以为拿到了 protege-mcp 的结论。
+2. **不当别名骗调用方。** C2 的适配层必须让调用方**能看出自己在跟谁说话**（例如 `tools/list` 里保留
+   `_onto_native: true` 或等价标记），否则"兼容"就变成了"冒充"。
+3. **不为兼容牺牲自身契约。** 闭世界校验（02 §5.3）、字节确定性快照、20 项损失清单**不得**因兼容而弱化；
+   一旦弱化，`onto` 反过来不再满足自己的 AC。
+
+## 四、分阶段
+
+| 阶段 | 内容 | 退出条件 | 成本 |
+| :--- | :--- | :--- | :--- |
+| **P1** | C0 往返判据 + C5.3 三态网关 | 用 protege-mcp 仓库的 `cli/src/smoke/ontology.ttl` 做输入，往返后公理集合逐条相等；`--strict` 引入第三态后 B1 类问题从根上消失 | 中 |
+| **P2** | C2 适配层（只做非推理类工具）+ C1 stdio 互通 | 同一客户端脚本分别打两个 server，`tools/list` 与至少 3 个工具调用成功且标注清晰 | 中 |
+| **P3** | C3 非推理类语义对拍 | 同一模型 5 个操作两边结论逐字段一致；推理类一律 `unsupported` | 大 |
+
+## 五、明确不做
+
+| 项 | 原因 |
+| :--- | :--- |
+| **C4 宿主生命周期** | 无头二进制没有"活动本体"，这不是取舍是物理约束。要它就得另做一个 Protégé 插件，那就是另一个产品 |
+| 推理类工具的等价实现 | 违反 NG-01；除非批准引入推理机，而那会把单二进制变成 JVM 依赖 |
+| 为了兼容引入 HTTP 而无 NFR-01 例外批准 | 安全与离线约束是硬契约，例外必须留痕 |
+
+## 六、待决策（阻塞项）
+
+1. **C1 的 HTTP 传输是否批准为 NFR-01 的显式例外？** 不批准则"完全兼容"上限就是 stdio + C0/C2/C3/C5。
+2. **"完全兼容"的验收门槛定在哪一级？** 建议声明为 **C0 + C2 + C3（非推理）+ C5**，并书面写明 C4 不做。
+3. C2 的降级信号用什么字段（`_onto_native` / `degraded` / 三态网关的 error）——需与调用方约定。
+
+## 七、在"不依赖 Protégé"下的真实目标
+
+```
+验收对象 = protege-mcp-cli（无头、stdio、~45 工具）
+输入     = OWL 2 文件（functional / rdfxml / turtle / owlxml）
+约束     = 不装 Protégé、不装 JVM、单二进制
+```
+
+这比"兼容整个 protege-mcp"窄得多，也**可判定得多**。剩下的难点只有一个：
+**45 个工具里，有多少依赖 onto 不打算具备的引擎。**
+
+### 7.1 工具按依赖分三类（这是分类框架，不是清单）
+
+| 类 | 依赖 | onto 的处置 | 例（按工具语义归，非逐个点名） |
+| :--- | :--- | :--- | :--- |
+| **A 纯结构** | 本体解析 + 图/公理结构 | **可等价实现** | 结构校验、导入图分析、语义 diff、摘要/统计、RO-Crate 元数据、导出 |
+| **B 需查询引擎** | SPARQL / SHACL 引擎 | **需嵌入引擎**，否则 `unsupported` | SPARQL 查询、SHACL 校验、模板编译 |
+| **C 需推理机** | OWL 2 DL 推理（HermiT 类） | **必须 `unsupported`**（违反 NG-01） | 一致性检查、蕴含、DL query、CQ 验证、推理后 diff |
+
+**"完全兼容"的可判定形式因此是**：A 类等价率 100%，B 类"引擎已嵌入或显式 unsupported"，C 类**全部**显式 unsupported，
+且**调用方能在调用前就看见哪一类**——这靠下面的兼容报告，不靠口头承诺。
+
+### 7.2 验收工具：`onto compat check`（本提案的核心交付）
+
+没有这个命令，"完全兼容"永远是一句形容词。它应当输出：
+
+```
+tool                          class   onto_status      note
+validate_ontology_structure   A       equivalent       —
+semantic_diff                 A       equivalent       —
+query_sparql                  B       engine|unsupported  (SPARQL 引擎未嵌入)
+check_consistency             C       unsupported      OWL 2 DL 推理不在内核（NG-01）
+...
+coverage: A 12/12 · B 0/4 · C 0/9 · 显式 unsupported 13 · 未覆盖 0
+```
+
+判据（可机检）：
+1. 每个 protege-mcp-cli 工具都在表里，**没有"未覆盖"**（否则就是悄悄少给）；
+2. `unsupported` 的工具调用返回 `isError: true` + `KN-UNSUPPORTED` 类码，**不返回近似值**；
+3. 覆盖率数字随版本只增不减（写进 AC）。
+
+### 7.3 下一步（P1）具体动作
+
+1. **提取 protege-mcp-cli 的工具清单**（45 个，含名字与 inputSchema）——这是所有分类与判据的输入。
+   *本次研究未能完成：`fetch_content` 的临时克隆已被清理，且 117 工具页面过大。*
+2. 按 7.1 三类打标，产出 `compat-matrix.tsv`。
+3. 用 `protege-mcp-cli` 的 smoke 用例（其仓库 `cli/src/smoke/ontology.ttl` 等）做 A 类的逐工具对拍。
