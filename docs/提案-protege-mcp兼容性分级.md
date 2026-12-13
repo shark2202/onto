@@ -167,3 +167,53 @@ Storage                           // 只做字节级原子存取
 | 5 | ③类（SHACL 承接 / `validate` 语义）——**最后做，且单独决策** | 8.4 选定方案后 |
 
 **顺序不能倒**：1 与 2 是"存储兼容"的全部；3 是"一致"的关键；5 会改契约，必须单独批准。
+
+## 九、headless 面的真实构成（已取到源码，改变了成本判断）
+
+来源：`core/.../core/headless/HeadlessToolCatalog.java`（实测读取，非 README 推测）。
+
+`HeadlessToolCatalog` 的自我描述是「**deliberately small, project-confined headless subset**」，
+**且它不是"编辑 OWL 的无头版"**——编辑留在 GUI 插件。它实际是**一条受治理的项目流水线**：
+
+| 组 | 工具 | 数量 | onto 现状 |
+| :--- | :--- | :--- | :--- |
+| 入口/自述 | `get_headless_capabilities` | 1 | 无（等价于 `spec --json`，可做） |
+| 政策 | `validate_project_policy` | 1 | 无（onto 有 policy 吗？无） |
+| **推理机** | `get_reasoner_capabilities`、`validate_rules`、`materialize_inferences`、`commit_materialization` | 4 | **不可能**（NG-01） |
+| **SSSOM 映射治理** | `list_mappings`、`add_mapping`、`update_mapping`、`remove_mapping`、`update_mapping_set_metadata`、`extract_mappings_from_ontology`、`import_sssom`、`export_sssom`、`validate_mappings`、`stage_mapping_candidates`、`preview_mapping_triage`、`commit_mapping_triage` | **12** | **完全没有**（onto 无映射存储、无 revision CAS、无 triage） |
+| 模板编译 | `inspect_ontology_template`、`compile_ontology_template`（ROBOT / OTTR） | 2 | 无 |
+| 项目 QC | `run_project_qc`（**bundled headless reasoner** + graph_mode + obfuscate） | 1 | 部分（结构类可做，推理类不可） |
+| 导入锁 | `verify_import_lock`、`write_import_lock`（checksum + dry-run + 原子替换） | 2 | 无 |
+| 发布门禁 | `run_release_gate`、`prepare_release`（failure-atomic 目录发布） | 2 | 无 |
+| 审计导出 | `export_audit_log`（合并脱敏审计流） | 1 | 无 |
+| 接地信号 | `export_grounding_signals` 类 | 1 | 无 |
+| 其余 parity | `HeadlessParityToolSchemas.toolNames()`（源码里未内联，需再取一次） | ~18（凑到 README 的 45） | — |
+
+### 9.1 这改写了"完全兼容"的含义
+
+用户要求的是「完全兼容 headless 模式 + 存储完全兼容一致」。按源码，**"存储"不止 OWL 一种**：
+
+```
+OWL 2（四种序列化）
+SSSOM 1.0 TSV（含 revision CAS、prefix_map、triage sidecar）
+import lock（确定性锁 + checksum）
+release manifest / bundle（failure-atomic 目录）
+audit JSONL（脱敏、owner-only、可合并）
+project policy（v1/v2/v3）
+```
+
+也就是说：**"存储完全兼容并且一致"是 7 种产物的一致，不是 1 种。** §八 的 S1–S3 只覆盖了第一种。
+
+### 9.2 结论（成本必须重估）
+
+| 项 | 判断 |
+| :--- | :--- |
+| A 类（纯结构）可等价实现 | **只有约 3–5 个工具**（自述、政策校验、导入锁校验，可能加 grounding） |
+| B 类（需引擎） | SSSOM 治理 12 + 模板 2 + QC 1 + 发布 2 + 审计 1 ≈ **18 个**，都是"新造子系统"，不是"接一个库" |
+| C 类（需推理机） | **4 个**，NG-01 下永久 unsupported |
+| 真正的工作量 | **不是"加 adapter + 补 7 项损失"，而是重写一条治理流水线**（映射存储/发布门禁/审计/策略） |
+
+**因此需要一次明确的取舍**：
+1. **窄目标（建议）**：兼容 = `get_headless_capabilities` + `validate_project_policy` + `verify_import_lock` + A 类 parity 工具；
+   其余**全部显式 `unsupported`** 并由 `onto compat check` 列出。这样"完全兼容"有可判定的形态，且不假装具备治理能力。
+2. **宽目标**：真去实现 SSSOM/发布/审计/模板/推理——那是把 `onto` 变成第二个 `protege-mcp-cli`，成本与 26 万行 Java 同级，且与"单二进制、不推理"的定位冲突。
