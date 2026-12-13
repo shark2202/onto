@@ -217,3 +217,56 @@ project policy（v1/v2/v3）
 1. **窄目标（建议）**：兼容 = `get_headless_capabilities` + `validate_project_policy` + `verify_import_lock` + A 类 parity 工具；
    其余**全部显式 `unsupported`** 并由 `onto compat check` 列出。这样"完全兼容"有可判定的形态，且不假装具备治理能力。
 2. **宽目标**：真去实现 SSSOM/发布/审计/模板/推理——那是把 `onto` 变成第二个 `protege-mcp-cli`，成本与 26 万行 Java 同级，且与"单二进制、不推理"的定位冲突。
+
+## 十、宽目标路线（用户已选定：完整实现 headless 面）
+
+**目标陈述**：`onto` 在**不依赖 Protégé**的前提下，等价实现 `protege-mcp-cli` 的 headless 面（~45 工具），
+且存储（OWL 2 / SSSOM / import lock / release manifest / audit / policy）与之完全兼容且一致。
+
+**性质**：这不是兼容改造，是**用 Rust 重写一条受治理的发布流水线**。工作量与 26 万行 Java 的核心子集同级。
+
+### 10.1 唯一的物理阻塞（必须现在拍）
+
+4 个工具（`get_reasoner_capabilities` / `validate_rules` / `materialize_inferences` / `commit_materialization`）
+与 `run_project_qc` 的推理档，都要求 **OWL 2 DL 推理**。Rust 生态**没有**成熟的 SROIQ 推理机。可选项只有三个：
+
+| 选项 | 后果 | 是否满足"不依赖 Protégé" |
+| :--- | :--- | :--- |
+| **A. 嵌入独立推理机**（Konclude C++ / HermiT 独立进程 / ROBOT） | 破坏"单二进制"；需分发第二个产物、处理跨平台 | ✅ 满足（Protégé ≠ 推理机） |
+| **B. 用 Rust 实现 EL/RL 子集推理** | 只能覆盖 EL++/RL，**SROIQ 不可达**；正确性风险高 | ✅ 但工具语义不完整 |
+| **C. 显式 `unsupported`** | 与"宽目标=完全兼容"矛盾 | — |
+
+**必须选 A 或 B**；选 A 需接受"双产物"，选 B 需接受"推理面不完备"。**不选 = 这 5 个工具永远 unsupported。**
+
+### 10.2 六条工作流（顺序即依赖）
+
+| # | 工作流 | 范围 | 判据（可机检） | 依赖 |
+| :--- | :--- | :--- | :--- | :--- |
+| **W1** | 存储地基 | `owl` adapter + `to_canonical_bytes()` 产规范化 Turtle（RDFC-1.0）；§八 ①类 7 项损失补齐 | 4×4 序列化往返公理集合相等；两次产出字节相同 | 无（**可立即开始**） |
+| **W2** | 治理地基 | 三态网关（pass/fail/error）+ 审计流（owner-only、脱敏、可合并）+ 项目根 confinement 强化 + capability 模型 | `--strict` 不再必然失败；每次调用产生一条审计记录；越界返回 `ONTO-SEC-001` | 无（**可立即开始**） |
+| **W3** | SSSOM 子系统 | 映射存储（TSV + revision CAS + prefix_map）+ sidecar triage + 12 个工具处理器 | 12 工具与 protege-mcp 输入/输出 schema 逐字段一致；CAS 冲突可复现 | W1（需 OWL 侧 IRI/前缀解析） |
+| **W4** | 发布链路 | import lock（确定性 + checksum）、release gate、prepare_release（failure-atomic 目录）、policy v1–v3 校验 | 同一项目两次 lock 字节相同；失败发布不留半成品 | W1 + W2 |
+| **W5** | 模板 | `inspect_ontology_template` / `compile_ontology_template`（OTTR 1.0 子集 + ROBOT 1.9 TSV/CSV） | 与 ROBOT/OTTR 官方样例输出一致（外部裁判） | W1 |
+| **W6** | 推理面 | 上文 §10.1 选定方案 + QC 的 `graph_mode=asserted/entailed/both` | 与 HermiT 在同一批公理上的分类结果一致（外部裁判） | W1 + 阻塞解除 |
+
+### 10.3 里程碑
+
+| 里程碑 | 内容 | 判据 |
+| :--- | :--- | :--- |
+| M1 | W1 + W2 | §八 S1/S2 通过；三态网关落地；审计流可导出 |
+| M2 | W3 + W4 | 12 个 SSSOM 工具 + 4 个发布工具 schema 一致、行为可复现 |
+| M3 | W5 | 模板编译与外部裁判一致 |
+| M4 | W6 | 5 个推理相关工具上线（或按 §10.1-B 标注子集） |
+| 全程 | `onto compat check` | 覆盖率只增不减；未覆盖数为 0；unsupported 显式列出 |
+
+### 10.4 立即可以开工的三步（不依赖任何决定）
+
+1. **W1**：`owl` adapter + RDFC-1.0 规范化（§八 S1/S2）
+2. **W2**：三态网关（同时修掉 B1 的根因）+ 审计流
+3. **补齐清单**：取 `HeadlessParityToolSchemas.java` 的 ~18 个工具名，产出 `compat-matrix.tsv`（`onto compat check` 的输入）
+
+### 10.5 必须同时接受的三条代价（写进契约，不是提醒）
+
+1. **不再是单二进制**（若选 §10.1-A）；分发与 CI 要做两产物验证。
+2. **依赖面变大**：SSSOM/OTTR/ROBOT/RDFC-1.0 各自有规范版本与兼容矩阵，需与 `code table` 同级治理。
+3. **`validate` 语义二选一**（§8.4）：选 a 则 33 条 AC 重写；选 b 则 OWL 文件里的约束对外部工具不可见。
