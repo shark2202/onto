@@ -105,3 +105,65 @@ coverage: A 12/12 · B 0/4 · C 0/9 · 显式 unsupported 13 · 未覆盖 0
    *本次研究未能完成：`fetch_content` 的临时克隆已被清理，且 117 工具页面过大。*
 2. 按 7.1 三类打标，产出 `compat-matrix.tsv`。
 3. 用 `protege-mcp-cli` 的 smoke 用例（其仓库 `cli/src/smoke/ontology.ttl` 等）做 A 类的逐工具对拍。
+
+## 八、"存储完全兼容并且一致"的可判定定义
+
+要求原文：**存储完全兼容并且一致**。这句话必须落成三个可机检的判据，否则无法验收。
+
+### 8.1 三个判据
+
+| 判据 | 定义 | 判定手段 |
+| :--- | :--- | :--- |
+| **S1 序列化覆盖** | `functional` / `rdfxml` / `turtle` / `owlxml` 四种，任意一种读入都能无损回写任意一种 | 4×4 往返，公理集合逐条相等 |
+| **S2 规范字节一致** | 同一模型两次产出**逐字节相同**；Protégé 侧另存同义模型后，`to_canonical_bytes()` 结果仍稳定 | 连续两次 `hash` 相等 + RDFC-1.0 规范化 |
+| **S3 外部裁判** | 等价性由第三方判（rdf4j / ROBOT / rdflib），**不用 onto 自己的 diff** | 裁判输出 + 判据脚本入库 |
+
+### 8.2 接缝已经存在（这是可行性关键）
+
+`onto-core` 已经把存储与语义分开了：
+
+```
+ModelView::to_canonical_bytes()   // 规范字节由模型侧产出，存储侧不解释
+Storage                           // 只做字节级原子存取
+--adapter <file|stub>             // 只改字节存取路径，不改模型语义（R-16 / AC-18）
+```
+
+因此"存储换成 OWL 2"的正确做法是：**新增一个 `owl` adapter + 让 `to_canonical_bytes()` 产出规范化 OWL**，
+而不是改内核。这条接缝是这次要求能落地的唯一原因。
+
+### 8.3 10 项损失的三分类（决定"一致"能不能归零）
+
+现状 10 个 `Loss::*` 变体。它们不是同一种东西：
+
+| 类 | 损失项 | OWL 2 能否承载 | 处置 |
+| :--- | :--- | :--- | :--- |
+| **① 我们没做全** | `EntityId`（OWL 2 有 `HasKey`）、`EnumIdentity`（`owl:oneOf`/datatype）、`Imports`（`owl:imports` 原生）、`ValuePrecision`（`xsd:decimal`）、`DeclSpan` / `Annotations` / `DefaultNamespace`（annotation） | **能** | **补实现 → 归零** |
+| **② OWL 真没有，但能合法存放** | `ConstraintIdentity`（`acyclic`/inverse 身份）、`PredicateParams`（约束谓词参数） | **不能表达，但可作为 annotation 存进 OWL 文件** | 存进 annotation + 由 SHACL/内核解释；**"存储兼容"仍成立**（文件是合法 OWL） |
+| **③ 语义必须外置** | `RelationInference`（推导规则）、闭世界 `require`/`range` 等 | **不能** | 移入 SHACL；内核 `validate` 语义必须重新定义 |
+
+**结论**：`存储兼容` 可以做到 100%（②类靠 annotation）；`存储一致` 的 ①类可归零；
+**②③类不可能"用 OWL 公理一致"**，只能"文件一致 + 语义由 onto 定义"。
+
+### 8.4 一个不可约的冲突（必须显式决定）
+
+`require` 的语义是「**缺失即错误**」（闭世界，02 §5.3）。OWL 2 里 `min 1` 的语义是「缺失则不一致」（开世界）。
+**这不是实现问题，是语义问题。** 存储换成 OWL 后，`validate` 只有两条路：
+
+| 选项 | 后果 |
+| :--- | :--- |
+| **a. `validate` 以 SHACL 为准** | 与 OWL 存储自洽；但 require/range 的报错码与文案要重写，AC 判据大面积变更 |
+| **b. `validate` 仍由内核解释 annotation 里的约束** | 存储兼容、语义私有；AC 不变，但"OWL 文件里的约束"对外部工具不可见（Protégé 看不见这些约束） |
+
+**建议 b**：先满足"存储兼容且一致"，把语义迁移作为独立议题；否则这次要求会连带推翻 33 条 AC。
+
+### 8.5 工作量与顺序
+
+| 步 | 内容 | 判据 |
+| :--- | :--- | :--- |
+| 1 | `owl` adapter + `to_canonical_bytes()` 产 Turtle（含 RDFC-1.0 规范化） | S2 |
+| 2 | ①类 7 项补齐（HasKey / oneOf / imports / decimal / span / annotation / prefix） | S1 4×4 往返公理集合相等 |
+| 3 | ②类改存 annotation（保留现有解析路径） | S1 + 现有 AC 不回退 |
+| 4 | 外部裁判接入（rdf4j/rdflib） | S3 |
+| 5 | ③类（SHACL 承接 / `validate` 语义）——**最后做，且单独决策** | 8.4 选定方案后 |
+
+**顺序不能倒**：1 与 2 是"存储兼容"的全部；3 是"一致"的关键；5 会改契约，必须单独批准。
